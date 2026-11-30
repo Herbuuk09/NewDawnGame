@@ -1,0 +1,12 @@
+# Derleme ciktilari (normalde disarida, yine de)
+/target/
+
+# Kisisel / makineye ozel dosyalar
+/saves/
+/screenshots/
+/istemci_oyunculari/
+/ayarlar.txt
+/launcher.txt
+
+# Oyun surumleri GitHub Releases'ta dagitilir; launcher oradan indirir
+/versions/

@@ -1,0 +1,592 @@
+use super::*;
+use super::terrain::{chunk_bounds, chunk_used_len, grow_chunk};
+
+// ======================= SIKISTIRMA (RLE) =======================
+// Kayit dosyasi ve bellekte tutulan degistirilmis chunk'lar icin. Bir chunk
+// cogunlukla uzun ayni-blok dizilerinden olustugu icin 16 KB -> ~1-3 KB olur.
+pub fn rle_encode(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(512);
+    let mut i = 0;
+    while i < data.len() {
+        let v = data[i];
+        let mut run = 1usize;
+        while i + run < data.len() && data[i + run] == v && run < u16::MAX as usize {
+            run += 1;
+        }
+        out.push(v);
+        out.extend_from_slice(&(run as u16).to_le_bytes());
+        i += run;
+    }
+    out
+}
+
+pub fn rle_decode(data: &[u8], expected: usize) -> Option<Vec<u8>> {
+    rle_decode_upto(data, expected).filter(|out| out.len() == expected)
+}
+
+/// En fazla `max` bayta acar (once toplam uzunluk hesaplanir: tam boy ayrilir).
+fn rle_decode_upto(data: &[u8], max: usize) -> Option<Vec<u8>> {
+    if data.len() % 3 != 0 {
+        return None;
+    }
+    let mut total = 0usize;
+    for c in data.chunks_exact(3) {
+        total += u16::from_le_bytes([c[1], c[2]]) as usize;
+        if total > max {
+            return None;
+        }
+    }
+    let mut out = Vec::with_capacity(total);
+    for c in data.chunks_exact(3) {
+        let run = u16::from_le_bytes([c[1], c[2]]) as usize;
+        out.resize(out.len() + run, c[0]);
+    }
+    Some(out)
+}
+
+/// Chunk blok dizisini RLE'ye cevirir. Ustteki bos dilimler yazilmaz (en az
+/// GEN_HEIGHT kalir: 64'luk chunk eski surumlerin okudugu bicimle ayni).
+pub fn rle_encode_chunk(blocks: &[u8]) -> Vec<u8> {
+    rle_encode(&blocks[..chunk_used_len(blocks)])
+}
+
+/// Kayittan / agdan gelen chunk RLE'sini acar. Uzunluk SECTION katmanin kati
+/// ve en fazla CHUNK_VOLUME olmali. Kisa (eski 64'luk ya da daha az) veri
+/// GEN_HEIGHT'e kadar havayla tamamlanir; ustu zaten hava sayilir.
+pub fn rle_decode_chunk(data: &[u8]) -> Option<Vec<u8>> {
+    let mut out = rle_decode_upto(data, CHUNK_VOLUME)?;
+    if out.is_empty() || out.len() % (SECTION as usize * LAYER) != 0 {
+        return None;
+    }
+    if out.len() < GEN_VOLUME {
+        out.resize(GEN_VOLUME, AIR);
+    }
+    Some(out)
+}
+
+// ======================= CHUNK =======================
+pub struct Chunk {
+    /// Bos ise "uzak" chunk: sadece LOD mesh'i var, blok verisi bellekte tutulmaz.
+    pub blocks: Vec<u8>,
+    pub max_y: i32,
+    /// Her sutunda y=0..=min_solid kesin kati (occlusion icin). -1 = bilinmiyor.
+    pub min_solid: i32,
+    /// Butun geometri tek tamponda; yonler (0=ust 1=alt 2=+x 3=-x 4=+z 5=-z,
+    /// 255 = karisik) ve su ayri araliklar. Bos chunk'ta (hep hava) None.
+    pub mesh: Option<GpuMesh>,
+    /// Mesh'lerin uretildigi LOD seviyesi (NO_MESH = yok)
+    pub mesh_lod: u8,
+    pub dirty: bool,
+    /// Uretilen dunyadan farkli mi? (sadece bunlar kaydedilir)
+    pub modified: bool,
+    /// Her blok degisikliginde artar; eski arka plan sonuclarini ayiklamak icin.
+    pub version: u32,
+    pub mesh_pending: bool,
+}
+
+impl Chunk {
+    pub fn new_full(blocks: Vec<u8>, modified: bool) -> Self {
+        let (max_y, min_solid) = chunk_bounds(&blocks);
+        Chunk {
+            blocks,
+            max_y,
+            min_solid,
+            mesh: None,
+            mesh_lod: NO_MESH,
+            dirty: true,
+            modified,
+            version: 0,
+            mesh_pending: false,
+        }
+    }
+
+    pub fn new_far() -> Self {
+        Chunk {
+            blocks: Vec::new(),
+            max_y: CH - 1,
+            min_solid: -1,
+            mesh: None,
+            mesh_lod: NO_MESH,
+            dirty: true,
+            modified: false,
+            version: 0,
+            mesh_pending: false,
+        }
+    }
+
+    pub fn is_full(&self) -> bool {
+        !self.blocks.is_empty()
+    }
+
+    pub fn has_mesh(&self) -> bool {
+        self.mesh_lod != NO_MESH
+    }
+}
+
+/// Uzak arazi bolgesi (bkz. REGION)
+pub struct Region {
+    pub mesh: Option<GpuMesh>,
+    /// Su an uzak halkada mi: icindeki chunk'lar yerine bolge mesh'i cizilir.
+    /// Oyuncu yaklasinca false olur; chunk'lar hazirlanana kadar mesh'i cizilmeye
+    /// devam eder (bosluk gorunmesin), sonra bolge silinir.
+    pub active: bool,
+    pub pending: bool,
+    /// Icerik surumu: icindeki bir chunk degisince artar
+    pub version: u32,
+    /// Kurulu mesh'in surumu (None = henuz yok)
+    pub built: Option<u32>,
+    pub max_y: i32,
+    /// Istenen detay seviyesi (1..3, uzakliga gore) ve kurulu mesh'inki
+    pub lod: u8,
+    pub built_lod: u8,
+}
+
+impl Region {
+    pub fn is_built(&self) -> bool {
+        self.built.is_some()
+    }
+}
+
+static NEXT_REGION_VERSION: AtomicU32 = AtomicU32::new(1);
+
+pub(super) fn next_region_version() -> u32 {
+    NEXT_REGION_VERSION.fetch_add(1, Ordering::Relaxed)
+}
+
+// ======================= DUNYA =======================
+static NEXT_WORLD_ID: AtomicU32 = AtomicU32::new(1);
+
+pub struct World {
+    pub chunks: FastMap<(i32, i32), Chunk>,
+    /// Bellekte tam blok verisi olmayan (uzak / yuklenmemis) ama oyuncu tarafindan
+    /// DEGISTIRILMIS chunk'larin RLE sikistirilmis verisi. Boylece uzaklasinca
+    /// yapilar kaybolmaz ve kayit dosyasi sadece bunlari icerir.
+    pub stored: FastMap<(i32, i32), Vec<u8>>,
+    pub seed: u32,
+    pub id: u32,
+    /// Son kayittan beri degisiklik var mi?
+    pub unsaved_changes: bool,
+    /// Zamanlayicinin tekrar taramasi gerekiyor mu?
+    pub changed: bool,
+    /// Dunyadaki firinlarin icerigi (konum -> firin)
+    pub furnaces: FastMap<Cell, survival::Furnace>,
+    /// Safak Saati (0..20), dunya ile birlikte kaydedilir
+    pub time_of_day: f32,
+    /// Dunyada gecen gun sayisi (1'den baslar)
+    pub day: u32,
+    /// Mesh'i yeni kurulan, GPU'ya yuklenmeyi bekleyen chunk'lar
+    uploads: Vec<(i32, i32)>,
+    /// Uzak arazi bolgeleri (bkz. REGION)
+    pub regions: FastMap<(i32, i32), Region>,
+    region_uploads: Vec<(i32, i32)>,
+    /// Oyuncunun kesfettigi yerler (M haritasi); dunyayla birlikte kaydedilir
+    pub map: crate::map::ExploredMap,
+}
+
+impl World {
+    /// Butun chunk mesh'lerini yeniden uret (modlar/doku atlasi degisince).
+    /// Eski mesh'ler yenisi gelene kadar cizilmeye devam eder; yarim kalan
+    /// isler `version` degistigi icin atilir.
+    pub fn remesh_all(&mut self) {
+        for c in self.chunks.values_mut() {
+            c.dirty = true;
+            c.version = c.version.wrapping_add(1);
+        }
+        self.invalidate_regions();
+        self.changed = true;
+    }
+
+    /// Butun uzak bolgeler yeniden uretilsin (surum degisir; yarim isler atilir)
+    pub(super) fn invalidate_regions(&mut self) {
+        for r in self.regions.values_mut() {
+            r.version = next_region_version();
+        }
+    }
+
+    /// Uzak bir chunk degisti: icinde bulundugu bolge yeniden uretilsin
+    fn touch_region(&mut self, key: (i32, i32)) {
+        if let Some(r) = self.regions.get_mut(&region_of(key.0, key.1)) {
+            r.version = next_region_version();
+        }
+    }
+
+    /// Arka planda uretilen bolge mesh'ini kurar (surumu guncelse)
+    pub(super) fn install_region(&mut self, rk: (i32, i32), version: u32, lod: u8, geometry: PackedGeometry, max_y: i32) {
+        let Some(r) = self.regions.get_mut(&rk) else {
+            return;
+        };
+        r.pending = false;
+        if r.version != version {
+            return; // bu arada icindeki bir chunk degisti; tekrar uretilecek
+        }
+        r.mesh = (!geometry.is_empty()).then(|| GpuMesh::new(geometry));
+        r.built = Some(version);
+        r.built_lod = lod;
+        r.max_y = max_y;
+        self.region_uploads.push(rk);
+    }
+
+    pub fn new(seed: u32) -> Self {
+        World {
+            chunks: FastMap::default(),
+            stored: FastMap::default(),
+            seed,
+            id: NEXT_WORLD_ID.fetch_add(1, Ordering::Relaxed),
+            unsaved_changes: false,
+            changed: true,
+            furnaces: FastMap::default(),
+            time_of_day: daytime::START_HOUR,
+            day: 1,
+            uploads: Vec::new(),
+            regions: FastMap::default(),
+            region_uploads: Vec::new(),
+            map: crate::map::ExploredMap::default(),
+        }
+    }
+
+    /// Oyuncunun cevresini haritaya isle (bkz. map.rs)
+    pub fn explore_map(&mut self, pcx: i32, pcz: i32, dt: f32) {
+        // Yeni yer kesfedildiyse otomatik kayit haritayi da yazsin
+        if self.map.explore(&self.chunks, pcx, pcz, dt) {
+            self.unsaved_changes = true;
+        }
+    }
+
+    pub fn get(&self, x: i32, y: i32, z: i32) -> u8 {
+        if y < 0 {
+            return STONE;
+        }
+        if y >= CH {
+            return AIR;
+        }
+        let key = (x.div_euclid(16), z.div_euclid(16));
+        match self.chunks.get(&key) {
+            // Dizinin ustu (chunk'in dolu yuksekliginin ustu) hava
+            Some(c) if c.is_full() => *c.blocks.get(idx(x.rem_euclid(16), y, z.rem_euclid(16))).unwrap_or(&AIR),
+            // Yuklenmemis yer duvar gibi davranir. Uretilen arazi GEN_HEIGHT'in
+            // altinda kalir: degistirilmemis chunk'in ustu hava (ucan oyuncu
+            // yuklenmemis chunk'larin ustunden gecebilsin, eskisi gibi);
+            // degistirilmis (yuksek yapi olabilecek) chunk tavana kadar duvar.
+            _ if y < GEN_HEIGHT || self.stored.contains_key(&key) => STONE,
+            _ => AIR,
+        }
+    }
+
+    fn touch_neighbor(&mut self, cx: i32, cz: i32) {
+        if let Some(c) = self.chunks.get_mut(&(cx, cz)) {
+            if c.is_full() {
+                c.dirty = true;
+                c.version = c.version.wrapping_add(1);
+            }
+        }
+    }
+
+    pub fn set(&mut self, x: i32, y: i32, z: i32, b: u8) {
+        if y < 0 || y >= CH {
+            return;
+        }
+        let key = (x.div_euclid(16), z.div_euclid(16));
+        let (lx, lz) = (x.rem_euclid(16), z.rem_euclid(16));
+        let i = idx(lx, y, lz);
+
+        if let Some(c) = self.chunks.get_mut(&key) {
+            if c.is_full() {
+                if c.blocks.get(i).copied().unwrap_or(AIR) == b {
+                    return;
+                }
+                // Dizinin ustune blok: dizi havayla uzar (bkz. GEN_HEIGHT)
+                grow_chunk(&mut c.blocks, y);
+                c.blocks[i] = b;
+                c.modified = true;
+                c.dirty = true;
+                c.version = c.version.wrapping_add(1);
+                if b != AIR && y > c.max_y {
+                    c.max_y = y;
+                }
+                if !is_solid(b) && y <= c.min_solid {
+                    c.min_solid = y - 1;
+                }
+                self.unsaved_changes = true;
+                self.changed = true;
+                if lx == 0 {
+                    self.touch_neighbor(key.0 - 1, key.1);
+                }
+                if lx == 15 {
+                    self.touch_neighbor(key.0 + 1, key.1);
+                }
+                if lz == 0 {
+                    self.touch_neighbor(key.0, key.1 - 1);
+                }
+                if lz == 15 {
+                    self.touch_neighbor(key.0, key.1 + 1);
+                }
+                return;
+            }
+        }
+
+        // Uzak ya da yuklenmemis chunk (or. cok oyunculuda uzaktaki bir oyuncunun
+        // degisikligi): sikistirilmis kopyayi guncelle, kaybolmasin.
+        let mut blocks = self
+            .stored
+            .get(&key)
+            .and_then(|d| rle_decode_chunk(d))
+            .unwrap_or_else(|| gen_chunk_data(key.0, key.1, self.seed).blocks);
+        if blocks.get(i).copied().unwrap_or(AIR) == b {
+            return;
+        }
+        grow_chunk(&mut blocks, y);
+        blocks[i] = b;
+        if let Some(c) = self.chunks.get_mut(&key) {
+            let (max_y, min_solid) = chunk_bounds(&blocks);
+            c.max_y = max_y;
+            c.min_solid = min_solid;
+            c.modified = true;
+            c.dirty = true;
+            c.version = c.version.wrapping_add(1);
+        }
+        self.stored.insert(key, rle_encode_chunk(&blocks));
+        self.touch_region(key);
+        self.unsaved_changes = true;
+        self.changed = true;
+    }
+
+    pub fn is_full(&self, cx: i32, cz: i32) -> bool {
+        self.chunks.get(&(cx, cz)).map_or(false, Chunk::is_full)
+    }
+
+    /// Chunk + 1 blokluk komsu kenarlari (18 x yukseklik x 18). Tam detay mesh'i
+    /// bunu kullanir; boylece mesh uretimi dunyaya erismeden arka planda yapilabilir.
+    /// Yukseklik = merkez chunk'in en yuksek dolu blogu + 1: daha yukarida merkezde
+    /// yuz yok (ustu hava sayilir, bkz. mesh::Volume). 512'lik dunyada da normal
+    /// arazi ~64 katman kopyalar.
+    pub fn padded_volume(&self, cx: i32, cz: i32) -> Option<Vec<u8>> {
+        let center = self.chunks.get(&(cx, cz)).filter(|c| c.is_full())?;
+        let east = self.chunks.get(&(cx + 1, cz)).filter(|c| c.is_full())?;
+        let west = self.chunks.get(&(cx - 1, cz)).filter(|c| c.is_full())?;
+        let south = self.chunks.get(&(cx, cz + 1)).filter(|c| c.is_full())?;
+        let north = self.chunks.get(&(cx, cz - 1)).filter(|c| c.is_full())?;
+        let height = (center.max_y + 1).clamp(1, chunk_height(&center.blocks));
+        let at = |c: &Chunk, i: usize| *c.blocks.get(i).unwrap_or(&AIR);
+        let mut vol = vec![STONE; (PAD * height * PAD) as usize];
+        for y in 0..height {
+            for z in 0..16 {
+                let src = idx(0, y, z);
+                let dst = pidx(0, y, z);
+                vol[dst..dst + 16].copy_from_slice(&center.blocks[src..src + 16]);
+                vol[pidx(-1, y, z)] = at(west, idx(15, y, z));
+                vol[pidx(16, y, z)] = at(east, idx(0, y, z));
+            }
+            for x in 0..16 {
+                vol[pidx(x, y, -1)] = at(north, idx(x, y, 15));
+                vol[pidx(x, y, 16)] = at(south, idx(x, y, 0));
+            }
+        }
+        Some(vol)
+    }
+
+    /// Blok verisi gelen chunk'i dunyaya ekle (varsa kayitli degisiklikleri uygula)
+    pub fn accept_generated(&mut self, cx: i32, cz: i32, generated: Vec<u8>) {
+        let key = (cx, cz);
+        if self.is_full(cx, cz) {
+            return;
+        }
+        let (blocks, modified) = match self.stored.get(&key).and_then(|d| rle_decode_chunk(d)) {
+            Some(saved) => {
+                self.stored.remove(&key);
+                (saved, true)
+            }
+            None => (generated, false),
+        };
+        match self.chunks.get_mut(&key) {
+            Some(c) => {
+                let (max_y, min_solid) = chunk_bounds(&blocks);
+                c.blocks = blocks;
+                c.max_y = max_y;
+                c.min_solid = min_solid;
+                c.modified = modified;
+                // Mevcut LOD mesh'i ayni veriden uretildi, gecerli kalir.
+            }
+            None => {
+                self.chunks.insert(key, Chunk::new_full(blocks, modified));
+            }
+        }
+        self.changed = true;
+    }
+
+    /// Arka planda paketlenmis geometriyi chunk'a kurar (kopyalama yok).
+    /// GPU'ya yukleme cizimden once `upload_pending` ile yapilir.
+    pub fn install_mesh(&mut self, cx: i32, cz: i32, geometry: PackedGeometry, lod: u8) {
+        let Some(c) = self.chunks.get_mut(&(cx, cz)) else {
+            return;
+        };
+        c.mesh = (!geometry.is_empty()).then(|| GpuMesh::new(geometry));
+        c.mesh_lod = lod;
+        c.dirty = false;
+        c.mesh_pending = false;
+        self.uploads.push((cx, cz));
+    }
+
+    /// Yeni kurulan mesh'leri GPU'ya yukler (ana thread, cizimden once).
+    pub fn upload_pending(&mut self) {
+        for key in std::mem::take(&mut self.uploads) {
+            if let Some(mesh) = self.chunks.get_mut(&key).and_then(|c| c.mesh.as_mut()) {
+                mesh.upload();
+            }
+        }
+        for rk in std::mem::take(&mut self.region_uploads) {
+            if let Some(mesh) = self.regions.get_mut(&rk).and_then(|r| r.mesh.as_mut()) {
+                mesh.upload();
+            }
+        }
+    }
+
+    /// Cok oyunculuda host'tan gelen degistirilmis chunk'i uygula.
+    pub fn apply_remote_chunk(&mut self, cx: i32, cz: i32, rle: Vec<u8>) {
+        let Some(blocks) = rle_decode_chunk(&rle) else {
+            return;
+        };
+        let key = (cx, cz);
+        match self.chunks.get_mut(&key) {
+            Some(c) if c.is_full() => {
+                let (max_y, min_solid) = chunk_bounds(&blocks);
+                c.blocks = blocks;
+                c.max_y = max_y;
+                c.min_solid = min_solid;
+                c.modified = true;
+                c.dirty = true;
+                c.version = c.version.wrapping_add(1);
+                for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    self.touch_neighbor(cx + dx, cz + dz);
+                }
+            }
+            other => {
+                if let Some(c) = other {
+                    let (max_y, min_solid) = chunk_bounds(&blocks);
+                    c.max_y = max_y;
+                    c.min_solid = min_solid;
+                    c.modified = true;
+                    c.dirty = true;
+                    c.version = c.version.wrapping_add(1);
+                }
+                self.stored.insert(key, rle);
+                self.touch_region(key);
+            }
+        }
+        self.changed = true;
+        self.unsaved_changes = true;
+    }
+
+    /// Kaydedilecek (degistirilmis) chunk'lar, sikistirilmis halde
+    pub fn modified_chunks(&self) -> Vec<((i32, i32), Vec<u8>)> {
+        let mut out: Vec<((i32, i32), Vec<u8>)> = self
+            .stored
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        for (k, c) in &self.chunks {
+            if c.is_full() && c.modified {
+                out.push((*k, rle_encode_chunk(&c.blocks)));
+            }
+        }
+        out
+    }
+
+    pub fn full_chunk_count(&self) -> usize {
+        self.chunks.values().filter(|c| c.is_full()).count()
+    }
+}
+
+/// Toplam chunk + bolge geometrisi: (mesh sayisi, vertex, indeks)
+pub fn geometry_totals(world: &World) -> (usize, usize, usize) {
+    let meshes = world
+        .chunks
+        .values()
+        .filter_map(|c| c.mesh.as_ref())
+        .chain(world.regions.values().filter_map(|r| r.mesh.as_ref()));
+    let (mut n, mut v, mut i) = (0, 0, 0);
+    for m in meshes {
+        n += 1;
+        v += m.vertex_count;
+        i += m.opaque.iter().chain(m.water.iter()).map(|r| r.count as usize).sum::<usize>();
+    }
+    (n, v, i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rle_roundtrip() {
+        let data = gen_chunk_data(3, -7, 42).blocks;
+        let packed = rle_encode(&data);
+        assert!(packed.len() < data.len() / 4);
+        assert_eq!(rle_decode(&packed, GEN_VOLUME).unwrap(), data);
+        assert_eq!(rle_decode_chunk(&packed).unwrap(), data);
+        // Yanlis boy (SECTION katmanin kati degil) ya da CH'den uzun: reddedilir
+        assert!(rle_decode_chunk(&rle_encode(&data[..GEN_VOLUME - 256])).is_none());
+        assert!(rle_decode_chunk(&rle_encode(&vec![AIR; CHUNK_VOLUME + 16 * LAYER])).is_none());
+        assert!(rle_decode_chunk(&[]).is_none());
+    }
+
+    /// Normal arazi 64 katmanlik dizide kalir; yuksege konan blok diziyi
+    /// SECTION katina uzatir, kirilinca kayit yine 64'luk yazilir.
+    #[test]
+    fn tall_build_grows_chunk_only_where_used() {
+        let mut world = World::new(11);
+        for cz in -1..=1 {
+            for cx in -1..=1 {
+                world.accept_generated(cx, cz, gen_chunk_data(cx, cz, 11).blocks);
+            }
+        }
+        let c = &world.chunks[&(0, 0)];
+        assert_eq!(c.blocks.len(), GEN_VOLUME, "uretilen chunk 64 katman");
+        world.set(3, 300, 4, PLANKS);
+        world.set(3, CH - 1, 4, STONE);
+        world.set(3, CH, 4, STONE); // dunyanin disi: yok sayilir
+        let c = &world.chunks[&(0, 0)];
+        assert_eq!(c.blocks.len(), CHUNK_VOLUME);
+        assert_eq!(c.max_y, CH - 1);
+        assert_eq!(world.get(3, 300, 4), PLANKS);
+        assert_eq!(world.get(3, CH - 1, 4), STONE);
+        assert_eq!(world.get(3, 301, 4), AIR);
+        assert_eq!(world.get(3, CH, 4), AIR);
+        // Komsu chunk'ta dizinin ustu hava
+        assert_eq!(world.get(20, 200, 4), AIR);
+        // Tam detay mesh'i en ustteki blogu da cizer
+        assert!(super::super::jobs::mesh_full_sync(&mut world, 0, 0));
+        let mesh = world.chunks[&(0, 0)].mesh.as_ref().unwrap();
+        assert!(mesh.vertex_count > 0);
+        // Kayit: dolu kisim kadar; kirilinca 64'luk (eski surum de okur)
+        let saved = world.modified_chunks();
+        let back = rle_decode_chunk(&saved[0].1).unwrap();
+        assert_eq!(back.len(), CHUNK_VOLUME);
+        assert_eq!(back[idx(3, 300, 4)], PLANKS);
+        world.set(3, CH - 1, 4, AIR);
+        world.set(3, 300, 4, AIR);
+        let saved = world.modified_chunks();
+        assert_eq!(rle_decode(&saved[0].1, GEN_VOLUME).map(|b| b.len()), Some(GEN_VOLUME));
+        // Uzak (blok verisi bellekte olmayan) chunk'a yuksek blok
+        world.set(100, 400, 100, WOOD);
+        let far = rle_decode_chunk(&world.stored[&(6, 6)]).unwrap();
+        assert_eq!(far[idx(100 - 96, 400, 100 - 96)], WOOD);
+        assert_eq!(chunk_height(&far), 416);
+    }
+
+    /// Yuklenmemis chunk: arazi yuksekligine kadar duvar, ustu hava (ucan
+    /// oyuncu takilmaz); degistirilmis (yuksek yapi olabilecek) chunk tavana
+    /// kadar duvar.
+    #[test]
+    fn unloaded_chunk_is_wall_only_where_blocks_can_be() {
+        let mut world = World::new(4);
+        assert_eq!(world.get(40, 0, 40), STONE);
+        assert_eq!(world.get(40, GEN_HEIGHT - 1, 40), STONE);
+        assert_eq!(world.get(40, GEN_HEIGHT, 40), AIR);
+        assert_eq!(world.get(40, 300, 40), AIR);
+        world.set(40, 300, 40, PLANKS); // uzak chunk'a yuksek blok: stored'a gider
+        assert!(world.stored.contains_key(&(2, 2)));
+        assert_eq!(world.get(40, 300, 40), STONE);
+        assert_eq!(world.get(45, CH - 1, 33), STONE);
+        assert_eq!(world.get(40, CH, 40), AIR);
+    }
+}

@@ -1,0 +1,509 @@
+// ======================= HAYATTA KALMA =======================
+// Can, dusme hasari, blok kirma sureleri, yere dusen esyalar ve envanter.
+use super::{
+    COAL, COAL_BLOCK, COAL_ORE, DIRT, FURNACE, GRASS, LEAVES, PLANKS, SAND, SNOW, STONE, WATER,
+    WOOD, WOODEN_PICKAXE,
+};
+use serde::{Deserialize, Serialize};
+
+mod inventory;
+mod items;
+
+pub use inventory::{click_slot, take_output, Inventory, Stack};
+pub use items::DroppedItems;
+
+/// 5 kalp; 1 can = 1 kalp (yarim kalp yok)
+pub const MAX_HEALTH: i32 = 5;
+/// Can yenilenmesi: bu kadar sn'de bir kalp (bos candan dolmasi ~40 sn)
+pub const REGEN_SECS: f32 = 8.0;
+pub const STACK_SIZE: u32 = 64;
+/// Hizli erisim cubugu: 0..3 alet, 3..8 blok, 8..11 yemek / mesale vb.
+pub const HOTBAR_SLOTS: usize = 11;
+pub const INVENTORY_SLOTS: usize = 35; // 0..11 hizli erisim, 11..35 canta (24 yuva, 8x3)
+/// Cubuk gruplari: (baslangic, bitis) yuva araliklari
+pub const HOTBAR_GROUPS: [(usize, usize); 3] = [(0, 3), (3, 8), (8, 11)];
+/// Kayittaki envanter yuva duzeni. 1 (eski): 0..9 cubuk, 9..36 ana envanter.
+pub const INVENTORY_LAYOUT: u32 = 2;
+
+/// Esyanin hangi cubuk grubuna ait oldugu: 0 alet, 1 blok, 2 diger
+pub fn item_group(id: u8) -> usize {
+    if id == WOODEN_PICKAXE {
+        0
+    } else if is_placeable(id) {
+        1
+    } else {
+        2
+    }
+}
+
+/// Bu yuvaya bu esya konabilir mi? Cubuk yuvalari sadece kendi grubunu kabul eder.
+pub fn slot_accepts(slot: usize, id: u8) -> bool {
+    match HOTBAR_GROUPS.iter().position(|&(a, b)| slot >= a && slot < b) {
+        Some(g) => item_group(id) == g,
+        None => slot < INVENTORY_SLOTS,
+    }
+}
+/// 4 bloktan itibaren hasar: floor(mesafe) - 3 kalp (4 blok = 1 kalp)
+pub const SAFE_FALL: f32 = 3.0;
+
+// ---------------------------------------------------------------- tecrube
+/// Tecrube kaynaklari
+pub const XP_COAL_ORE: u32 = 3;
+pub const XP_CRAFT: u32 = 1;
+pub const XP_SMELT: u32 = 1;
+
+/// `level` seviyesinden bir sonrakine gecmek icin gereken puan
+pub fn xp_for_level(level: u32) -> u32 {
+    20 + level * 10
+}
+
+/// Toplam puandan (seviye, sonraki seviyeye ilerleme 0..1)
+pub fn xp_level(points: u32) -> (u32, f32) {
+    let mut level = 0;
+    let mut rest = points;
+    while rest >= xp_for_level(level) {
+        rest -= xp_for_level(level);
+        level += 1;
+    }
+    (level, rest as f32 / xp_for_level(level) as f32)
+}
+
+/// Oyunda var olan bir blok ya da esya mi? (kayitlardan bozuk veri gelmesin)
+pub fn known_item(id: u8) -> bool {
+    // Hava ve su envantere girmez; diger oyun bloklari protocol.rs'teki tek listeden
+    (id != crate::AIR && id != WATER && crate::protocol::is_vanilla_block(id))
+        || is_tool_or_item(id)
+        || crate::mods::is_mod_block(id)
+}
+
+/// Yere konamayan esya mi (komur, kazma, mod esyalari)?
+pub fn is_tool_or_item(id: u8) -> bool {
+    matches!(id, COAL | WOODEN_PICKAXE) || crate::mods::is_mod_item(id)
+}
+
+/// Yere konabilir blok mu?
+pub fn is_placeable(id: u8) -> bool {
+    id != 0 && id != WATER && !is_tool_or_item(id) && known_item(id)
+}
+
+/// Bir yuvaya en fazla kac tane sigar (aletler yigilmaz)
+pub fn max_stack(id: u8) -> u32 {
+    match id {
+        WOODEN_PICKAXE => 1,
+        _ => crate::mods::item_def(id).map_or(STACK_SIZE, |i| i.stack),
+    }
+}
+
+/// Kirma suresi (sn). Elde kazma varsa tas cinsi bloklar cok daha hizli kirilir.
+pub fn break_time(id: u8, held: Option<u8>) -> f32 {
+    let pick = held == Some(WOODEN_PICKAXE);
+    match id {
+        LEAVES => 0.35,
+        SNOW => 0.5,
+        GRASS | DIRT | SAND => 0.75,
+        PLANKS | WOOD => 2.0,
+        STONE => if pick { 0.9 } else { 3.0 },
+        COAL_ORE => if pick { 1.3 } else { 4.5 },
+        FURNACE => if pick { 1.6 } else { 5.0 },
+        COAL_BLOCK => if pick { 2.0 } else { 6.0 },
+        _ => match crate::mods::block_def(id) {
+            // Mod bloklari: kazmayla 3 kat hizli
+            Some(b) => if pick { b.hardness / 3.0 } else { b.hardness },
+            None => 1.0,
+        },
+    }
+}
+
+/// Kirilinca yere dusen blok (cimen toprak birakir)
+pub fn drop_for(id: u8) -> Option<u8> {
+    match id {
+        GRASS => Some(DIRT),
+        COAL_ORE => Some(COAL),
+        WATER | 0 => None,
+        other => match crate::mods::block_def(other) {
+            Some(b) => b.drop,
+            None => Some(other),
+        },
+    }
+}
+
+/// Hayatta kalmada kirilan blogun dusurdugu esya. Komur cevheri, komur blogu ve
+/// firin sadece kazmayla kirilirsa bir sey birakir (tas elle de toplanabilir).
+pub fn mined_drop(id: u8, held: Option<u8>) -> Option<u8> {
+    let pick = held == Some(WOODEN_PICKAXE);
+    let needs_pick = matches!(id, COAL_ORE | COAL_BLOCK | FURNACE)
+        || crate::mods::block_def(id).is_some_and(|b| b.needs_pickaxe);
+    if needs_pick && !pick {
+        return None;
+    }
+    drop_for(id)
+}
+
+// ---------------------------------------------------------------- uretim (crafting)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Recipe {
+    pub input: (u8, u32),
+    pub output: (u8, u32),
+}
+
+/// Tum uretim tarifleri: oyunun kendileri + modlarin ekledikleri
+pub fn recipes() -> &'static [Recipe] {
+    crate::mods::registry().recipes()
+}
+
+// ---------------------------------------------------------------- firin
+/// Bir esyanin pisme suresi (sn)
+pub const SMELT_TIME: f32 = 5.0;
+
+/// Firinda pisirilince ne olur?
+pub fn smelt_result(id: u8) -> Option<u8> {
+    match id {
+        WOOD | COAL_ORE => Some(COAL),
+        _ => crate::mods::registry().smelt(id),
+    }
+}
+
+/// Yakit olarak kac saniye yanar? (komur = 8 esya pisirir)
+pub fn fuel_time(id: u8) -> Option<f32> {
+    match id {
+        COAL => Some(40.0),
+        COAL_BLOCK => Some(400.0),
+        WOOD | PLANKS => Some(7.5),
+        WOODEN_PICKAXE => Some(5.0),
+        _ => crate::mods::block_def(id)
+            .and_then(|b| b.fuel)
+            .or_else(|| crate::mods::item_def(id).and_then(|i| i.fuel)),
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize, Debug)]
+pub struct Furnace {
+    pub input: Option<Stack>,
+    pub fuel: Option<Stack>,
+    pub output: Option<Stack>,
+    /// Kalan yanma suresi ve son yakitin toplam suresi (sn)
+    pub burn: f32,
+    pub burn_max: f32,
+    /// Icteki esyanin pisme ilerlemesi (sn)
+    pub progress: f32,
+}
+
+impl Furnace {
+    fn result(&self) -> Option<u8> {
+        let out = smelt_result(self.input?.id)?;
+        match self.output {
+            None => Some(out),
+            Some(o) if o.id == out && o.count < max_stack(out) => Some(out),
+            _ => None,
+        }
+    }
+
+    pub fn is_lit(&self) -> bool {
+        self.burn > 0.0
+    }
+
+    pub fn tick(&mut self, dt: f32) {
+        let can_smelt = self.result().is_some();
+        if self.burn <= 0.0 && can_smelt {
+            if let Some(f) = self.fuel.as_mut() {
+                if let Some(t) = fuel_time(f.id) {
+                    f.count -= 1;
+                    if f.count == 0 {
+                        self.fuel = None;
+                    }
+                    self.burn = t;
+                    self.burn_max = t;
+                }
+            }
+        }
+        if self.burn > 0.0 {
+            self.burn = (self.burn - dt).max(0.0);
+            if can_smelt {
+                self.progress += dt;
+                if self.progress >= SMELT_TIME {
+                    self.progress = 0.0;
+                    if let Some(out) = self.result() {
+                        if let Some(i) = self.input.as_mut() {
+                            i.count -= 1;
+                            if i.count == 0 {
+                                self.input = None;
+                            }
+                        }
+                        match self.output.as_mut() {
+                            Some(o) => o.count += 1,
+                            None => self.output = Some(Stack { id: out, count: 1 }),
+                        }
+                    }
+                }
+            } else {
+                self.progress = 0.0;
+            }
+        } else {
+            self.progress = (self.progress - dt * 2.0).max(0.0);
+        }
+    }
+
+    /// Firin kirilinca icindekiler
+    pub fn drain(&mut self) -> Vec<Stack> {
+        [self.input.take(), self.fuel.take(), self.output.take()]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// Kayittan gelen veriyi temizler
+    pub fn sanitized(mut self) -> Furnace {
+        for s in [&mut self.input, &mut self.fuel, &mut self.output] {
+            if let Some(st) = s {
+                if !known_item(st.id) || st.count == 0 {
+                    *s = None;
+                } else {
+                    st.count = st.count.min(max_stack(st.id));
+                }
+            }
+        }
+        let fin = |v: f32, max: f32| if v.is_finite() { v.clamp(0.0, max) } else { 0.0 };
+        self.burn_max = fin(self.burn_max, 400.0);
+        self.burn = fin(self.burn, self.burn_max);
+        self.progress = fin(self.progress, SMELT_TIME);
+        self
+    }
+}
+
+/// Dusme yuksekligine gore hasar (kalp): 4 blok ve fazlasinda floor(mesafe) - 3
+pub fn fall_damage(distance: f32) -> i32 {
+    if distance.is_finite() && distance >= SAFE_FALL + 1.0 {
+        (distance.floor() - SAFE_FALL) as i32
+    } else {
+        0
+    }
+}
+
+// ---------------------------------------------------------------- can
+/// Olum nedeni: oyundaki TEK tip. Aga `wire()` koduyla gider
+/// (protocol.rs'te sadece u8 sabitleri var, ikinci bir enum yok).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DeathCause {
+    /// Yuksekten dusme
+    Fall,
+    /// Dunyanin altindaki bosluga dusme
+    Void,
+    /// Diger (mod betigi hasari vb.)
+    Other,
+    /// Baska bir oyuncu oldurdu (ag numarasi; satirdaki ismi host dogrular)
+    Player { killer: u64 },
+}
+
+impl DeathCause {
+    /// Died mesajindaki kod (protocol::DEATH_*)
+    pub fn wire(self) -> u8 {
+        use crate::protocol::{DEATH_FALL, DEATH_OTHER, DEATH_PVP, DEATH_VOID};
+        match self {
+            DeathCause::Fall => DEATH_FALL,
+            DeathCause::Void => DEATH_VOID,
+            DeathCause::Other => DEATH_OTHER,
+            DeathCause::Player { .. } => DEATH_PVP,
+        }
+    }
+
+    /// Died mesajindaki olduren (sadece Player)
+    pub fn killer(self) -> Option<u64> {
+        match self {
+            DeathCause::Player { killer } => Some(killer),
+            _ => None,
+        }
+    }
+}
+
+pub struct Health {
+    pub hp: i32,
+    pub regen_timer: f32,
+    /// Hasar alinca ekranin kizarmasi (sn)
+    pub hurt_flash: f32,
+    pub dead: bool,
+    /// Bu olum oyuna bildirildi mi (on_death tam bir kez calissin)
+    death_reported: bool,
+}
+
+impl Health {
+    pub fn new() -> Health {
+        Health {
+            hp: MAX_HEALTH,
+            regen_timer: 0.0,
+            hurt_flash: 0.0,
+            dead: false,
+            death_reported: false,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Health::new();
+    }
+
+    /// Olum anini tam bir kez verir: oyuncu olu ve bu olum henuz
+    /// bildirilmediyse true doner, sonraki cagrilarda (yeniden dogana kadar) false.
+    pub fn take_death(&mut self) -> bool {
+        if self.dead && !self.death_reported {
+            self.death_reported = true;
+            return true;
+        }
+        false
+    }
+
+    /// Hasar verir; oyuncu oldu ise true doner
+    pub fn damage(&mut self, amount: i32) -> bool {
+        if amount <= 0 || self.dead {
+            return false;
+        }
+        self.hp = (self.hp - amount).max(0);
+        self.hurt_flash = 0.45;
+        self.regen_timer = 0.0;
+        if self.hp == 0 {
+            self.dead = true;
+            return true;
+        }
+        false
+    }
+
+    /// Can ekler (mod betigi); olu oyuncuyu diriltmez. MAX_HEALTH'e kirpilir.
+    pub fn heal(&mut self, amount: i32) {
+        if amount > 0 && !self.dead {
+            self.hp = (self.hp.saturating_add(amount)).min(MAX_HEALTH);
+        }
+    }
+
+    /// Aclik sistemi yok: can yavasca kendiliginden dolar (REGEN_SECS'de bir kalp)
+    pub fn tick(&mut self, dt: f32) {
+        self.hurt_flash = (self.hurt_flash - dt).max(0.0);
+        if self.dead || self.hp >= MAX_HEALTH {
+            self.regen_timer = 0.0;
+            return;
+        }
+        self.regen_timer += dt;
+        if self.regen_timer >= REGEN_SECS {
+            self.regen_timer = 0.0;
+            self.hp = (self.hp + 1).min(MAX_HEALTH);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// known_item, protocol::is_vanilla_block'tan turetilince sonucu degismemeli
+    #[test]
+    fn known_item_matches_old_definition() {
+        let old = |id: u8| {
+            matches!(id, 1..=8 | 11..=13) || is_tool_or_item(id) || crate::mods::is_mod_block(id)
+        };
+        for id in 0..=255u8 {
+            assert_eq!(known_item(id), old(id), "id {id}");
+        }
+    }
+
+    #[test]
+    fn fall_damage_starts_after_three_blocks() {
+        assert_eq!(fall_damage(1.3), 0);
+        assert_eq!(fall_damage(3.0), 0);
+        assert_eq!(fall_damage(3.9), 0);
+        assert_eq!(fall_damage(4.0), 1);
+        assert_eq!(fall_damage(4.9), 1);
+        assert_eq!(fall_damage(5.0), 2);
+        assert_eq!(fall_damage(8.0), MAX_HEALTH, "8 blok tam can");
+        assert_eq!(fall_damage(f32::NAN), 0);
+    }
+
+    #[test]
+    fn xp_levels() {
+        assert_eq!(xp_level(0), (0, 0.0));
+        assert_eq!(xp_level(10), (0, 0.5));
+        assert_eq!(xp_level(20), (1, 0.0));
+        assert_eq!(xp_level(20 + 30), (2, 0.0));
+    }
+
+    #[test]
+    fn pickaxe_rules() {
+        assert!(break_time(STONE, Some(WOODEN_PICKAXE)) < break_time(STONE, None));
+        assert_eq!(mined_drop(COAL_ORE, None), None);
+        assert_eq!(mined_drop(COAL_ORE, Some(WOODEN_PICKAXE)), Some(COAL));
+        assert_eq!(mined_drop(STONE, None), Some(STONE));
+        assert!(!is_placeable(COAL) && !is_placeable(WOODEN_PICKAXE) && is_placeable(FURNACE));
+    }
+
+    #[test]
+    fn furnace_smelts_wood_into_coal() {
+        let mut f = Furnace {
+            input: Some(Stack { id: WOOD, count: 3 }),
+            fuel: Some(Stack { id: COAL, count: 1 }),
+            ..Default::default()
+        };
+        for _ in 0..(SMELT_TIME as i32 * 3 * 10 + 5) {
+            f.tick(0.1);
+        }
+        assert_eq!(f.input, None);
+        assert_eq!(f.output, Some(Stack { id: COAL, count: 3 }));
+        assert_eq!(f.fuel, None);
+        assert!(f.is_lit());
+        // Yakit yoksa pisirmez
+        let mut g = Furnace {
+            input: Some(Stack { id: WOOD, count: 1 }),
+            ..Default::default()
+        };
+        g.tick(10.0);
+        assert_eq!(g.output, None);
+    }
+
+    #[test]
+    fn health_dies_and_regenerates() {
+        let mut h = Health::new();
+        assert_eq!(h.hp, 5); // 5 kalp, 1 can = 1 kalp
+        assert!(!h.damage(3));
+        assert_eq!(h.hp, 2);
+        h.tick(REGEN_SECS - 0.5);
+        assert_eq!(h.hp, 2);
+        h.tick(0.6);
+        assert_eq!(h.hp, 3);
+        // Bostan doluya ~40 sn (eski 10 puanli sistemle ayni)
+        assert!((REGEN_SECS * MAX_HEALTH as f32 - 40.0).abs() < 0.01);
+        h.heal(100);
+        assert_eq!(h.hp, MAX_HEALTH);
+        assert!(h.damage(100));
+        assert!(h.dead);
+        h.tick(10.0);
+        h.heal(3);
+        assert_eq!(h.hp, 0, "olu iyilesmez");
+    }
+
+    #[test]
+    fn death_is_reported_exactly_once() {
+        let mut h = Health::new();
+        assert!(!h.take_death(), "canliyken olum yok");
+        assert!(!h.damage(3));
+        assert!(!h.take_death());
+        // Olduren hasar bir kez true doner, sonraki hasar olumu tekrarlamaz
+        assert!(h.damage(MAX_HEALTH));
+        assert!(!h.damage(MAX_HEALTH));
+        assert!(!h.damage(1));
+        assert!(h.take_death(), "olum ani bir kez bildirilir");
+        assert!(!h.take_death(), "ikinci kez bildirilmez");
+        h.tick(1.0);
+        assert!(!h.take_death());
+        // Yeniden dogunca yeni olum yeniden bildirilir
+        h.reset();
+        assert!(!h.take_death());
+        assert!(h.damage(MAX_HEALTH));
+        assert!(h.take_death());
+    }
+
+    #[test]
+    fn death_cause_wire_codes_are_distinct() {
+        let codes = [DeathCause::Fall.wire(), DeathCause::Void.wire(), DeathCause::Other.wire()];
+        assert_eq!(DeathCause::Player { killer: 7 }.wire(), crate::protocol::DEATH_PVP);
+        assert_eq!(DeathCause::Player { killer: 7 }.killer(), Some(7));
+        assert_eq!(DeathCause::Fall.killer(), None);
+        assert_eq!(crate::protocol::death_text("A", codes[0]), "[Ölüm] A düştü");
+        assert_eq!(crate::protocol::death_text("A", codes[1]), "[Ölüm] A boşluğa düştü");
+        assert_eq!(crate::protocol::death_text("A", codes[2]), "[Ölüm] A öldü");
+    }
+}

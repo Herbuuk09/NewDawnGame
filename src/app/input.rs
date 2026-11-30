@@ -1,0 +1,318 @@
+//! Kare basi, klavye kisayollari, sohbet / komutlar ve ESC.
+use super::*;
+
+impl App {
+    /// Kare basi: zaman, fare, gorus mesafesi, kisayollar, sahne hedefi,
+    /// resource pack klasorunun izlenmesi.
+    pub(super) async fn begin_frame(&mut self) -> Frame {
+        let started = Instant::now();
+        let dt = get_frame_time().min(0.05);
+        let mouse: Vec2 = mouse_position().into();
+        let clicked = is_mouse_button_pressed(MouseButton::Left);
+        if self.gfx.borderless_pending > 0 {
+            self.gfx.borderless_pending -= 1;
+            if self.gfx.borderless_pending == 0 {
+                make_borderless();
+            }
+        }
+
+        if is_key_pressed(KeyCode::F11) {
+            let s = &mut self.settings;
+            s.display_mode = if s.display_mode == 2 { 0 } else { 2 };
+            s.fullscreen = s.display_mode != 2;
+            self.gfx.borderless_pending = apply_display(s.display_mode, s.resolution);
+            s.request_save();
+        }
+        let playing = self.state == State::Playing;
+        // M: harita (envanter / sohbet acikken ya da olu iken acilmaz)
+        if playing
+            && !self.game.health.dead
+            && !self.chat.open
+            && !self.game.inventory_open
+            && is_key_pressed(KeyCode::M)
+        {
+            let open = !self.game.map_open;
+            self.set_map_open(open);
+        }
+        let map_open = self.game.map_open;
+        if playing && !map_open && !self.game.health.dead && !self.chat.open && is_key_pressed(KeyCode::Tab) {
+            self.game.inventory_open = !self.game.inventory_open;
+            self.game.open_furnace = None;
+            if !self.game.inventory_open {
+                self.game.return_cursor_item(self.net.session.as_mut());
+            }
+            set_cursor_grab(!self.game.inventory_open && !self.chat.open);
+            show_mouse(self.game.inventory_open || self.chat.open);
+            if self.game.inventory_open {
+                self.skip_look = true;
+            }
+        }
+        if playing && !map_open && !self.chat.open && !self.game.inventory_open && is_key_pressed(KeyCode::F5) {
+            self.game.camera_view = self.game.camera_view.next();
+            self.skip_look = true;
+        }
+
+        // Ic cizim cozunurlugu: tam ekran modlarinda secilen cozunurluk,
+        // ustune grafik kalitesi olcegi (Performans 0.75x, Dengeli 1x, Kalite 2x).
+        let s = &self.settings;
+        let (base_w, base_h) = if s.display_mode != 2 && s.resolution != (0, 0) {
+            (s.resolution.0 as f32, s.resolution.1 as f32)
+        } else {
+            (screen_width(), screen_height())
+        };
+        let mut scale = QUALITY_SCALES[s.graphics_quality.min(2)];
+        if scale > 1.0 && base_w > 2560.0 {
+            scale = 1.5; // 4K ekranda 2x cok agir
+        }
+        let target_size = (
+            ((base_w * scale).round() as u32).clamp(320, 8192),
+            ((base_h * scale).round() as u32).clamp(180, 8192),
+        );
+        // 3B sahne her zaman 32-bit derinlikli kendi hedefimize cizilir.
+        self.gfx.scene_target.ensure(target_size.0, target_size.1);
+
+        // Tam detay yaricapi + (LOD aciksa) dusuk detayli ek halka.
+        // Launcher'da secilen RAM miktari yukleme mesafesini sinirlar; tam detay
+        // ise ekranda gorulebilecegi mesafeyle sinirlanir (ufuk ayni kalir).
+        let s = &self.settings;
+        let (view_eff, lod_eff) =
+            paths::ram_limited_distances(s.view_distance, s.lod_distance, s.lod_enabled);
+        let (view_eff, lod_eff) = cap_full_detail(view_eff, lod_eff, s.lod_enabled, target_size.1, s.fov);
+        let radius = view_eff + if s.lod_enabled { lod_eff } else { 0 };
+
+        if playing && !self.chat.open && !self.game.inventory_open {
+            if is_key_pressed(KeyCode::T) && !self.game.health.dead && !map_open {
+                self.chat.open();
+                set_cursor_grab(false);
+                show_mouse(true);
+            }
+            if is_key_pressed(KeyCode::F3) {
+                self.gfx.f3_open = !self.gfx.f3_open;
+            }
+            if is_key_pressed(KeyCode::F2) {
+                self.gfx.screenshot_requested = true;
+            }
+        }
+
+        self.refresh_packs(dt).await;
+
+        Frame {
+            started,
+            dt,
+            mouse,
+            clicked,
+            view_eff,
+            lod_eff,
+            radius,
+            typed: Vec::new(),
+            chat_just_closed: false,
+            mp_menu_open: false,
+            eye: Vec3::ZERO,
+            front: Vec3::X,
+            camera: CameraSetup::first_person(Vec3::ZERO, Vec3::X),
+            target: None,
+            held: None,
+            inventory_panel: InventoryPanel::Crafting,
+            chunk: (0, 0),
+            show_world: false,
+        }
+    }
+
+    /// Ayarlar > Resource Packs acikken klasoru izler: yeni paket hemen gorunur
+    async fn refresh_packs(&mut self, dt: f32) {
+        let gfx = &mut self.gfx;
+        gfx.pack_refresh_timer -= dt;
+        let on_packs_tab = self.state == State::Settings && self.menus.settings_screen.tab == TAB_PACKS;
+        if !on_packs_tab || gfx.pack_refresh_timer > 0.0 {
+            return;
+        }
+        gfx.pack_refresh_timer = 0.75;
+        let latest_packs = scan_resource_packs();
+        let latest_signature = pack_signature(&latest_packs);
+        if latest_signature == gfx.known_pack_signature {
+            return;
+        }
+        gfx.packs = latest_packs;
+        gfx.known_pack_signature = latest_signature;
+        // Oyuncunun secimi (ayar) varsa o, yoksa Default. Ayar YAZILMAZ: yedek
+        // paket secimin yerine kaydedilmez; paket duzelince secim geri gelir.
+        gfx.selected_pack_idx = pack_index(&gfx.packs, &self.settings.selected_pack);
+        if let Some(pack) = gfx.packs.get(gfx.selected_pack_idx) {
+            gfx.textures = load_pack_textures(pack).await;
+        }
+    }
+
+    /// Yazilan karakterler, sohbet ve komutlar
+    pub(super) fn handle_text_and_chat(&mut self, f: &mut Frame) {
+        while let Some(c) = get_char_pressed() {
+            f.typed.push(c);
+        }
+
+        if self.state == State::Multiplayer
+            && self.net.menu.handle_typing(&f.typed, &mut self.settings.relay_server)
+        {
+            self.settings.request_save();
+        }
+
+        // Sohbet: yazma, Enter ile mesaj / komut
+        let (chat_just_closed, submitted) = self.chat.handle_input(&f.typed);
+        f.chat_just_closed = chat_just_closed;
+        if chat_just_closed {
+            set_cursor_grab(true);
+            show_mouse(false);
+            self.last_mouse = f.mouse;
+            self.skip_look = true;
+        }
+        match submitted {
+            Some(Submitted::Command(Command::GodMode)) => {
+                self.game.god_mode = true;
+                self.game.player.stop_flying();
+                self.chat.push("[Sistem] God modu açıldı.");
+            }
+            Some(Submitted::Command(Command::Survival)) => {
+                self.game.god_mode = false;
+                self.game.player.stop_flying();
+                self.chat.push("[Sistem] Survival moduna dönüldü.");
+            }
+            Some(Submitted::Command(Command::SetTime(Some(hour)))) => {
+                self.game.world.time_of_day = hour;
+                self.game.world.unsaved_changes = true;
+                self.chat.push(format!(
+                    "[Sistem] Şafak Saati {} ({}) olarak ayarlandı.",
+                    daytime::clock_text(hour),
+                    daytime::phase_name(hour)
+                ));
+            }
+            Some(Submitted::Command(Command::SetTime(None))) => {
+                self.chat.push("[Sistem] Kullanım: /time set morning | night | 0-19 (gün 20 saat)");
+            }
+            Some(Submitted::Message(message)) if message.starts_with('/') => {
+                self.handle_unknown_command(&message);
+            }
+            Some(Submitted::Message(message)) => {
+                let line = match self.net.session.as_mut() {
+                    Some(session) => session.send_chat(&message),
+                    None => format!("{}: {}", self.settings.player_name, message),
+                };
+                self.chat.push(line);
+            }
+            None => {}
+        }
+        if self.chat.open {
+            self.last_mouse = f.mouse;
+        }
+
+        if self.state == State::Settings {
+            self.menus.settings_screen.capture_binding(&mut self.settings);
+        }
+    }
+
+    /// Oyunun bilmedigi komut: once /reload ve /mods, sonra mod betikleri
+    fn handle_unknown_command(&mut self, message: &str) {
+        let name = message.split_whitespace().next().unwrap_or("").to_lowercase();
+        if name == "/reload" || name == "/yenile" {
+            self.reload_mods_requested = true;
+        } else if name == "/mods" || name == "/modlar" {
+            let reg = mods::registry();
+            self.chat.push(format!("[Sistem] {} mod yüklü:", reg.loaded_count()));
+            for m in &reg.mods {
+                self.chat.push(match &m.error {
+                    None => format!("  {} {} ({} blok, {} eşya)", m.name, m.version, m.blocks, m.items),
+                    Some(e) => format!("  {} HATA: {}", m.id, e),
+                });
+            }
+        } else if name == "/pvp" && self.game.in_game {
+            // /pvp on | off (sadece host / tek oyunculu); arguman yoksa durumu yazar
+            let arg = message.split_whitespace().nth(1).map(|a| a.to_lowercase());
+            let wanted = match arg.as_deref() {
+                Some("on" | "ac" | "acik" | "aç" | "açık") => Some(true),
+                Some("off" | "kapat" | "kapali" | "kapalı") => Some(false),
+                _ => None,
+            };
+            let is_client = self.net.session.as_ref().is_some_and(|s| !s.is_host());
+            match wanted {
+                Some(_) if is_client => self.chat.push("[Sistem] PvP ayarını sadece host değiştirebilir."),
+                Some(on) => {
+                    self.game.pvp = on;
+                    self.game.world.unsaved_changes = true;
+                    match self.net.session.as_mut() {
+                        // Host: herkese Pvp mesaji ve System satiri (bize de gelir)
+                        Some(session) => session.set_pvp(on, true),
+                        None => self.chat.push(protocol::pvp_text(on)),
+                    }
+                }
+                None => self.chat.push(protocol::pvp_text(self.game.pvp)),
+            }
+        } else if self.game.in_game {
+            let look = self.game.player.front();
+            let mut handled = false;
+            self.run_scripts(look, |scripts, view| {
+                let (ok, actions) = scripts.on_command(message, view);
+                handled = ok;
+                actions
+            });
+            if !handled {
+                self.chat.push(format!("[Sistem] Bilinmeyen komut: {}", name));
+            }
+        }
+    }
+
+    /// ESC: bir ust ekrana don
+    pub(super) fn handle_escape(&mut self, f: &Frame) {
+        if !is_key_pressed(KeyCode::Escape) || f.chat_just_closed {
+            return;
+        }
+        match self.state {
+            State::Playing => {
+                if self.game.map_open {
+                    self.set_map_open(false);
+                } else if self.game.inventory_open {
+                    self.game.inventory_open = false;
+                    self.game.open_furnace = None;
+                    self.game.return_cursor_item(self.net.session.as_mut());
+                    set_cursor_grab(true);
+                    show_mouse(false);
+                } else {
+                    self.state = State::Pause;
+                    set_cursor_grab(false);
+                    show_mouse(true);
+                }
+            }
+            State::Pause => {
+                self.state = State::Playing;
+                // Olum ekranindaysa fare serbest kalsin (Yeniden Dog butonu)
+                set_cursor_grab(!self.game.health.dead);
+                show_mouse(self.game.health.dead);
+                self.skip_look = true;
+            }
+            State::Settings => self.state = self.settings_from,
+            State::WorldCreate => self.state = State::WorldSelect,
+            State::Mods => self.state = State::MainMenu,
+            State::WorldSelect => {
+                if !self.menus.world_select.close_modal() {
+                    self.state = State::MainMenu;
+                }
+            }
+            State::Multiplayer => {
+                self.net.session = None; // yarim kalan baglanti girisimini iptal et
+                self.state = State::MainMenu;
+            }
+            State::MainMenu => self.menus.main_menu.escape(),
+            _ => {}
+        }
+    }
+
+    /// Dunya adi / seed / yeniden adlandirma yazma ve oynanma suresi
+    pub(super) fn handle_world_name_typing(&mut self, f: &Frame) {
+        match self.state {
+            State::WorldCreate => self.menus.world_create.handle_typing(&f.typed, f.dt),
+            State::WorldSelect => self.menus.world_select.handle_typing(&f.typed, f.dt),
+            State::TexEditor => self.menus.tex_editor.handle_typing(&f.typed, f.dt),
+            _ => {}
+        }
+        // Oynanma suresi (tek oyunculuda duraklatma sayilmaz)
+        if self.game.in_game && (self.state == State::Playing || self.net.session.is_some()) {
+            self.game.play_secs += get_frame_time().min(1.0) as f64;
+        }
+    }
+}

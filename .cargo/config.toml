@@ -1,0 +1,10 @@
+# Derleme ciktilari (target) oyun klasorunu sisirmesin diye disarida tutulur.
+# build.bat de ayni klasoru kullanir. Klasoru silmek guvenlidir (sadece
+# sonraki derleme bastan yapilir).
+[build]
+target-dir = "C:/Users/Serdar'ın Emjuku/AppData/Local/NewDawnBuild/target"
+
+# `cargo run` / `cargo test` ile calisan oyun mods, ResourcePack, saves ve
+# ayarlar.txt'yi bu proje klasorunde bulsun (exe artik target'ta, disarida).
+[env]
+NEWDAWN_DEV_DIR = { value = ".", relative = true }

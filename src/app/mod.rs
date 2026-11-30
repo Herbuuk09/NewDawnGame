@@ -1,0 +1,635 @@
+//! Oyunun calisma zamani: butun durum ve her karede sirayla calisan asamalar.
+//!
+//! Eskiden hepsi `main()` icinde 1.750 satir ve 78 degiskendi. Simdi durum
+//! anlamli gruplarda (`Game`, `Net`, `Gfx`, `Menus`) ve her asama kendi
+//! dosyasinda:
+//!
+//! | Dosya          | Asama                                                    |
+//! |----------------|----------------------------------------------------------|
+//! | `input.rs`     | kare basi, kisayollar, sohbet ve komutlar, ESC           |
+//! | `loading.rs`   | dunya kurma / yukleme ekrani                             |
+//! | `net.rs`       | cok oyunculu ag olaylari                                 |
+//! | `gameplay.rs`  | oyuncu, envanter, firin, chunk                           |
+//! | `interact.rs`  | bakilan blok, blok kirma/koyma, firin acma               |
+//! | `scripts.rs`   | mod betikleri (calistirma, yeniden yukleme, her kare)    |
+//! | `items.rs`     | yere esya birakma (spawn_drop), yerdeki esyalar          |
+//! | `draw.rs`      | 3B dunya ve ekran efektleri                              |
+//! | `screens.rs`   | arayuz ve menu eylemleri                                 |
+//! | `voice_chat.rs`| sesli sohbet: P tusu, ses gonderme, uzakliga gore ses    |
+//!
+//! Asamalarin SIRASI onemlidir (or. ag olaylari oyuncu hareketinden once,
+//! cizim en sonda); `frame` bu sirayi tek bakista gosterir.
+mod draw;
+mod gameplay;
+mod input;
+mod interact;
+mod items;
+mod loading;
+mod net;
+mod screens;
+mod scripts;
+mod voice_chat;
+
+pub use loading::{resolve_seed, start_world, PendingLoad};
+pub use net::{open_host, relay_from_settings};
+pub use items::spawn_drop;
+use net::RemotePlayer;
+
+use crate::*;
+
+/// Kamera gorunumu: F5 sirayla birinci sahis -> arkadan -> onden -> birinci sahis
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CameraView {
+    FirstPerson,
+    /// Ucuncu sahis, oyuncunun arkasindan
+    ThirdBack,
+    /// Ucuncu sahis, oyuncunun onunden yuzune bakar
+    ThirdFront,
+}
+
+impl CameraView {
+    /// F5'te bir sonraki gorunum
+    pub fn next(self) -> CameraView {
+        match self {
+            CameraView::FirstPerson => CameraView::ThirdBack,
+            CameraView::ThirdBack => CameraView::ThirdFront,
+            CameraView::ThirdFront => CameraView::FirstPerson,
+        }
+    }
+
+    pub fn is_third_person(self) -> bool {
+        self != CameraView::FirstPerson
+    }
+}
+
+/// Bu karenin kamerasi ve ona bagli cizim kararlari (tek yerden: draw::camera_setup)
+#[derive(Clone, Copy, Debug)]
+pub struct CameraSetup {
+    pub position: Vec3,
+    pub target: Vec3,
+    /// Yerel oyuncunun modeli cizilsin mi (ucuncu sahis)
+    pub draw_model: bool,
+    /// Birinci sahis el cizilsin mi
+    pub draw_hand: bool,
+    /// Nisangah gosterilsin mi (onden gorunumde gizli)
+    pub show_crosshair: bool,
+}
+
+impl CameraSetup {
+    pub fn first_person(eye: Vec3, front: Vec3) -> CameraSetup {
+        CameraSetup {
+            position: eye,
+            target: eye + front,
+            draw_model: false,
+            draw_hand: true,
+            show_crosshair: true,
+        }
+    }
+}
+
+/// Oynanan dunya ve oyuncu
+pub struct Game {
+    pub world: World,
+    pub chunk_worker: ChunkWorker,
+    pub in_game: bool,
+    /// Bir onceki karede oyunda miydik? (dunyaya giris olayi icin)
+    pub was_in_game: bool,
+    pub spawn: Vec3,
+    pub player: Player,
+    /// Karakter animasyonu (yerel oyuncu)
+    pub player_anim: Animator,
+    /// Baslayan her kol vurusunda bir artar (sarmali); PlayerState ile gider,
+    /// digerleri deger degisince vurusu oynatir
+    pub swing_seq: u8,
+    /// Kamera gorunumu (F5 ile degisir)
+    pub camera_view: CameraView,
+    /// Karakter govdesinin yonu: bakis yonunu gecikmeli izler (kafa 45 dereceye
+    /// kadar govdeden bagimsiz doner). Sadece cizim icin, aga gonderilmez.
+    pub body_yaw: f32,
+    /// Secili hizli erisim yuvasi
+    pub selected: usize,
+    /// Secili esyanin adinin gorunme suresi
+    pub name_timer: f32,
+    pub seed_label: String,
+    /// Oynanan dunyanin kaydi (klasor, isim, tarih, sure)
+    pub world_info: SaveInfo,
+    pub play_secs: f64,
+    pub save_timer: f32,
+    /// Dunya logosu: yeni dunyada birkac saniye sonra cekilir
+    pub thumb_timer: Option<f32>,
+    pub god_mode: bool,
+    /// Oyuncular birbirine vurabilir mi (dunya ayari; istemcide host'unki)
+    pub pvp: bool,
+    /// Vurus bekleme suresi (sn): 0 olunca yeniden vurulabilir
+    pub attack_cooldown: f32,
+    /// Q basili tutuluyor: sonraki tek esya atisina kalan sure (sn)
+    pub drop_repeat: Option<f32>,
+    pub health: Health,
+    /// Toplam tecrube puani
+    pub xp: u32,
+    pub inventory: Inventory,
+    pub inventory_open: bool,
+    /// Harita (M) acik mi
+    pub map_open: bool,
+    /// Envanterde elde yiginla basili tutulan tik: (sag tus mu, gezilen yuvalar)
+    pub inv_drag: Option<(bool, Vec<usize>)>,
+    /// Son yigin alma (cift tikla toplama icin): (yuva, zaman)
+    pub last_pickup: Option<(usize, f64)>,
+    /// Envanter ekrani bir firin icin acildiysa firinin konumu
+    pub open_furnace: Option<Cell>,
+    pub dropped: DroppedItems,
+    pub particles: Particles,
+    /// (kirilan blok, gecen sure)
+    pub breaking: Option<(Cell, f32)>,
+    pub break_cooldown: f32,
+    /// Yukleme ekrani: kurulacak dunya ve kare kare hazirlanan alan
+    pub pending_load: Option<PendingLoad>,
+    pub area_loader: Option<AreaLoader>,
+    pub loading_new: bool,
+}
+
+impl Game {
+    fn new() -> Self {
+        Game {
+            world: World::new(0),
+            chunk_worker: ChunkWorker::new(),
+            in_game: false,
+            was_in_game: false,
+            spawn: Vec3::ZERO,
+            player: Player::new(),
+            player_anim: Animator::default(),
+            swing_seq: 0,
+            camera_view: CameraView::FirstPerson,
+            body_yaw: 0.0,
+            selected: 0,
+            name_timer: 0.0,
+            seed_label: String::new(),
+            world_info: SaveInfo::default(),
+            play_secs: 0.0,
+            save_timer: 0.0,
+            thumb_timer: None,
+            god_mode: false,
+            pvp: true,
+            attack_cooldown: 0.0,
+            drop_repeat: None,
+            health: Health::new(),
+            xp: 0,
+            inventory: Inventory::new(),
+            inventory_open: false,
+            map_open: false,
+            inv_drag: None,
+            last_pickup: None,
+            open_furnace: None,
+            dropped: DroppedItems::new(),
+            particles: Particles::new(),
+            breaking: None,
+            break_cooldown: 0.0,
+            pending_load: None,
+            area_loader: None,
+            loading_new: true,
+        }
+    }
+
+    /// Bu oyuncunun kaydedilecek durumu
+    pub fn player_save(&self) -> PlayerState {
+        PlayerState {
+            pos: Some(self.player.pos),
+            yaw: self.player.yaw,
+            pitch: self.player.pitch,
+            health: if self.health.dead { MAX_HEALTH } else { self.health.hp },
+            inventory: self.inventory.to_saved(),
+            inventory_layout: INVENTORY_LAYOUT,
+            xp: self.xp,
+            flying: self.player.flying,
+            selected: self.selected,
+        }
+    }
+
+    /// Kaydi her yerde ayni sekilde yazar (oynanma suresi dahil). Oyuncu
+    /// verisi `player_name` ile (saves::player_key) yazilir.
+    pub fn save_now(&mut self, player_name: &str, background: bool) -> Result<std::path::PathBuf, String> {
+        self.world_info.play_time = self.play_secs as u64;
+        // Cok oyunculu istemci: dunya host'un; sadece kendi oyuncu verisi yazilir
+        if let Some(seed) = self.world_info.client_of {
+            return save_client_player(seed, player_name, &self.player_save(), self.world_info.play_time);
+        }
+        let flags = WorldFlags { god_mode: self.god_mode, pvp: self.pvp };
+        save_world(&self.world, self.spawn, &self.player_save(), player_name, &self.world_info, flags, background)
+    }
+
+    /// Kayittaki oyuncu durumunu uygular (dunyaya giris). None: yeni oyuncu
+    /// (bos envanter, dogus noktasi). Yeni duzende sigmayan esyalar yanina duser.
+    pub fn apply_player_save(&mut self, saved: Option<PlayerState>, session: Option<&mut MultiplayerSession>) {
+        self.health.reset();
+        match saved {
+            Some(p) => {
+                let at = p.pos.unwrap_or(self.spawn);
+                self.player.spawn_at(at, p.yaw, p.pitch);
+                // God modunda ucarken cikildiysa ucmaya devam (yere dusmesin)
+                self.player.flying = self.god_mode && p.flying;
+                self.xp = p.xp;
+                self.health.hp = p.health.clamp(1, MAX_HEALTH);
+                self.selected = p.selected.min(HOTBAR_SLOTS - 1);
+                let (inv, overflow) = Inventory::from_saved(&p.inventory, p.inventory_layout);
+                self.inventory = inv;
+                let at = self.player.pos + vec3(0.0, 1.0, 0.0);
+                let mut session = session;
+                for s in overflow {
+                    spawn_drop(&mut self.dropped, session.as_deref_mut(), at, s.id, s.count, 2.0, 1.0);
+                }
+            }
+            None => {
+                self.player.spawn_at(self.spawn, 1.18, 0.0);
+                self.inventory.clear();
+                self.xp = 0;
+                self.selected = 0;
+            }
+        }
+    }
+
+    /// Blogu degistirir ve firin kayitlarini gunceller: yeni konan firina bos
+    /// kayit acilir; yerine baska blok konan firinin icindekiler DONDURULUR.
+    /// Yere sacmak cagiranin isi (`spawn_drop`): firin icerigi ag ile
+    /// eslenmedigi icin her oyuncu kendi kopyasindakini sacar (bkz. net.rs).
+    /// Ag'a GONDERMEZ (mod betigi gonderir, uzaktan gelen degisiklik gondermez).
+    #[must_use]
+    pub fn set_block_with_furnace(&mut self, x: i32, y: i32, z: i32, id: u8) -> Vec<Stack> {
+        // World::set dunya disini yazmaz: hayali firin kaydi da acilmasin
+        if !(0..CH).contains(&y) {
+            return Vec::new();
+        }
+        let cell = (x, y, z);
+        let mut spilled = Vec::new();
+        if id != FURNACE {
+            if let Some(mut f) = self.world.furnaces.remove(&cell) {
+                spilled = f.drain();
+                self.world.unsaved_changes = true;
+            }
+        }
+        self.world.set(x, y, z, id);
+        if id == FURNACE {
+            self.world.furnaces.entry(cell).or_default();
+        }
+        spilled
+    }
+
+    /// Elde tutulan yigin envantere doner, sigmazsa yere duser
+    pub fn return_cursor_item(&mut self, session: Option<&mut MultiplayerSession>) {
+        if let Some(rest) = self.inventory.return_cursor() {
+            let at = self.player.pos + vec3(0.0, 1.2, 0.0);
+            spawn_drop(&mut self.dropped, session, at, rest.id, rest.count, 3.0, 1.5);
+        }
+    }
+}
+
+/// Cok oyunculu oturum ve diger oyuncular
+pub struct Net {
+    pub session: Option<MultiplayerSession>,
+    pub menu: MultiplayerMenu,
+    pub status: String,
+    pub wait_timer: f32,
+    /// Host iken: modemde port acan UPnP yardimcisi ve gosterilen adresler
+    pub port_mapper: Option<PortMapper>,
+    pub last_nat_status: Option<NatStatus>,
+    pub host_lan_address: Option<SocketAddr>,
+    /// Host iken relay'deki oda durumu (oda kodu); istemciyken baglanti yolu
+    pub last_relay_status: RelayStatus,
+    pub last_route: &'static str,
+    /// Diger oyuncular (ad, gorunum, son durum, cizim modeli): tek harita,
+    /// silmek / temizlemek icin `remove_remote` / `clear_remotes`
+    pub remotes: HashMap<u64, RemotePlayer>,
+    /// Agdan gelen, dunyaya uygulanacak blok degisiklikleri
+    pub pending_blocks: Vec<(i32, i32, i32, u8)>,
+    pub position_timer: f32,
+    /// Host: yerdeki esyalarin konumunu bildirme zamanlayicisi
+    pub item_report_timer: f32,
+}
+
+impl Net {
+    fn new() -> Self {
+        Net {
+            session: None,
+            menu: MultiplayerMenu::default(),
+            status: String::new(),
+            wait_timer: 0.0,
+            port_mapper: None,
+            last_nat_status: None,
+            host_lan_address: None,
+            last_relay_status: RelayStatus::Disabled,
+            last_route: "",
+            remotes: HashMap::new(),
+            pending_blocks: Vec::new(),
+            position_timer: 0.0,
+            item_report_timer: 0.0,
+        }
+    }
+}
+
+/// Grafik: dokular, sahne hedefi, cizici ve istatistikler
+pub struct Gfx {
+    pub packs: Vec<ResourcePack>,
+    pub selected_pack_idx: usize,
+    pub textures: PackTextures,
+    pub pack_refresh_timer: f32,
+    pub known_pack_signature: String,
+    pub scene_target: SceneTarget,
+    /// Tepelerin arkasinda kalan chunk'lar (cizilmez)
+    pub occlusion: OcclusionCache,
+    pub chunk_renderer: ChunkRenderer,
+    pub view_proj: Mat4,
+    pub render_stats: RenderStats,
+    pub diagnostics: Diagnostics,
+    pub f3_open: bool,
+    pub screenshot_requested: bool,
+    /// Pencereli tam ekranla baslatildiysa pencere olustuktan sonra cercevesiz yap
+    pub borderless_pending: u32,
+    pub resolution_list: Vec<(u32, u32)>,
+    pub chunk_generation_ms: f32,
+    pub mesh_generation_ms: f32,
+    pub main_chunk_ms: f32,
+}
+
+/// Menu ekranlari
+pub struct Menus {
+    pub main_menu: MainMenu,
+    /// Oyun ici harita (M)
+    pub map: MapScreen,
+    pub mods_screen: ModsScreen,
+    pub settings_screen: SettingsScreen,
+    pub world_list: WorldList,
+    pub world_select: WorldSelectScreen,
+    pub world_create: WorldCreateScreen,
+    /// Doku Paketi Editoru
+    pub tex_editor: crate::editor::TexEditor,
+}
+
+pub struct App {
+    pub settings: Settings,
+    pub scripts: ScriptHost,
+    pub chat: Chat,
+    pub state: State,
+    /// Ayarlar ekranindan donulecek ekran
+    pub settings_from: State,
+    pub bench: Option<bench::Bench>,
+    /// Modlar ekranindaki dugme ya da /reload: kare icinde tek yerde yapilir
+    pub reload_mods_requested: bool,
+    pub last_mouse: Vec2,
+    /// Menu kapaninca kamera ziplamasin diye bir kare bakis yok sayilir
+    pub skip_look: bool,
+    pub last_frame: Instant,
+    pub game: Game,
+    pub net: Net,
+    /// Sesli sohbet (mikrofon, hoparlor, karistirici); olcum modunda kapali
+    pub voice: crate::voice::VoiceChat,
+    pub gfx: Gfx,
+    pub menus: Menus,
+}
+
+/// Bir kare boyunca asamalar arasinda tasinan degerler
+pub struct Frame {
+    pub started: Instant,
+    pub dt: f32,
+    pub mouse: Vec2,
+    pub clicked: bool,
+    /// Tam detay yaricapi ve LOD halkasi (RAM sinirina gore)
+    pub view_eff: i32,
+    pub lod_eff: i32,
+    pub radius: i32,
+    pub typed: Vec<char>,
+    pub chat_just_closed: bool,
+    pub mp_menu_open: bool,
+    pub eye: Vec3,
+    pub front: Vec3,
+    /// Kamera ve gorunume bagli cizim kararlari (`aim` asamasinda hesaplanir)
+    pub camera: CameraSetup,
+    pub target: Option<(Cell, Cell)>,
+    pub held: Option<u8>,
+    pub inventory_panel: InventoryPanel,
+    pub chunk: (i32, i32),
+    pub show_world: bool,
+}
+
+impl App {
+    pub async fn new() -> Self {
+        // Modlar her seyden once: bloklar, dokular ve tarifler bu kayda bakar
+        mods::init();
+        let scripts = ScriptHost::new();
+        let settings = Settings::load();
+        let mut packs = scan_resource_packs();
+        if packs.is_empty() {
+            packs = scan_resource_packs();
+        }
+        // Secili paket yoksa / bozuksa Default (ayardaki secim korunur)
+        let selected_pack_idx = pack_index(&packs, &settings.selected_pack);
+        let textures = if let Some(pack) = packs.get(selected_pack_idx) {
+            load_pack_textures(pack).await
+        } else {
+            PackTextures {
+                blocks: HashMap::new(),
+                atlas: BlockAtlas::build(&[]),
+            }
+        };
+        let known_pack_signature = pack_signature(&packs);
+        let borderless_pending = if settings.display_mode == 1 { 3 } else { 0 };
+        let gfx = Gfx {
+            packs,
+            selected_pack_idx,
+            textures,
+            pack_refresh_timer: 0.0,
+            known_pack_signature,
+            scene_target: SceneTarget::new(),
+            occlusion: OcclusionCache::new(),
+            chunk_renderer: ChunkRenderer::new(),
+            view_proj: Mat4::IDENTITY,
+            render_stats: RenderStats::default(),
+            diagnostics: Diagnostics::new(),
+            f3_open: false,
+            screenshot_requested: false,
+            borderless_pending,
+            resolution_list: available_resolutions(),
+            chunk_generation_ms: 0.0,
+            mesh_generation_ms: 0.0,
+            main_chunk_ms: 0.0,
+        };
+        let mut app = App {
+            settings,
+            scripts,
+            chat: Chat::default(),
+            state: State::MainMenu,
+            settings_from: State::MainMenu,
+            bench: paths::launch_args().bench.clone().map(bench::Bench::new),
+            reload_mods_requested: false,
+            last_mouse: mouse_position().into(),
+            skip_look: true,
+            last_frame: Instant::now(),
+            game: Game::new(),
+            net: Net::new(),
+            voice: crate::voice::VoiceChat::new(paths::launch_args().bench.is_none()),
+            gfx,
+            menus: Menus {
+                main_menu: MainMenu::default(),
+                map: MapScreen::default(),
+                mods_screen: ModsScreen::default(),
+                settings_screen: SettingsScreen::default(),
+                world_list: WorldList::default(),
+                world_select: WorldSelectScreen::default(),
+                world_create: WorldCreateScreen::default(),
+                tex_editor: crate::editor::TexEditor::default(),
+            },
+        };
+        // Performans olcumu: menuleri atla, sabit dunyaya gir (bkz. src/bench.rs)
+        if app.bench.is_some() {
+            app.game.pending_load = Some(PendingLoad::New {
+                name: "bench".to_string(),
+                seed: bench::SEED,
+                god_mode: true,
+            });
+            app.state = State::Loading;
+        }
+        app
+    }
+
+    /// Bir kare. `false` donerse oyun kapanir.
+    pub async fn frame(&mut self) -> bool {
+        let mut f = self.begin_frame().await;
+        self.handle_text_and_chat(&mut f);
+        self.handle_escape(&f);
+        self.step_loading();
+        self.tick_network(&f);
+        self.tick_voice();
+        self.handle_world_name_typing(&f);
+        self.simulate_player(&mut f);
+        self.autosave(&f);
+        self.aim(&mut f);
+        self.handle_inventory(&mut f);
+        self.tick_world(&f);
+        self.interact_blocks(&mut f);
+        self.reload_mods_if_requested().await;
+        self.tick_mods(&f);
+        self.tick_items(&f);
+        self.stream_chunks(&mut f);
+        self.draw_world(&mut f);
+        if !self.draw_screens(&f).await {
+            return false;
+        }
+        self.end_frame(&f)
+    }
+
+    /// Kare sonu: ekran goruntusu, ayar kaydi, olcum
+    fn end_frame(&mut self, f: &Frame) -> bool {
+        if self.gfx.screenshot_requested {
+            let _ = save_screenshot();
+            self.gfx.screenshot_requested = false;
+        }
+        // Ayar degisiklikleri: surgu birakilinca tek seferde diske
+        if self.menus.settings_screen.dragging_slider.is_none() {
+            self.settings.flush_save();
+        }
+        // Olcum: sure dolunca sonucu yaz ve cik
+        let mut open_map = false;
+        if let Some(b) = self.bench.as_mut() {
+            b.add(bench::S_FRAME, f.started);
+            let playing = self.game.in_game && self.state == State::Playing;
+            open_map = playing && b.wants_map() && b.elapsed() >= 3.5 && !self.game.map_open;
+            if playing {
+                b.maybe_screenshot();
+            }
+            if playing && b.frame() {
+                b.write(bench::Report {
+                    stats: &self.gfx.render_stats,
+                    loaded_chunks: self.game.world.chunks.len(),
+                    full_chunks: self.game.world.full_chunk_count(),
+                    stored_chunks: self.game.world.stored.len(),
+                    regions: self.game.world.regions.len(),
+                    geometry: geometry_totals(&self.game.world),
+                    split: {
+                        let w = &self.game.world;
+                        let verts = |lod0: bool| -> usize {
+                            w.chunks
+                                .values()
+                                .filter(|c| (c.mesh_lod == 0) == lod0)
+                                .filter_map(|c| c.mesh.as_ref())
+                                .map(|m| m.vertex_count)
+                                .sum()
+                        };
+                        let regions = w.regions.values().filter_map(|r| r.mesh.as_ref()).map(|m| m.vertex_count).sum();
+                        (verts(true), verts(false), regions)
+                    },
+                });
+                return false;
+            }
+        }
+        if open_map {
+            self.set_map_open(true);
+        }
+        true
+    }
+
+    /// Cok oyunculu yeni bir dunyaya geciste oyuncunun her seyi sifirlanir
+    pub fn reset_for_new_world(&mut self, spawn_at: Vec3) {
+        let g = &mut self.game;
+        g.player.spawn_at(spawn_at, 1.18, 0.0);
+        g.god_mode = false;
+        g.inventory_open = false;
+        g.open_furnace = None;
+        g.breaking = None;
+        g.dropped.clear();
+        g.particles.clear();
+        g.health.reset();
+        g.inventory.clear();
+        g.xp = 0;
+        g.selected = 0;
+        g.map_open = false;
+        g.drop_repeat = None;
+        g.attack_cooldown = 0.0;
+        self.menus.map.close();
+        self.gfx.occlusion.clear();
+        // Isimler / gorunumler kalir (Name olaylari dunyadan once gelebilir),
+        // eski dunyadaki durumlar silinir
+        for r in self.net.remotes.values_mut() {
+            r.state = None;
+        }
+        self.net.pending_blocks.clear();
+    }
+
+    /// Haritayi ac / kapat (kapaninca dokulari birakilir)
+    pub fn set_map_open(&mut self, open: bool) {
+        if self.game.map_open == open {
+            return;
+        }
+        self.game.map_open = open;
+        if open {
+            let pos = self.game.player.pos;
+            self.menus.map.open(pos, &mut self.game.world.map);
+            set_cursor_grab(false);
+            show_mouse(true);
+        } else {
+            self.menus.map.close();
+            self.grab_mouse();
+        }
+    }
+
+    /// Oyuna (dunyaya) gec: fareyi yakala
+    pub fn grab_mouse(&mut self) {
+        set_cursor_grab(true);
+        show_mouse(false);
+        self.skip_look = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn furnace_replaced_returns_contents_instead_of_spilling() {
+        let mut g = Game::new();
+        let mut fur = Furnace::default();
+        fur.input = Some(Stack { id: COAL_ORE, count: 5 });
+        g.world.furnaces.insert((0, 10, 0), fur);
+        let spilled = g.set_block_with_furnace(0, 10, 0, AIR);
+        assert_eq!(spilled.iter().map(|s| s.count).sum::<u32>(), 5);
+        assert!(g.dropped.items.is_empty(), "sacmak cagiranin isi (spawn_drop)");
+        assert!(!g.world.furnaces.contains_key(&(0, 10, 0)));
+    }
+}

@@ -1,0 +1,369 @@
+// Yere dusen esyalar: fizik, toplama ve cizim.
+use super::{is_tool_or_item, Inventory};
+use crate::world::{cell_of, is_solid, World};
+use crate::{WATER, WOODEN_PICKAXE};
+use macroquad::prelude::*;
+use std::collections::HashMap;
+
+// ---------------------------------------------------------------- yerdeki esyalar
+const ITEM_HALF: f32 = 0.125;
+const ITEM_LIFETIME: f32 = 300.0;
+const MAX_ITEMS: usize = 600;
+
+/// Ag esyasi: toplama istegine bu kadar sn cevap gelmezse yeniden istenir
+pub const PICKUP_RETRY_SECS: f32 = 1.0;
+
+pub struct DroppedItem {
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub id: u8,
+    pub count: u32,
+    pub age: f32,
+    pub pickup_delay: f32,
+    /// Cok oyunculu: host'un verdigi esya numarasi. None = tek oyunculu
+    /// (yerel) esya, dogrudan toplanir.
+    pub eid: Option<u64>,
+    /// Ag esyasi: toplama istegi gonderileli kac sn oldu (None = istenmedi)
+    pending: Option<f32>,
+}
+
+/// Ag esyasi icin toplama istegi simdi gonderilmeli mi? (hic istenmedi ya da
+/// son istege PICKUP_RETRY_SECS icinde cevap gelmedi). Evet ise sayac sifirlanir.
+fn pickup_request_due(pending: &mut Option<f32>) -> bool {
+    if pending.map_or(true, |t| t >= PICKUP_RETRY_SECS) {
+        *pending = Some(0.0);
+        true
+    } else {
+        false
+    }
+}
+
+pub struct DroppedItems {
+    pub items: Vec<DroppedItem>,
+    seed: u32,
+}
+
+impl DroppedItems {
+    pub fn new() -> DroppedItems {
+        DroppedItems {
+            items: Vec::new(),
+            seed: 0x9E37_79B9,
+        }
+    }
+
+    fn rand(&mut self) -> f32 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        (self.seed % 10_000) as f32 / 10_000.0
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+
+    /// Dusen esyanin kucuk sicramasi (yanlara `spread` kadar rastgele).
+    /// Esyayi yaratmaz: bkz. app::spawn_drop (tek oyunculu yerel, cok
+    /// oyunculu ag uzerinden).
+    pub fn roll_velocity(&mut self, spread: f32) -> Vec3 {
+        let vx = (self.rand() - 0.5) * spread;
+        let vz = (self.rand() - 0.5) * spread;
+        let vy = 2.5 + self.rand() * 1.5;
+        vec3(vx, vy, vz)
+    }
+
+    fn push(&mut self, item: DroppedItem) {
+        if self.items.len() >= MAX_ITEMS {
+            self.items.remove(0);
+        }
+        self.items.push(item);
+    }
+
+    /// Tek oyunculu esya: hemen dogar, dogrudan toplanir
+    pub fn insert_local(&mut self, at: Vec3, vel: Vec3, id: u8, count: u32, delay: f32) {
+        self.push(DroppedItem {
+            pos: at,
+            vel,
+            id,
+            count,
+            age: 0.0,
+            pickup_delay: delay,
+            eid: None,
+            pending: None,
+        });
+    }
+
+    /// Ag esyasi (NetEvent::ItemSpawn). Ayni eid zaten varsa yok sayilir.
+    /// `delay`: toplanamama suresi (host'un kirptigi, MIN..MAX_PICKUP_DELAY).
+    pub fn insert_networked(&mut self, eid: u64, at: Vec3, vel: Vec3, id: u8, count: u32, delay: f32) {
+        if self.items.iter().any(|i| i.eid == Some(eid)) {
+            return;
+        }
+        self.push(DroppedItem {
+            pos: at,
+            vel,
+            id,
+            count,
+            age: 0.0,
+            pickup_delay: delay,
+            eid: Some(eid),
+            pending: None,
+        });
+    }
+
+    /// Ag esyasini sil (ItemRemove / PickupGranted). Vardiysa true.
+    pub fn remove_eid(&mut self, eid: u64) -> bool {
+        let before = self.items.len();
+        self.items.retain(|i| i.eid != Some(eid));
+        self.items.len() != before
+    }
+
+    /// Paylasim bitti (host tek oyunculu devam ediyor): ag esyalari yerel olur
+    pub fn forget_network_ids(&mut self) {
+        for item in self.items.iter_mut() {
+            item.eid = None;
+            item.pending = None;
+        }
+    }
+
+    /// Paylasim basliyor: yerel esyalar yerden alinir (host'un ag kaydina
+    /// yeniden atilmak uzere: boylece herkes gorur). (konum, id, adet)
+    pub fn take_local(&mut self) -> Vec<(Vec3, u8, u32)> {
+        let mut out = Vec::new();
+        self.items.retain(|i| {
+            if i.eid.is_none() {
+                out.push((i.pos, i.id, i.count));
+                false
+            } else {
+                true
+            }
+        });
+        out
+    }
+
+    /// Ag esyalarinin yerel fizikle bulunan konumlari (host bunlari bildirir)
+    pub fn networked_positions(&self) -> impl Iterator<Item = (u64, Vec3)> + '_ {
+        self.items.iter().filter_map(|i| i.eid.map(|e| (e, i.pos)))
+    }
+
+    /// Fizik + toplama. Yerel esya dogrudan envantere girer (bir sey
+    /// toplandiysa true doner). Ag esyasi envantere GIRMEZ: eid'i
+    /// `pickup_requests`'e yazilir (istek basina bir kez, cevapsiz kalirsa
+    /// PICKUP_RETRY_SECS sonra tekrar); esya PickupGranted gelince eklenir.
+    pub fn update(
+        &mut self,
+        world: &World,
+        dt: f32,
+        player_feet: Vec3,
+        alive: bool,
+        inventory: &mut Inventory,
+        pickup_requests: &mut Vec<u64>,
+    ) -> bool {
+        let mut picked_any = false;
+        let player_center = player_feet + vec3(0.0, 0.9, 0.0);
+        for item in self.items.iter_mut() {
+            item.age += dt;
+            item.pickup_delay = (item.pickup_delay - dt).max(0.0);
+            if let Some(t) = item.pending.as_mut() {
+                *t += dt;
+            }
+
+            let in_water = {
+                let c = cell_of(item.pos);
+                world.get(c.0, c.1, c.2) == WATER
+            };
+            // Blogun icinde kaldiysa (ustune blok kondu) yukari it
+            let inside = cell_of(item.pos);
+            if is_solid(world.get(inside.0, inside.1, inside.2)) {
+                item.pos.y = inside.1 as f32 + 0.5 + ITEM_HALF + 0.01;
+                item.vel = Vec3::ZERO;
+            }
+            if in_water {
+                item.vel.y = (item.vel.y - 4.0 * dt).max(-1.0);
+                item.vel.x *= 0.9;
+                item.vel.z *= 0.9;
+            } else {
+                item.vel.y -= 20.0 * dt;
+            }
+
+            // Toplanabilir esya oyuncuya dogru cekilir
+            let to_player = player_center - item.pos;
+            let dist = to_player.length();
+            let attract = alive
+                && item.pickup_delay <= 0.0
+                && dist < 2.2
+                && inventory.can_accept(item.id);
+            if attract && dist > 0.01 {
+                item.pos += to_player / dist * (6.0 * dt).min(dist);
+            }
+
+            // X / Z
+            for axis in [0usize, 2] {
+                let mut np = item.pos;
+                np[axis] += item.vel[axis] * dt;
+                let c = cell_of(np);
+                if is_solid(world.get(c.0, c.1, c.2)) {
+                    item.vel[axis] = 0.0;
+                } else {
+                    item.pos = np;
+                }
+            }
+            // Y
+            let mut np = item.pos;
+            np.y += item.vel.y * dt;
+            let below = cell_of(np - vec3(0.0, ITEM_HALF, 0.0));
+            if item.vel.y < 0.0 && is_solid(world.get(below.0, below.1, below.2)) {
+                item.pos.y = below.1 as f32 + 0.5 + ITEM_HALF;
+                item.vel = Vec3::ZERO; // yere degince kaymaz
+            } else {
+                item.pos = np;
+            }
+
+            if attract && dist < 1.0 {
+                if let Some(eid) = item.eid {
+                    if pickup_request_due(&mut item.pending) {
+                        pickup_requests.push(eid);
+                    }
+                    continue;
+                }
+                let left = inventory.add(item.id, item.count);
+                if left < item.count {
+                    picked_any = true;
+                }
+                item.count = left;
+            }
+        }
+        self.items
+            .retain(|i| i.count > 0 && i.age < ITEM_LIFETIME && i.pos.y > -40.0);
+        picked_any
+    }
+
+    pub fn draw(&self, textures: &HashMap<(u8, u8), Texture2D>, time: f32) {
+        for (i, item) in self.items.iter().enumerate() {
+            let tex = crate::character::block_cube_textures(textures, item.id);
+            let bob = ((time * 2.5 + i as f32 * 0.7).sin() * 0.5 + 0.5) * 0.12;
+            let angle = time * 1.6 + i as f32 * 1.3;
+            let center = item.pos + vec3(0.0, bob, 0.0);
+            let copies = if item.count > 16 { 3 } else if item.count > 1 { 2 } else { 1 };
+            unsafe {
+                get_internal_gl().quad_gl.push_model_matrix(Mat4::from_rotation_translation(
+                    Quat::from_rotation_y(angle),
+                    center,
+                ));
+            }
+            for k in 0..copies {
+                let off = vec3(k as f32 * 0.07, k as f32 * 0.06, k as f32 * -0.05);
+                if is_tool_or_item(item.id) {
+                    // Esyalar ince, yassi bir parca olarak cizilir
+                    let color = crate::world::face_color(item.id, 1, 1.0, 1.0);
+                    if item.id == WOODEN_PICKAXE {
+                        draw_cube(off, vec3(0.05, 0.34, 0.03), None, color);
+                        draw_cube(
+                            off + vec3(0.0, 0.15, 0.0),
+                            vec3(0.30, 0.07, 0.035),
+                            None,
+                            Color::new(0.72, 0.53, 0.28, 1.0),
+                        );
+                    } else {
+                        draw_cube(off, vec3(0.22, 0.18, 0.05), None, color);
+                    }
+                    continue;
+                }
+                let size = Vec3::splat(ITEM_HALF * 2.0);
+                match tex {
+                    // Her yuz kendi dokusuyla, dunyadaki gibi (bkz. draw_block_cube_faces)
+                    Some(t) => crate::character::draw_block_cube_faces(off, size, t, WHITE),
+                    None => draw_cube(off, size, None, crate::world::face_color(item.id, 1, 1.0, 1.0)),
+                }
+            }
+            unsafe {
+                get_internal_gl().quad_gl.pop_model_matrix();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{STONE, WOOD};
+
+    /// Ag esyasi: yakindaki esya icin tek istek, cevap gelmezse ~1 sn sonra tekrar
+    #[test]
+    fn networked_pickup_requests_once_then_retries() {
+        let world = World::new(0);
+        let mut dropped = DroppedItems::new();
+        let mut inv = Inventory::new();
+        // Dunyanin ustunde: yuklenmemis chunk CH'nin altinda duvar sayilir
+        let feet = vec3(0.0, crate::CH as f32 + 100.0, 0.0);
+        let at = feet + vec3(0.0, 0.9, 0.0);
+        dropped.insert_networked(7, at, Vec3::ZERO, STONE, 3, 0.5);
+        dropped.insert_networked(7, at, Vec3::ZERO, STONE, 3, 0.5); // ayni eid ikinci kez gelmez
+        assert_eq!(dropped.items.len(), 1);
+        let step = |dropped: &mut DroppedItems, inv: &mut Inventory, secs: f32| {
+            let mut requests = Vec::new();
+            let mut t = 0.0;
+            while t < secs {
+                // Oyuncu esyanin ustunde kalsin (yercekimi esyayi asagi ceker)
+                let feet = dropped.items.first().map_or(feet, |i| i.pos - vec3(0.0, 0.9, 0.0));
+                assert!(!dropped.update(&world, 0.05, feet, true, inv, &mut requests));
+                t += 0.05;
+            }
+            requests
+        };
+        // gecikme (0.5 sn) + istek
+        assert_eq!(step(&mut dropped, &mut inv, 0.6), vec![7], "bekleyen esya icin tek istek");
+        assert_eq!(inv.count_of(STONE), 0, "ag esyasi envantere kendiliginden girmez");
+        assert!(step(&mut dropped, &mut inv, 0.5).is_empty(), "cevap beklenirken tekrar sorulmaz");
+        assert_eq!(step(&mut dropped, &mut inv, 0.6), vec![7], "cevap gelmeyince yeniden istenir");
+        assert!(dropped.remove_eid(7));
+        assert!(!dropped.remove_eid(7));
+        assert!(dropped.items.is_empty());
+    }
+
+    #[test]
+    fn hosting_moves_local_items_and_stopping_forgets_ids() {
+        let mut dropped = DroppedItems::new();
+        dropped.insert_local(vec3(1.0, 2.0, 3.0), Vec3::ZERO, STONE, 4, 0.0);
+        dropped.insert_networked(9, Vec3::ZERO, Vec3::ZERO, WOOD, 1, 0.5);
+        assert_eq!(dropped.take_local(), vec![(vec3(1.0, 2.0, 3.0), STONE, 4)]);
+        assert_eq!(dropped.items.len(), 1);
+        assert_eq!(dropped.networked_positions().count(), 1);
+        dropped.forget_network_ids();
+        assert!(dropped.items.iter().all(|i| i.eid.is_none()));
+        assert_eq!(dropped.networked_positions().count(), 0);
+    }
+
+    #[test]
+    fn pickup_request_due_waits_for_retry() {
+        let mut pending = None;
+        assert!(pickup_request_due(&mut pending));
+        assert_eq!(pending, Some(0.0));
+        assert!(!pickup_request_due(&mut pending));
+        pending = Some(PICKUP_RETRY_SECS - 0.01);
+        assert!(!pickup_request_due(&mut pending));
+        pending = Some(PICKUP_RETRY_SECS);
+        assert!(pickup_request_due(&mut pending));
+        assert_eq!(pending, Some(0.0));
+    }
+
+    #[test]
+    fn local_items_still_picked_up_directly() {
+        let world = World::new(0);
+        let mut dropped = DroppedItems::new();
+        let mut inv = Inventory::new();
+        // Dunyanin ustunde: yuklenmemis chunk CH'nin altinda duvar sayilir
+        let feet = vec3(0.0, crate::CH as f32 + 100.0, 0.0);
+        let vel = Vec3::ZERO;
+        dropped.insert_local(feet + vec3(0.0, 0.9, 0.0), vel, STONE, 2, 0.0);
+        let mut requests = Vec::new();
+        let mut picked = false;
+        for _ in 0..10 {
+            let feet = dropped.items.first().map_or(feet, |i| i.pos - vec3(0.0, 0.9, 0.0));
+            picked |= dropped.update(&world, 0.05, feet, true, &mut inv, &mut requests);
+        }
+        assert!(picked && requests.is_empty());
+        assert_eq!(inv.count_of(STONE), 2);
+        assert!(dropped.items.is_empty());
+    }
+}

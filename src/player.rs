@@ -1,0 +1,824 @@
+//! Oyuncu: konum, bakis, hareket fizigi (yurume, ziplama, yuzme, ucma),
+//! dusme hasari ve kamera yumusatmalari.
+//!
+//! Fizik Minecraft'taki gibi saniyede 20 TIK ile, sabit adimla calisir ve ayni
+//! katsayilari kullanir (hizlar blok/tik):
+//!   yerde:  hiz = onceki * 0.546 + ivme   (yurume 0.098, kosma 0.1274 -> 4.32 / 5.61 blok/sn)
+//!   havada: hiz = onceki * 0.91 + 0.0196  (yon degistirmek zor, momentum korunur)
+//!   dikey:  ziplama 0.42; her tik (hiz - 0.08) * 0.98  (~1.25 blok yukseklik)
+//!   kosarak ziplama ileri 0.2 itis verir
+//! Kamera iki tik arasini yumusakca ara degerler: goruntu 20 FPS'e dusmez.
+use super::settings::Settings;
+use super::survival::fall_damage;
+use super::world::{cell_of, collides, has_support, World};
+use super::WATER;
+use macroquad::prelude::*;
+
+/// Ayakta goz yuksekligi / egilirken
+const EYE_STAND: f32 = 1.62;
+const EYE_CROUCH: f32 = 1.27;
+/// Kosarken gorus acisi bu kadar genisler (ayardaki FOV x 1.15)
+const SPRINT_FOV_SCALE: f32 = 1.15;
+/// Bu yukseklikten asagi dusen oyuncu bosluga dusmus sayilir
+pub const VOID_Y: f32 = -20.0;
+
+/// Fizik adimi: saniyede 20 tik
+pub const TICK: f32 = 0.05;
+/// Yerde surtunme (blok kayganligi 0.6 x 0.91)
+const GROUND_DRAG: f32 = 0.546;
+const AIR_DRAG: f32 = 0.91;
+const WATER_DRAG: f32 = 0.8;
+/// Tik basina ivme
+const WALK_ACCEL: f32 = 0.1;
+const SPRINT_ACCEL: f32 = 0.13;
+const AIR_ACCEL: f32 = 0.02;
+const AIR_SPRINT_ACCEL: f32 = 0.026;
+const WATER_ACCEL: f32 = 0.02;
+const FLY_ACCEL: f32 = 0.05;
+const FLY_SPRINT_ACCEL: f32 = 0.1;
+/// Egilirken girdi carpani
+const SNEAK_FACTOR: f32 = 0.3;
+const GRAVITY: f32 = 0.08;
+const VERTICAL_DRAG: f32 = 0.98;
+const JUMP: f32 = 0.42;
+const SPRINT_JUMP_BOOST: f32 = 0.2;
+
+/// Carpisma kutusunun yari genisligi (world::collides ile ayni)
+const HALF_W: f32 = 0.3;
+/// Duvara dayanirken birakilan pay (kutu duvar hucresine girmesin)
+const WALL_GAP: f32 = 0.001;
+
+/// Tek eksende `pos`tan `vel` yonune giderken kutunun on yuzunun ilk blok
+/// sinirina (hucre kenari k + 0.5) degdigi konum. Bu tikte o sinira
+/// ulasilmiyorsa None.
+fn contact(pos: f32, vel: f32) -> Option<f32> {
+    let at = if vel > 0.0 {
+        let edge = pos + HALF_W;
+        (edge - 0.5).floor() + 1.5 - HALF_W - WALL_GAP
+    } else if vel < 0.0 {
+        let edge = pos - HALF_W;
+        (edge - 0.5).ceil() - 0.5 + HALF_W + WALL_GAP
+    } else {
+        return None;
+    };
+    let ahead = (at - pos) * vel.signum();
+    (ahead > 0.0 && ahead <= vel.abs()).then_some(at)
+}
+
+/// Bu karedeki hareket girdisi (menu / sohbet acikken hepsi kapali)
+#[derive(Default, Clone, Copy)]
+pub struct MoveInput {
+    pub forward: bool,
+    pub backward: bool,
+    pub left: bool,
+    pub right: bool,
+    pub jump_down: bool,
+    pub jump_pressed: bool,
+    pub crouch: bool,
+    /// Kosma tusu basili (ileri giderken). Yalnizca kosmayi
+    /// BASLATIR: tus birakilinca da ileri tusu basili oldukca kosma surer
+    /// (Minecraft gibi). Asil durum `Player::sprinting`.
+    pub sprint: bool,
+}
+
+impl MoveInput {
+    pub fn read(settings: &Settings) -> MoveInput {
+        let crouch_key = is_key_down(settings.crouch);
+        let sprint_key = is_key_down(settings.sprint);
+        let forward = is_key_down(settings.forward);
+        MoveInput {
+            forward,
+            backward: is_key_down(settings.backward),
+            left: is_key_down(settings.left),
+            right: is_key_down(settings.right),
+            jump_down: is_key_down(settings.jump),
+            jump_pressed: is_key_pressed(settings.jump),
+            // Eski ayarlarda crouch ve sprint ayni tusa kaydedilmis olabilir:
+            // sprint tusu basiliyken oyuncu yavaslamasin.
+            crouch: crouch_key && !sprint_key,
+            // Egilme burada elenmez: ucarken egilme "asagi in" demektir,
+            // kosmayi bozup bozmayacagina Player::update karar verir.
+            sprint: sprint_key && forward,
+        }
+    }
+}
+
+/// Hareketin sonucu (hasar main'de uygulanir: tanri modu vb.)
+#[derive(Default)]
+pub struct MoveResult {
+    /// Yere carpinca alinan dusme hasari (can puani)
+    pub fall_damage: i32,
+    /// Bosluga dustu
+    pub in_void: bool,
+}
+
+pub struct Player {
+    /// Ayaklarin konumu (fizik tikindeki)
+    pub pos: Vec3,
+    /// Bir onceki tikteki konum (kamera ara degerlemesi icin)
+    prev_pos: Vec3,
+    /// Hiz (blok/tik)
+    pub vel: Vec3,
+    pub on_ground: bool,
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Tanri modunda cift ziplama ile ucma
+    pub flying: bool,
+    jump_tap_timer: f32,
+    /// Havadayken ulasilan en yuksek nokta (dusme hasari icin)
+    pub fall_start_y: f32,
+    pub eye_h: f32,
+    pub fov: f32,
+    pub crouching: bool,
+    /// Kosuyor mu (kilitli durum: tusla baslar, ileri / egilme / duvar ile biter)
+    pub sprinting: bool,
+    /// Son tikte ileri giderken duvara dayandi (kosmayi bitirir, yeniden baslatmaz)
+    hit_wall: bool,
+    /// Bir sonraki tike kalan zaman
+    tick_time: f32,
+}
+
+impl Player {
+    pub fn new() -> Player {
+        Player {
+            pos: Vec3::ZERO,
+            prev_pos: Vec3::ZERO,
+            vel: Vec3::ZERO,
+            on_ground: false,
+            yaw: 1.18,
+            pitch: 0.0,
+            flying: false,
+            jump_tap_timer: 0.0,
+            fall_start_y: 0.0,
+            eye_h: EYE_STAND,
+            fov: crate::settings::DEFAULT_FOV,
+            crouching: false,
+            sprinting: false,
+            hit_wall: false,
+            tick_time: 0.0,
+        }
+    }
+
+    /// Oyuncuyu bir noktaya koyar (dunyaya giris, yeniden dogma, isinlanma)
+    pub fn place(&mut self, pos: Vec3) {
+        self.pos = pos;
+        self.prev_pos = pos;
+        self.vel = Vec3::ZERO;
+        self.on_ground = false;
+        self.fall_start_y = pos.y;
+        self.sprinting = false;
+        self.hit_wall = false;
+    }
+
+    /// Yeni dunyaya giris: konum, bakis ve hareket durumu sifirlanir
+    pub fn spawn_at(&mut self, pos: Vec3, yaw: f32, pitch: f32) {
+        *self = Player {
+            yaw,
+            pitch,
+            ..Player::new()
+        };
+        self.place(pos);
+    }
+
+    pub fn stop_flying(&mut self) {
+        self.flying = false;
+        self.jump_tap_timer = 0.0;
+    }
+
+    /// Fare hareketiyle bakis
+    pub fn look(&mut self, mouse_delta: Vec2) {
+        self.yaw += mouse_delta.x * 0.003;
+        self.pitch = (self.pitch - mouse_delta.y * 0.003).clamp(-1.5, 1.5);
+    }
+
+    /// Cizim icin konum: iki fizik tiki arasinda yumusak ara deger
+    pub fn render_pos(&self) -> Vec3 {
+        let t = (self.tick_time / TICK).clamp(0.0, 1.0);
+        self.prev_pos.lerp(self.pos, t)
+    }
+
+    pub fn eye(&self) -> Vec3 {
+        self.render_pos() + vec3(0.0, self.eye_h, 0.0)
+    }
+
+    /// Bakis yonu (birim vektor)
+    pub fn front(&self) -> Vec3 {
+        vec3(
+            self.yaw.cos() * self.pitch.cos(),
+            self.pitch.sin(),
+            self.yaw.sin() * self.pitch.cos(),
+        )
+    }
+
+    /// Egilme / kosma kamera yumusatmalari (her karede). `base_fov`: ayardaki
+    /// gorus acisi (derece).
+    pub fn smooth_camera(&mut self, dt: f32, base_fov: f32) {
+        let target_eye = if self.crouching {
+            EYE_CROUCH
+        } else {
+            EYE_STAND
+        };
+        self.eye_h += (target_eye - self.eye_h) * (12.0 * dt).min(1.0);
+        let target_fov = if self.sprinting {
+            (base_fov * SPRINT_FOV_SCALE).min(170.0)
+        } else {
+            base_fov
+        };
+        self.fov += (target_fov - self.fov) * (8.0 * dt).min(1.0);
+    }
+
+    /// Bir karelik hareket: gecen sure kadar 20 Hz fizik tiki calistirir.
+    /// `input` menu acikken bos gelir; fizik (yercekimi, su) yine de isler.
+    pub fn update(
+        &mut self,
+        world: &World,
+        input: MoveInput,
+        god_mode: bool,
+        spawn: Vec3,
+        dt: f32,
+    ) -> MoveResult {
+        let mut result = MoveResult::default();
+        self.crouching = input.crouch;
+
+        // Tanri modunda cift ziplama ucmayi acar / kapatir
+        self.jump_tap_timer = (self.jump_tap_timer - dt).max(0.0);
+        if !god_mode {
+            self.stop_flying();
+        } else if input.jump_pressed {
+            if self.jump_tap_timer > 0.0 {
+                self.flying = !self.flying;
+                self.jump_tap_timer = 0.0;
+                self.vel.y = 0.0;
+            } else {
+                self.jump_tap_timer = 0.35;
+            }
+        }
+
+        // Kilitli kosma: tusla baslar, tus birakilsa da ileri basili oldukca
+        // surer; ileri birakilinca, geri basilinca veya egilince biter (duvar:
+        // tick icinde). Ucarken egilme asagi inmektir, kosmayi bozmaz.
+        let sneaking = input.crouch && !self.flying;
+        if !input.forward || input.backward || sneaking {
+            self.sprinting = false;
+        } else if input.sprint && !self.hit_wall {
+            self.sprinting = true;
+        }
+
+        // Cok yavas karede (takilma) en fazla 5 tik: oyuncu isinlanmasin
+        self.tick_time = (self.tick_time + dt).min(TICK * 5.0);
+        while self.tick_time >= TICK {
+            self.tick_time -= TICK;
+            self.prev_pos = self.pos;
+            self.tick(world, input, god_mode, &mut result);
+        }
+
+        if self.pos.y < VOID_Y {
+            if god_mode {
+                self.place(spawn);
+            } else {
+                result.in_void = true;
+            }
+        }
+        result
+    }
+
+    /// Bir fizik tiki (1/20 sn)
+    fn tick(&mut self, world: &World, input: MoveInput, god_mode: bool, result: &mut MoveResult) {
+        let in_water = {
+            let c = cell_of(self.pos + vec3(0.0, 0.4, 0.0));
+            world.get(c.0, c.1, c.2) == WATER
+        };
+        let flying = god_mode && self.flying;
+
+        // Girdi: ileri / yan (-1..1), Minecraft gibi 0.98 ve egilirken 0.3 carpani
+        let axis = |pos: bool, neg: bool| (pos as i32 - neg as i32) as f32 * 0.98;
+        let mut forward = axis(input.forward, input.backward);
+        let mut strafe = axis(input.right, input.left);
+        if input.crouch && !flying {
+            forward *= SNEAK_FACTOR;
+            strafe *= SNEAK_FACTOR;
+        }
+
+        let (accel, drag) = if flying {
+            (if self.sprinting { FLY_SPRINT_ACCEL } else { FLY_ACCEL }, AIR_DRAG)
+        } else if in_water {
+            (WATER_ACCEL, WATER_DRAG)
+        } else if self.on_ground {
+            (if self.sprinting { SPRINT_ACCEL } else { WALK_ACCEL }, GROUND_DRAG)
+        } else {
+            (if self.sprinting { AIR_SPRINT_ACCEL } else { AIR_ACCEL }, AIR_DRAG)
+        };
+
+        let fwd = vec3(self.yaw.cos(), 0.0, self.yaw.sin());
+        let right = fwd.cross(Vec3::Y);
+
+        // Ziplama / yuzme / ucus dikey hiz
+        if flying {
+            if input.jump_down {
+                self.vel.y += 0.15;
+            }
+            if input.crouch {
+                self.vel.y -= 0.15;
+            }
+        } else if in_water {
+            if input.jump_down {
+                self.vel.y += 0.04;
+            }
+        } else if input.jump_down && self.on_ground {
+            self.vel.y = JUMP;
+            if self.sprinting {
+                self.vel += fwd * SPRINT_JUMP_BOOST;
+            }
+        }
+
+        // Girdi yonunde ivme (capraz gitmek daha hizli olmasin)
+        let len = (forward * forward + strafe * strafe).sqrt();
+        if len >= 0.01 {
+            let m = accel / len.max(1.0);
+            let push = (fwd * forward + right * strafe) * m;
+            self.vel.x += push.x;
+            self.vel.z += push.z;
+        }
+
+        // Hareket ve carpisma (eksen eksen)
+        let guard = input.crouch && self.on_ground && !flying; // egilirken kenardan dusme
+        let mut blocked = false;
+        let mut np = self.pos;
+        np.x += self.vel.x;
+        if collides(world, np) {
+            blocked = true;
+            // Duvara kadar ilerle (eskiden bu tikteki hareket tamamen iptal
+            // oluyordu: oyuncu duvardan 0.3 bloga kadar uzakta duruyordu)
+            if let Some(x) = contact(self.pos.x, self.vel.x) {
+                let at = vec3(x, self.pos.y, self.pos.z);
+                if !collides(world, at) && !(guard && !has_support(world, at)) {
+                    self.pos.x = x;
+                }
+            }
+            self.vel.x = 0.0;
+        } else if guard && !has_support(world, np) {
+            self.vel.x = 0.0;
+        } else {
+            self.pos.x = np.x;
+        }
+        np = self.pos;
+        np.z += self.vel.z;
+        if collides(world, np) {
+            blocked = true;
+            if let Some(z) = contact(self.pos.z, self.vel.z) {
+                let at = vec3(self.pos.x, self.pos.y, z);
+                if !collides(world, at) && !(guard && !has_support(world, at)) {
+                    self.pos.z = z;
+                }
+            }
+            self.vel.z = 0.0;
+        } else if guard && !has_support(world, np) {
+            self.vel.z = 0.0;
+        } else {
+            self.pos.z = np.z;
+        }
+
+        // Duvara dayanma: ileri giderken carpisma oldu ve ileri yonde neredeyse
+        // ilerlenemedi -> kosma biter. Duvar boyunca capraz kayarken surer.
+        // Yalnizca yerde (bu tik ziplamadan) veya ucarken sayilir: kosarak
+        // ziplayip 1 blokluk basamagin yanina surtunmek kosmayi bozmasin.
+        // (on_ground burada hala tik basindaki deger; ziplama tikinda vel.y > 0)
+        let wall_counts = flying || (self.on_ground && self.vel.y <= 0.0);
+        let moved = self.pos - self.prev_pos;
+        let progress = moved.x * fwd.x + moved.z * fwd.z;
+        self.hit_wall = wall_counts && blocked && input.forward && progress < 0.05;
+        if self.hit_wall {
+            self.sprinting = false;
+        }
+
+        // Karaya cikis: suda, kafa disarida ve bir kenara dayaniyorsan sicra
+        if in_water && input.jump_down && blocked {
+            let hc = cell_of(self.pos + vec3(0.0, 1.2, 0.0));
+            if world.get(hc.0, hc.1, hc.2) != WATER {
+                self.vel.y = JUMP;
+            }
+        }
+
+        np = self.pos;
+        np.y += self.vel.y;
+        let mut landed = false;
+        if collides(world, np) {
+            if self.vel.y < 0.0 {
+                // Zemine tam otur (bloklar tam sayi koordinata ortali: ust yuzey =
+                // hucre + 0.5). Ayak tam yuzeyde: eskiden 0.049 blok gomuluyordu
+                // (model zemine batiyor, dusme mesafesi 0.049 fazla olcuyordu).
+                // collides ayaktan 0.05 yukaridan baktigi icin yuzey kendi hucresi sayilmaz.
+                // Hizli duseste (tikte 3.9 bloga kadar) zemin birkac blok asagida
+                // olabilir: pos ile np arasindaki en alcak bos yuzeye in. Eskiden
+                // yalnizca np'nin hucresine bakiliyordu; o doluysa oyuncu havada
+                // "yere degmis" sayiliyor, dusme hasari eksik olculuyordu.
+                let mut surface = (self.pos.y - 0.5).floor() + 0.5;
+                while surface >= np.y - 0.001
+                    && !collides(world, vec3(self.pos.x, surface, self.pos.z))
+                {
+                    self.pos.y = surface;
+                    surface -= 1.0;
+                }
+                landed = !self.on_ground;
+                if flying {
+                    self.flying = false; // ucarken yere degince yuruyuse don
+                }
+            }
+            self.on_ground = self.vel.y < 0.0;
+            self.vel.y = 0.0;
+        } else {
+            self.pos.y = np.y;
+            self.on_ground = false;
+        }
+
+        // Tik sonu: yercekimi ve surtunme
+        if flying {
+            self.vel.y *= 0.6;
+        } else if in_water {
+            self.vel.y = self.vel.y * WATER_DRAG - 0.02;
+        } else {
+            self.vel.y = (self.vel.y - GRAVITY) * VERTICAL_DRAG;
+        }
+        self.vel.x *= drag;
+        self.vel.z *= drag;
+        if self.vel.x.abs() < 0.003 {
+            self.vel.x = 0.0;
+        }
+        if self.vel.z.abs() < 0.003 {
+            self.vel.z = 0.0;
+        }
+
+        // Dusme hasari: havada ulasilan en yuksek noktadan yere kadar
+        if in_water || flying {
+            self.fall_start_y = self.pos.y; // suya dusmek hasar vermez
+        } else if !self.on_ground {
+            self.fall_start_y = self.fall_start_y.max(self.pos.y);
+        }
+        // Hizli duseste su tek tikte gecilebilir (tik basinda henuz suda degil,
+        // tik sonunda dipte): bu tikte gecilen sutunda su varsa da hasar yok.
+        let crossed_water = landed && {
+            let (lo, hi) = (cell_of(self.pos), cell_of(self.prev_pos + vec3(0.0, 0.4, 0.0)));
+            (lo.1..=hi.1).any(|y| world.get(lo.0, y, lo.2) == WATER)
+        };
+        if crossed_water {
+            self.fall_start_y = self.pos.y;
+        }
+        if landed && !flying {
+            result.fall_damage += fall_damage(self.fall_start_y - self.pos.y);
+        }
+        if self.on_ground {
+            self.fall_start_y = self.pos.y;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::{gen_chunk_data, terrain_height};
+
+    /// Duz bir zemin: 3x3 chunk, her yer y=20'ye kadar tas
+    fn flat_world() -> World {
+        let mut world = World::new(1);
+        for cz in -1..=1 {
+            for cx in -1..=1 {
+                let mut blocks = gen_chunk_data(cx, cz, 1).blocks;
+                for y in 0..crate::world::chunk_height(&blocks) {
+                    for z in 0..16 {
+                        for x in 0..16 {
+                            blocks[crate::world::idx(x, y, z)] = if y <= 20 { crate::STONE } else { crate::AIR };
+                        }
+                    }
+                }
+                world.accept_generated(cx, cz, blocks);
+            }
+        }
+        let _ = terrain_height;
+        world
+    }
+
+    fn input(forward: bool, sprint: bool, crouch: bool, jump: bool) -> MoveInput {
+        MoveInput {
+            forward,
+            sprint,
+            crouch,
+            jump_down: jump,
+            ..Default::default()
+        }
+    }
+
+    /// `ticks` tik boyunca ayni girdiyle hareket
+    fn run(p: &mut Player, world: &World, inp: MoveInput, ticks: usize) {
+        for _ in 0..ticks {
+            p.update(world, inp, false, Vec3::ZERO, TICK);
+        }
+    }
+
+    fn standing(world: &World) -> Player {
+        let mut p = Player::new();
+        p.yaw = 0.0; // +x yonune bak
+        p.place(vec3(0.0, 21.5, 0.0));
+        run(&mut p, world, MoveInput::default(), 20);
+        assert!(p.on_ground);
+        p
+    }
+
+    #[test]
+    fn walk_sprint_sneak_speeds_match_minecraft() {
+        let world = flat_world();
+        for (sprint, crouch, expect) in [(false, false, 4.317), (true, false, 5.612), (false, true, 1.295)] {
+            let mut p = standing(&world);
+            run(&mut p, &world, input(true, sprint, crouch, false), 40);
+            let x0 = p.pos.x;
+            run(&mut p, &world, input(true, sprint, crouch, false), 20);
+            let speed = p.pos.x - x0; // 20 tik = 1 sn
+            assert!((speed - expect).abs() < 0.05, "hiz {speed}, beklenen {expect}");
+        }
+    }
+
+    #[test]
+    fn jump_height_and_airtime_match_minecraft() {
+        let world = flat_world();
+        let mut p = standing(&world);
+        let ground = p.pos.y;
+        let mut peak = ground;
+        let mut ticks = 0;
+        run(&mut p, &world, input(false, false, false, true), 1);
+        while !p.on_ground && ticks < 40 {
+            run(&mut p, &world, MoveInput::default(), 1);
+            peak = peak.max(p.pos.y);
+            ticks += 1;
+        }
+        // Minecraft: ~1.25 blok, ~12 tik havada
+        assert!((peak - ground - 1.25).abs() < 0.05, "yukseklik {}", peak - ground);
+        assert!((10..=13).contains(&ticks), "havada {ticks} tik");
+    }
+
+    #[test]
+    fn releasing_keys_slides_a_little_and_air_keeps_momentum() {
+        let world = flat_world();
+        let mut p = standing(&world);
+        run(&mut p, &world, input(true, false, false, false), 40);
+        let x0 = p.pos.x;
+        run(&mut p, &world, MoveInput::default(), 40);
+        let slide = p.pos.x - x0;
+        // Yururken birakinca ~0.3-0.5 blok kayar, tak diye durmaz
+        assert!((0.25..0.55).contains(&slide), "kayma {slide}");
+        assert_eq!(p.vel.x, 0.0, "sonunda durmali");
+        // Kosarak ziplama: havada yavaslamadan ileri gider (Minecraft'taki gibi daha hizli)
+        let mut p = standing(&world);
+        run(&mut p, &world, input(true, true, false, false), 40);
+        let before = p.vel.x;
+        run(&mut p, &world, input(true, true, false, true), 1);
+        assert!(p.vel.x > before, "kosarak ziplama itisi");
+    }
+
+    /// 20 tiklik (1 sn) +x / -x hizi
+    fn speed_over_second(p: &mut Player, world: &World, inp: MoveInput) -> f32 {
+        let x0 = p.pos.x;
+        run(p, world, inp, 20);
+        (p.pos.x - x0).abs()
+    }
+
+    #[test]
+    fn sprint_stays_latched_after_key_release_until_forward_released() {
+        let world = flat_world();
+        let mut p = standing(&world);
+        run(&mut p, &world, input(true, true, false, false), 40);
+        assert!(p.sprinting);
+        // Tus birakildi, ileri hala basili: kosma surer
+        run(&mut p, &world, input(true, false, false, false), 20);
+        assert!(p.sprinting, "tus birakilinca kosma surmeli");
+        let speed = speed_over_second(&mut p, &world, input(true, false, false, false));
+        assert!((speed - 5.612).abs() < 0.05, "kosma hizi {speed}");
+        // Ileri birakildi: kosma biter; tekrar ileri (tussuz) -> yurume
+        run(&mut p, &world, MoveInput::default(), 1);
+        assert!(!p.sprinting, "ileri birakilinca kosma bitmeli");
+        p.yaw = std::f32::consts::PI; // test dunyasinin kenarina varmamak icin geri don
+        run(&mut p, &world, input(true, false, false, false), 40);
+        assert!(!p.sprinting);
+        let speed = speed_over_second(&mut p, &world, input(true, false, false, false));
+        assert!((speed - 4.317).abs() < 0.05, "yurume hizi {speed}");
+    }
+
+    #[test]
+    fn crouch_cancels_latched_sprint() {
+        let world = flat_world();
+        let mut p = standing(&world);
+        run(&mut p, &world, input(true, true, false, false), 40);
+        assert!(p.sprinting);
+        run(&mut p, &world, input(true, false, true, false), 1);
+        assert!(!p.sprinting, "egilince kosma bitmeli");
+        // Egilme birakildi, tus yok: yurumeye doner
+        run(&mut p, &world, input(true, false, false, false), 40);
+        assert!(!p.sprinting);
+        let speed = speed_over_second(&mut p, &world, input(true, false, false, false));
+        assert!((speed - 4.317).abs() < 0.05, "yurume hizi {speed}");
+    }
+
+    #[test]
+    fn wall_cancels_sprint() {
+        let mut world = flat_world();
+        // x=6'da 2 blok yuksek duvar
+        for z in -4..=4 {
+            for y in 21..=22 {
+                world.set(6, y, z, crate::STONE);
+            }
+        }
+        let mut p = standing(&world);
+        run(&mut p, &world, input(true, true, false, false), 60);
+        assert!(p.pos.x < 6.0, "duvardan gecmemeli");
+        assert!(!p.sprinting, "duvara dayaninca kosma bitmeli");
+        // Tus basili kalsa da duvara dayaliyken yeniden baslamaz
+        run(&mut p, &world, input(true, true, false, false), 10);
+        assert!(!p.sprinting);
+        // Geri don, tussuz ileri: yurume hizi
+        p.yaw = std::f32::consts::PI;
+        run(&mut p, &world, input(true, false, false, false), 40);
+        let speed = speed_over_second(&mut p, &world, input(true, false, false, false));
+        assert!((speed - 4.317).abs() < 0.05, "yurume hizi {speed}");
+        // place kosmayi sifirlar
+        p.sprinting = true;
+        p.place(vec3(0.0, 21.5, 0.0));
+        assert!(!p.sprinting);
+    }
+
+    #[test]
+    fn backward_cancels_sprint() {
+        let world = flat_world();
+        let mut p = standing(&world);
+        run(&mut p, &world, input(true, true, false, false), 40);
+        assert!(p.sprinting);
+        let ws = MoveInput { backward: true, ..input(true, false, false, false) };
+        run(&mut p, &world, ws, 1);
+        assert!(!p.sprinting, "W+S kosmayi bitirmeli");
+        // Tus basili olsa da W+S ile baslamaz
+        let ws_key = MoveInput { backward: true, ..input(true, true, false, false) };
+        run(&mut p, &world, ws_key, 5);
+        assert!(!p.sprinting);
+    }
+
+    #[test]
+    fn flying_descend_keeps_sprint() {
+        let world = flat_world();
+        let mut p = Player::new();
+        p.yaw = 0.0;
+        p.place(vec3(-12.0, 30.0, 0.0));
+        p.flying = true;
+        let fly = |p: &mut Player, inp: MoveInput, ticks: usize| {
+            for _ in 0..ticks {
+                p.update(&world, inp, true, Vec3::ZERO, TICK);
+            }
+        };
+        fly(&mut p, input(true, true, false, false), 8);
+        assert!(p.flying && p.sprinting);
+        // Ucarken egilme = asagi in: kosma surer
+        let y0 = p.pos.y;
+        fly(&mut p, input(true, false, true, false), 4);
+        assert!(p.flying, "yere inmemeli");
+        assert!(p.pos.y < y0, "asagi inmeli");
+        assert!(p.sprinting, "ucarken inis kosmayi bozmamali");
+        // Inerken de baslatilabilir
+        p.sprinting = false;
+        fly(&mut p, input(true, true, true, false), 1);
+        assert!(p.sprinting, "ucarken inerken kosma baslamali");
+    }
+
+    #[test]
+    fn sprint_jump_onto_one_block_step_keeps_sprint() {
+        let mut world = flat_world();
+        // x=4'te 1 blokluk basamak
+        for z in -4..=4 {
+            world.set(4, 21, z, crate::STONE);
+        }
+        // Farkli baslangic uzakliklari: en az birinde havadayken basamagin
+        // yanina carpilmali (yoksa test bir sey olcmez)
+        let mut side_hits = 0;
+        for i in 0..10 {
+            let mut p = standing(&world);
+            p.place(vec3(-1.0 - i as f32 * 0.13, 21.0, 0.0));
+            run(&mut p, &world, MoveInput::default(), 20);
+            run(&mut p, &world, input(true, true, false, false), 3);
+            assert!(p.sprinting);
+            // Ziplayarak kos (ziplama basili): basamagin ustune cik
+            for _ in 0..40 {
+                let vx = p.vel.x;
+                run(&mut p, &world, input(true, false, false, true), 1);
+                if !p.on_ground && vx > 0.05 && p.vel.x == 0.0 {
+                    side_hits += 1;
+                }
+                assert!(p.sprinting, "basamakta kosma bitti: x {} y {}", p.pos.x, p.pos.y);
+            }
+            assert!(p.pos.x > 4.5 && p.pos.y > 21.0, "basamaga cikmali: {:?}", p.pos);
+        }
+        assert!(side_hits > 0, "hic yan carpisma olmadi");
+    }
+
+    /// `height` blok yukaridan (ayak) birakilan oyuncunun yere carpinca aldigi
+    /// hasar (kalp; sinirlamayi cagiran yapar)
+    fn drop_damage(world: &World, height: f32, god_mode: bool, flying: bool) -> i32 {
+        let mut p = Player::new();
+        p.place(vec3(0.0, 20.5 + height, 0.0));
+        p.flying = flying;
+        let mut total = 0;
+        for _ in 0..200 {
+            total += p.update(world, MoveInput::default(), god_mode, Vec3::ZERO, TICK).fall_damage;
+            if p.on_ground {
+                break;
+            }
+        }
+        assert!(p.on_ground, "yere inmedi");
+        assert_eq!(p.pos.y, 20.5, "ayak tam blok ustunde durmali");
+        total
+    }
+
+    #[test]
+    fn fall_damage_starts_at_four_blocks_in_whole_hearts() {
+        let world = flat_world();
+        assert_eq!(drop_damage(&world, 1.0, false, false), 0);
+        assert_eq!(drop_damage(&world, 3.0, false, false), 0);
+        assert_eq!(drop_damage(&world, 3.9, false, false), 0);
+        assert_eq!(drop_damage(&world, 4.0, false, false), 1);
+        assert_eq!(drop_damage(&world, 6.0, false, false), 3);
+        assert_eq!(drop_damage(&world, 8.0, false, false), 5);
+        // Uzun dususlerde (tikte ~3 blok) zemin atlanmaz, mesafe tam olculur
+        assert_eq!(drop_damage(&world, 9.0, false, false), 6);
+        assert_eq!(drop_damage(&world, 30.0, false, false), 27);
+    }
+
+    #[test]
+    fn water_and_flying_cancel_fall_damage() {
+        let mut world = flat_world();
+        // 2 blok derin havuz (y 19..20), ustu y = 20.5
+        for z in -2..=2 {
+            for x in -2..=2 {
+                world.set(x, 20, z, WATER);
+                world.set(x, 19, z, WATER);
+            }
+        }
+        let mut p = Player::new();
+        p.place(vec3(0.0, 35.0, 0.0));
+        let mut total = 0;
+        for _ in 0..200 {
+            total += p.update(&world, MoveInput::default(), false, Vec3::ZERO, TICK).fall_damage;
+        }
+        assert_eq!(total, 0, "suya dusmek hasar vermez");
+        // Ucarken (tanri modu) yere inmek hasar vermez
+        let world = flat_world();
+        let mut p = Player::new();
+        p.place(vec3(0.0, 30.0, 0.0));
+        p.flying = true;
+        let down = MoveInput { crouch: true, ..Default::default() };
+        let mut total = 0;
+        for _ in 0..200 {
+            total += p.update(&world, down, true, Vec3::ZERO, TICK).fall_damage;
+        }
+        assert!(p.on_ground && !p.flying);
+        assert_eq!(total, 0);
+    }
+
+    #[test]
+    fn walking_into_wall_stops_flush_against_it() {
+        let mut world = flat_world();
+        // x = 6 hucresi duvar: bati yuzu x = 5.5
+        for z in -4..=4 {
+            for y in 21..=22 {
+                world.set(6, y, z, crate::STONE);
+            }
+        }
+        // Negatif yonde de: x = -6 hucresi, dogu yuzu x = -5.5
+        for z in -4..=4 {
+            for y in 21..=22 {
+                world.set(-6, y, z, crate::STONE);
+            }
+        }
+        for (yaw, face) in [(0.0, 5.5 - HALF_W), (std::f32::consts::PI, -5.5 + HALF_W)] {
+            let mut p = standing(&world);
+            p.yaw = yaw;
+            run(&mut p, &world, input(true, true, false, false), 60);
+            assert!((p.pos.x - face).abs() < 0.01, "duvara yaslanmali: {} (yuz {})", p.pos.x, face);
+            assert!(!collides(&world, p.pos));
+        }
+    }
+
+    #[test]
+    fn contact_finds_first_block_boundary() {
+        // On yuz 0.1 + 0.3 = 0.4; ilk sinir 0.5: kutu 0.199'da degiyor
+        assert_eq!(contact(0.1, 0.25), Some(0.5 - HALF_W - WALL_GAP));
+        assert_eq!(contact(0.1, 0.05), None, "sinira ulasmiyor");
+        assert_eq!(contact(-0.1, -0.25), Some(-0.5 + HALF_W + WALL_GAP));
+        assert_eq!(contact(-3.1, -0.25), Some(-3.5 + HALF_W + WALL_GAP));
+        assert_eq!(contact(1.0, 0.0), None);
+    }
+
+    #[test]
+    fn camera_interpolates_between_ticks() {
+        let world = flat_world();
+        let mut p = standing(&world);
+        run(&mut p, &world, input(true, false, false, false), 30);
+        // Yarim tik: kamera iki tikin arasinda
+        p.update(&world, input(true, false, false, false), false, Vec3::ZERO, TICK * 0.5);
+        let r = p.render_pos();
+        assert!(r.x > p.prev_pos.x && r.x < p.pos.x);
+    }
+}

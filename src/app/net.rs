@@ -1,0 +1,509 @@
+//! Cok oyunculu: ag olaylari, baglanti durumu, diger oyuncular.
+//!
+//! Diger oyuncularin gorunen her seyi (konum, bakis, comelme, eldeki esya,
+//! kol vurusu, olu mu) `PlayerState` ile gelir; gorunum `PlayerSkin` ile,
+//! sistem satirlari (olum, katildi / ayrildi) `System` ile. Yerdeki esyalar
+//! host-yetkili: bkz. `spawn_drop` ve `tick_items` (app/items.rs).
+use super::*;
+
+/// Bu kadar sn durum gelmeyen oyuncu gizlenir (kapanmis / kopmus; adi kalir)
+const STALE_SECS: f64 = 3.0;
+/// Kendi durumumuzu gonderme araligi (20 Hz)
+const STATE_INTERVAL: f32 = 0.05;
+/// Host: yerdeki esyalarin yerel fizikle bulunan konumunu bildirme araligi
+const ITEM_REPORT_INTERVAL: f32 = 1.0;
+/// Vurulunca itilme (player.rs hiz birimi: blok / tik)
+const KNOCKBACK_H: f32 = 0.4;
+const KNOCKBACK_UP: f32 = 0.3;
+
+/// Ayarlardaki relay sunucusu. Bos ise None (sadece dogrudan baglanti).
+pub fn relay_from_settings(settings: &Settings) -> Result<Option<SocketAddr>, String> {
+    if settings.relay_server.trim().is_empty() {
+        return Ok(None);
+    }
+    crate::screens::multiplayer::parse_relay_address(&settings.relay_server).map(Some)
+}
+
+/// Bu oyuncunun aga giden gorunumu: yerel model ve envanter onizlemesiyle ayni
+pub fn local_skin() -> SkinData {
+    skin_from_look(&Look::local())
+}
+
+/// Bu bilgisayarda host baslatir, modemde portu acmayi dener (UPnP) ve relay
+/// ayarliysa oda kodu alir (CGNAT arkasindan paylasmak icin).
+pub fn open_host(
+    seed: u32,
+    spawn: Vec3,
+    name: &str,
+    relay: Option<SocketAddr>,
+) -> Result<(MultiplayerSession, Option<PortMapper>, Option<SocketAddr>), String> {
+    let port = protocol::DEFAULT_PORT;
+    let bind = SocketAddr::from(([0, 0, 0, 0], port));
+    let lan = MultiplayerSession::local_lan_address(port).ok();
+    let mut public = vec![SocketAddr::from(([127, 0, 0, 1], port))];
+    public.extend(lan);
+    let mut session =
+        MultiplayerSession::host(bind, public, seed, [spawn.x, spawn.y, spawn.z], name, relay, lan)
+            .map_err(|e| {
+                format!(
+                    "{} portu açılamadı: {} | Başka bir oyun penceresi açık olabilir.",
+                    port, e
+                )
+            })?;
+    session.set_skin(local_skin());
+    let mapper = lan.map(|a| PortMapper::start(port, a.ip()));
+    Ok((session, mapper, lan))
+}
+
+/// Diger bir oyuncu: ad, gorunum, agdan gelen son durum ve cizim modeli
+pub struct RemotePlayer {
+    /// Bos: ad henuz gelmedi (isim etiketi cizilmez)
+    pub name: String,
+    pub look: Look,
+    /// Son PlayerState. None: henuz gelmedi ya da eskidi (cizilmez, carpismaz)
+    pub state: Option<PlayerStateData>,
+    /// Son durumun geldigi an (get_time)
+    pub last_seen: f64,
+    pub avatar: RemoteAvatar,
+}
+
+impl RemotePlayer {
+    pub fn new() -> Self {
+        RemotePlayer {
+            name: String::new(),
+            look: Look::local(),
+            state: None,
+            last_seen: 0.0,
+            avatar: RemoteAvatar::new(Vec3::ZERO),
+        }
+    }
+
+    /// Agdan gelen durum: model (konum, bakis, comelme, eldeki esya, vurus) guncellenir
+    pub fn apply_state(&mut self, state: PlayerStateData, now: f64) {
+        self.state = Some(state);
+        self.last_seen = now;
+        self.avatar.apply_state(&state);
+    }
+
+    /// Model ve isim etiketi cizilsin mi? (durumu var ve olu degil)
+    pub fn visible(&self) -> bool {
+        self.state.map_or(false, |s| !s.dead)
+    }
+
+    /// Ayak konumu (ag durumu); gorunmuyorsa None (blok koymayi engellemez)
+    pub fn feet(&self) -> Option<Vec3> {
+        self.state
+            .filter(|s| !s.dead)
+            .map(|s| vec3(s.p[0], s.p[1], s.p[2]))
+    }
+
+    /// STALE_SECS'tir durum gelmediyse gizle (adi ve gorunumu kalir)
+    pub fn expire_stale(&mut self, now: f64) {
+        if self.state.is_some() && now - self.last_seen > STALE_SECS {
+            self.state = None;
+            self.avatar = RemoteAvatar::new(Vec3::ZERO);
+        }
+    }
+}
+
+impl Net {
+    /// Oyuncunun kaydi (yoksa acilir)
+    fn remote_mut(&mut self, id: u64) -> &mut RemotePlayer {
+        self.remotes.entry(id).or_insert_with(RemotePlayer::new)
+    }
+
+    pub fn remove_remote(&mut self, id: u64) {
+        self.remotes.remove(&id);
+    }
+
+    pub fn clear_remotes(&mut self) {
+        self.remotes.clear();
+    }
+}
+
+impl App {
+    /// Ayardaki relay sunucusu; hataliysa sohbete yazip relay'siz devam eder
+    pub(super) fn relay_or_warn(&mut self) -> Option<SocketAddr> {
+        relay_from_settings(&self.settings).unwrap_or_else(|e| {
+            self.chat.push(format!("[Ağ] {} (oda kodu olmadan devam)", e));
+            None
+        })
+    }
+
+    /// Bu dunyayi paylas (host ol). Basariliysa true.
+    pub(super) fn start_hosting(&mut self, seed: u32, spawn: Vec3) -> Result<(), String> {
+        let relay = self.relay_or_warn();
+        let (mut session, mapper, lan) = open_host(seed, spawn, &self.settings.player_name, relay)?;
+        // Yerdeki (yerel) esyalar host'un kaydina gecer: katilanlar da gorur
+        for (pos, id, count) in self.game.dropped.take_local() {
+            session.spawn_item(id, count, pos.to_array(), [0.0; 3], 0.0);
+        }
+        // Dunyanin PvP ayari (kayitli; yeni gelenler Welcome ile ogrenir)
+        session.set_pvp(self.game.pvp, false);
+        self.net.session = Some(session);
+        self.net.port_mapper = mapper;
+        self.net.host_lan_address = lan;
+        if let Some(lan) = lan {
+            self.chat.push(format!("[Ağ] Aynı ağdakiler için: {}", lan));
+        }
+        Ok(())
+    }
+
+    /// Ag olaylari, baglanti durumu bildirimleri, uzak bloklar ve durum gonderimi
+    pub(super) fn tick_network(&mut self, f: &Frame) {
+        self.receive_network_events();
+        self.watch_connection(f.dt);
+        self.report_network_status();
+
+        // Uzaktan gelen blok degisikliklerini uygula. World::set yuklenmemis
+        // chunk'lar icin degisikligi saklar; chunk uretilince uygulanir.
+        // Firin kayitlari da guncellenir; blok tekrar yayinlanmaz. Firin
+        // icerigi ag ile ESLENMEZ: her oyuncunun kopyasinda sadece kendi koydugu
+        // var. Bu yuzden uzaktan kirilan firinin BU oyuncudaki icerigi de
+        // sacilir (spawn_drop -> ag): kopya olmaz, kimsenin esyasi kaybolmaz.
+        // Sinir: istemcide host atani dogrular (gozunden en fazla
+        // MAX_DROP_DISTANCE); firindan uzaktaysan bu esyalar reddedilir.
+        if self.game.in_game && !self.net.pending_blocks.is_empty() {
+            for (x, y, z, id) in std::mem::take(&mut self.net.pending_blocks) {
+                let g = &mut self.game;
+                let at = vec3(x as f32, y as f32, z as f32);
+                for s in g.set_block_with_furnace(x, y, z, id) {
+                    spawn_drop(&mut g.dropped, self.net.session.as_mut(), at, s.id, s.count, 3.0, 0.4);
+                }
+            }
+        }
+        // Durumu gelmeyen oyuncu gizlenir (kapanmis / kopmus)
+        let now_time = get_time();
+        for r in self.net.remotes.values_mut() {
+            r.expire_stale(now_time);
+        }
+        if self.net.session.is_none() && !self.net.remotes.is_empty() {
+            self.net.clear_remotes();
+        }
+        if self.game.in_game {
+            self.net.position_timer += f.dt;
+            if self.net.position_timer >= STATE_INTERVAL {
+                self.net.position_timer = 0.0;
+                self.send_player_state();
+            }
+            self.report_item_positions(f.dt);
+        }
+    }
+
+    /// Bu oyuncunun ag durumu (konum, bakis, comelme, ucma, eldeki esya, vurus, olu mu)
+    fn local_state(&self) -> PlayerStateData {
+        let g = &self.game;
+        let p = g.player.pos;
+        PlayerStateData {
+            p: [p.x, p.y, p.z],
+            yaw: g.player.yaw,
+            pitch: g.player.pitch,
+            crouch: g.player.crouching,
+            flying: g.player.flying,
+            held: g.inventory.selected_block(g.selected).unwrap_or(0),
+            swing_seq: g.swing_seq,
+            dead: g.health.dead,
+            god: g.god_mode,
+        }
+    }
+
+    /// Durumu hemen gonder (20 Hz akisin disinda da: dunyaya girince, olunce)
+    pub(super) fn send_player_state(&mut self) {
+        let state = self.local_state();
+        if let Some(session) = self.net.session.as_mut() {
+            session.send_state(&state);
+        }
+    }
+
+    /// Host: yerdeki esyalarin yerel fizik konumu (istemcilerin toplama
+    /// uzakligi buna gore olculur; yoksa dogdugu yer kullanilir)
+    fn report_item_positions(&mut self, dt: f32) {
+        let net = &mut self.net;
+        net.item_report_timer += dt;
+        if net.item_report_timer < ITEM_REPORT_INTERVAL {
+            return;
+        }
+        net.item_report_timer = 0.0;
+        let Some(session) = net.session.as_mut().filter(|s| s.is_host()) else {
+            return;
+        };
+        for (eid, p) in self.game.dropped.networked_positions() {
+            session.update_item_position(eid, p.to_array());
+        }
+    }
+
+    fn receive_network_events(&mut self) {
+        let Some(session) = self.net.session.as_mut() else {
+            return;
+        };
+        // Yeni gelen oyuncuya dunyadaki tum degisiklikler gonderilir.
+        let world = &self.game.world;
+        let result = session.tick_events(|| world.modified_chunks());
+        let route_now = session.route_text();
+        let local_id = session.local_id();
+        match result {
+            Ok(events) => {
+                for event in events {
+                    self.apply_network_event(event, route_now, local_id);
+                    if self.net.session.is_none() {
+                        break; // baglanti koptu: oyundan cikildi
+                    }
+                }
+            }
+            Err(error) => self.connection_lost(error),
+        }
+    }
+
+    /// Baglanti koptu (hata ya da Disconnected olayi). Istemci: oyun cevrimdisi
+    /// DEVAM ETMEZ; dunya kaydedilir, cok oyunculu menusune donulur ve sebep
+    /// gosterilir. Host: kendi dunyasi, tek oyunculu devam eder.
+    fn connection_lost(&mut self, reason: String) {
+        let was_host = self.net.session.as_ref().map_or(false, |s| s.is_host());
+        if was_host {
+            self.chat.push(format!("[Ağ] Bağlantı koptu: {}", reason));
+            self.net.session = None;
+            self.net.port_mapper = None;
+            self.net.clear_remotes();
+            // Ag kaydi yok artik: yerdeki esyalar dogrudan toplanabilsin
+            self.game.dropped.forget_network_ids();
+            return;
+        }
+        if self.game.in_game {
+            self.leave_world();
+            self.net.status = format!("Bağlantı koptu: {}", reason);
+        } else {
+            self.net.session = None;
+            self.net.status = format!("Bağlantı hatası: {}", reason);
+        }
+        self.net.wait_timer = 0.0;
+        self.state = State::Multiplayer;
+    }
+
+    fn apply_network_event(&mut self, event: NetEvent, route_now: &str, local_id: u64) {
+        match event {
+            NetEvent::World {
+                seed,
+                spawn: remote_spawn,
+                pvp,
+            } => {
+                let (loaded, loaded_spawn) = start_world(seed);
+                self.game.world = loaded;
+                let mut spawn = vec3(remote_spawn[0], remote_spawn[1], remote_spawn[2]);
+                if spawn == Vec3::ZERO {
+                    spawn = loaded_spawn;
+                }
+                self.game.spawn = spawn;
+                self.reset_for_new_world(spawn);
+                let g = &mut self.game;
+                g.seed_label = seed.to_string();
+                // Istemci dunyayi (bloklar, harita, logo) KAYDETMEZ: dunya host'un
+                // ve listede gorunmemeli. Klasor yok; save_now sadece oyuncu
+                // verisini yazar (saves::save_client_player).
+                let played = client_play_time(seed);
+                g.world_info = SaveInfo {
+                    name: seed.to_string(),
+                    folder: String::new(),
+                    created: now_secs(),
+                    play_time: played,
+                    client_of: Some(seed),
+                };
+                g.play_secs = played as f64;
+                g.thumb_timer = None;
+                g.pvp = pvp;
+                // Bu bilgisayarda BU ADIN bu sunucudaki kaydi (envanter, konum,
+                // can, xp): istemci envanteri host'ta degil burada saklanir
+                // (host-yetkili envanter yok; istemciye guvenilir).
+                let saved = load_client_player(seed, &self.settings.player_name);
+                g.apply_player_save(saved, self.net.session.as_mut());
+                let g = &mut self.game;
+                // Kayitli konum dogus noktasindan uzak olabilir: ayaginin alti hazir olsun
+                let pc = cell_of(g.player.pos);
+                prepare_area(&mut g.world, pc.0.div_euclid(16), pc.2.div_euclid(16), 2);
+                g.in_game = true;
+                self.state = State::Playing;
+                self.net.status = "Bağlandı".to_string();
+                if !route_now.is_empty() {
+                    self.chat.push(format!("[Ağ] Bağlandı: {}", route_now));
+                }
+                // Host esya / blok isteklerini son bilinen konuma gore dogrular:
+                // ilk istekten once konumumuz bilinsin
+                self.send_player_state();
+                self.net.position_timer = 0.0;
+                self.grab_mouse();
+            }
+            NetEvent::Chat(message) => self.chat.push(message),
+            NetEvent::System { text } => self.chat.push_system(text),
+            NetEvent::Block { x, y, z, id } => self.net.pending_blocks.push((x, y, z, id)),
+            NetEvent::Chunk { cx, cz, data } => self.game.world.apply_remote_chunk(cx, cz, data),
+            // Host kendi adimizi / gorunumumuzu da bize yollar: kendimizi cizmeyiz
+            NetEvent::Name { id, .. } | NetEvent::PlayerSkin { id, .. } | NetEvent::PlayerState { id, .. }
+                if id == local_id => {}
+            NetEvent::Name { id, name } => self.net.remote_mut(id).name = name,
+            NetEvent::PlayerSkin { id, skin } => self.net.remote_mut(id).look = look_from_skin(&skin),
+            NetEvent::PlayerState { id, state } => self.net.remote_mut(id).apply_state(state, get_time()),
+            NetEvent::Leave { id } => self.net.remove_remote(id),
+            NetEvent::ItemSpawn { eid, id, count, pos, vel, delay } => {
+                self.game
+                    .dropped
+                    .insert_networked(eid, Vec3::from_array(pos), Vec3::from_array(vel), id, count, delay);
+            }
+            NetEvent::Hurt { amount, from, dir } => self.apply_hurt(amount, from, dir),
+            NetEvent::Pvp { on } => self.game.pvp = on,
+            NetEvent::Voice { id, seq, data } if id != local_id => self.receive_voice(id, seq, &data),
+            NetEvent::Voice { .. } => {}
+            NetEvent::ItemRemove { eid } => {
+                self.game.dropped.remove_eid(eid);
+            }
+            NetEvent::PickupGranted { eid, id, count } => {
+                let g = &mut self.game;
+                g.dropped.remove_eid(eid);
+                let left = g.inventory.add(id, count);
+                if left < count {
+                    g.name_timer = g.name_timer.max(1.2);
+                }
+                // Bu arada envanter dolduysa artan yine yere (aga) atilir
+                let at = g.player.pos + vec3(0.0, 1.2, 0.0);
+                spawn_drop(&mut g.dropped, self.net.session.as_mut(), at, id, left, 2.0, 1.0);
+            }
+            NetEvent::Disconnected { reason } => self.connection_lost(reason),
+        }
+    }
+
+    /// Bir oyuncu bize vurdu (host dogruladi). Hasari bu oyun uygular: god
+    /// modunda ya da oluyken yok sayilir. Kucuk bir itme ve kizarma; olduyse
+    /// olum nedeni olduren oyuncudur (satiri host yazar).
+    fn apply_hurt(&mut self, amount: u8, from: u64, dir: [f32; 3]) {
+        let g = &mut self.game;
+        if g.god_mode || g.health.dead || !g.in_game {
+            return;
+        }
+        g.health.damage(amount as i32);
+        // Itme (player.rs hizi blok / tik): yatay 0.4, hafif yukari
+        g.player.vel.x += dir[0] * KNOCKBACK_H;
+        g.player.vel.z += dir[2] * KNOCKBACK_H;
+        if !g.player.flying {
+            g.player.vel.y = g.player.vel.y.max(KNOCKBACK_UP);
+        }
+        if g.health.take_death() {
+            self.on_death(DeathCause::Player { killer: from });
+        }
+    }
+
+    /// Katilmaya calisirken 15 sn'de baglanamazsa vazgec
+    fn watch_connection(&mut self, dt: f32) {
+        let net = &mut self.net;
+        if self.state == State::Multiplayer && net.session.as_ref().map_or(false, |s| !s.is_host()) {
+            net.wait_timer += dt;
+            if net.wait_timer > 15.0 {
+                net.status = "15 saniyede bağlanılamadı: adres/kod yanlış ya da host kapalı.".to_string();
+                net.session = None;
+                net.wait_timer = 0.0;
+            }
+        }
+    }
+
+    /// UPnP, oda kodu ve baglanti yolu degisince sohbete / menuye yaz
+    fn report_network_status(&mut self) {
+        let net = &mut self.net;
+        if let Some(mapper) = &net.port_mapper {
+            let status = mapper.status();
+            if Some(&status) != net.last_nat_status.as_ref() {
+                for line in status.describe() {
+                    self.chat.push(line);
+                }
+                net.last_nat_status = Some(status);
+            }
+        } else {
+            net.last_nat_status = None;
+        }
+        let relay_status = net
+            .session
+            .as_ref()
+            .map_or(RelayStatus::Disabled, |s| s.relay_status());
+        if relay_status != net.last_relay_status {
+            match &relay_status {
+                RelayStatus::Ready { code } => {
+                    let pretty = relay_proto::pretty_room_code(code);
+                    self.chat.push(format!("[Ağ] ODA KODU: {}", pretty));
+                }
+                RelayStatus::Unreachable => self.chat.push(
+                    "[Ağ] Relay sunucusuna ulaşılamadı: oda kodu yok (adres/port doğru mu, sunucu açık mı?)"
+                        .to_string(),
+                ),
+                RelayStatus::Connecting | RelayStatus::Disabled => {}
+            }
+            net.last_relay_status = relay_status;
+        }
+        let route = net.session.as_ref().map_or("", |s| s.route_text());
+        if route != net.last_route {
+            if self.state == State::Multiplayer && !route.is_empty() {
+                net.status = format!("Bağlanıyor: {}", route);
+            }
+            net.last_route = route;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(p: [f32; 3]) -> PlayerStateData {
+        PlayerStateData { p, ..Default::default() }
+    }
+
+    #[test]
+    fn remote_player_state_visibility_and_stale() {
+        let mut r = RemotePlayer::new();
+        assert!(!r.visible() && r.feet().is_none(), "durum gelmeden cizilmez");
+        r.apply_state(state([1.0, 20.0, 2.0]), 10.0);
+        assert!(r.visible());
+        assert_eq!(r.feet(), Some(vec3(1.0, 20.0, 2.0)));
+        assert_eq!(r.avatar.pos, vec3(1.0, 20.0, 2.0));
+        // Olu: model ve isim gizli, blok koymayi engellemez
+        r.apply_state(PlayerStateData { dead: true, ..state([1.0, 20.0, 2.0]) }, 11.0);
+        assert!(!r.visible() && r.feet().is_none());
+        r.apply_state(state([1.0, 20.0, 2.0]), 12.0);
+        assert!(r.visible());
+        // Eskiyen durum gizlenir; ad kalir
+        r.name = "Ali".to_string();
+        r.expire_stale(12.0 + STALE_SECS - 0.1);
+        assert!(r.visible());
+        r.expire_stale(12.0 + STALE_SECS + 0.1);
+        assert!(!r.visible() && r.state.is_none());
+        assert_eq!(r.name, "Ali");
+    }
+
+    #[test]
+    fn remote_player_swing_seq_triggers_one_swing() {
+        let mut r = RemotePlayer::new();
+        r.apply_state(PlayerStateData { swing_seq: 9, crouch: true, ..state([0.0, 20.0, 0.0]) }, 0.0);
+        r.avatar.tick(1.0 / 60.0);
+        assert_eq!(r.avatar.pose().swing, 0.0, "ilk durum vurus degil");
+        assert!(r.avatar.pose().crouch);
+        r.apply_state(PlayerStateData { swing_seq: 10, ..state([0.0, 20.0, 0.0]) }, 0.05);
+        r.avatar.tick(1.0 / 60.0);
+        assert!(r.avatar.pose().swing > 0.0);
+        assert!(!r.avatar.pose().crouch);
+    }
+
+    #[test]
+    fn net_remove_and_clear_remotes() {
+        let mut net = Net::new();
+        net.remote_mut(5).name = "Ali".to_string();
+        net.remote_mut(6).apply_state(state([0.0; 3]), 0.0);
+        net.remote_mut(5).look = look_from_skin(&SkinData { shirt: [1, 2, 3], ..SkinData::default() });
+        assert_eq!(net.remotes.len(), 2);
+        assert_eq!(net.remotes[&5].name, "Ali");
+        net.remove_remote(5);
+        assert!(!net.remotes.contains_key(&5));
+        net.clear_remotes();
+        assert!(net.remotes.is_empty());
+    }
+
+    #[test]
+    fn local_skin_matches_local_model_exactly() {
+        assert_eq!(local_skin(), SkinData::default());
+        assert!(look_from_skin(&local_skin()) == Look::local());
+    }
+}

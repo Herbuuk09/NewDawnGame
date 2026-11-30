@@ -1,0 +1,172 @@
+NEW DAWN - SURUM NOTLARI
+(en yeni surum en ustte)
+
+
+=== Pre-Alpha v0.4.6 ===
+
+Duzeltilen
+- Sesli konusma: kisa takilmalarda (chunk yukleme vb.) mikrofon kendiliginden kapaniyordu. Artik kapanmiyor; mikrofon tamponu buyutuldu.
+- Kulaklik takinca / Bluetooth baglaninca ses cikisi oyun yeniden baslatilana kadar kesiliyordu. Mikrofon ve ses cikisi artik kendiliginden yeniden baglaniyor.
+- Kisik mikrofonlar ses esigini gecemiyordu: esik dusuruldu, stereo mikrofonda sessiz kanal artik sesi yariya indirmiyor.
+- Daha fazla ses formati destekleniyor (F64, I8, I24, U8).
+
+Yeni
+- P'ye basinca sohbete "Mikrofon acik / kapali" yazar. P bir tusa atanmissa uyari cikar.
+- Mikrofondan hic ses gelmiyorsa ya da cok kisiksa uyari ve cozum ipucu (Fn mikrofon tusu, Windows giris seviyesi) gosterilir.
+
+
+=== Pre-Alpha v0.4.5 ===
+
+Yeni
+- Sesli konusma: P mikrofonu acar / kapatir. Ses uzakliga gore kisilir ama hic kesilmez. Ayarlar > Ses: ses seviyesi ve mikrofon hassasiyeti.
+- Yukseklik siniri 64'ten 512 bloga cikti.
+
+Degisen
+- God modundaki oyuncu vuramaz ve vurulamaz.
+- Baskasinin dunyasina girince o dunya artik senin bilgisayarina kaydedilmez; sadece kendi envanter / konum bilgin saklanir.
+- Protokol degisti: eski surumlerle baglanilamaz.
+
+
+=== Pre-Alpha v0.4.4 ===
+
+Yeni
+- Doku Paketi Editoru (ana menu): blok sec, 3x4 hac sablonunu cetvelli 2D gorunumde piksel piksel ciz (kalem, silgi, damlalik, kova, cizgi, renk secici, geri al / yinele, yuzu kopyala / yapistir / tumune uygula), sonucu fareyle her yonden dondurulen 3D onizlemede canli gor. Kaydedince doku paketine yazilir ve oyuna hemen yansir.
+- Default paket salt okunurdur; "Kopya Olustur" ile kendi paketini baslatirsin. Hucre boyutu 16 / 32 / 64.
+
+Duzeltilen
+- Bazi ekranlarda yazilar cizilirken bellek gereksiz yere artiyordu (yazilar artik toplu ciziliyor).
+
+
+=== Pre-Alpha v0.4.3 ===
+
+Yeni
+- Oyunda Turkce harfler: yeni piksel yazi tipi (Pixelify Sans, OFL lisansli). Tum menuler, mesajlar, blok ve biyom adlari Turkce karakterlerle. Sohbette ve isimlerde Turkce harf yazilabilir.
+- Oyuncular birbirine vurabilir (PvP). Her vurus 1 kalp; olum mesajinda olduren kisinin adi yazar. Host "/pvp kapali" ile kapatabilir.
+- Esya atma: Q tek tek atar, basili tutunca hizlica birer birer atar. Envanterde tuttugun esyayi pencerenin disina tiklayarak da atabilirsin (sol: hepsi, sag: bir tane). Tus Ayarlar > Kontroller'den degistirilebilir.
+- Oyuncu verileri isme gore: ayni dunyaya farkli isimle girince envanter, konum ve can ayri tutulur.
+- Arayuzun tamami doku paketinden: menuler, dugmeler, HUD, kalpler, envanter, firin ve esya simgeleri artik ResourcePack icindeki PNG'lerden gelir (kod gerekmez; ayrinti ResourcePack/README.txt).
+- Yeni blok dokusu bicimi: her blok tek PNG, 3x4 hac sablonu (UST / SOL ON SAG / ARKA / ALT) ile her yuze ayri doku. Eski tek kare dokular calismaya devam eder.
+
+Degisen
+- Can artik 5 kalp; her kalp 1 can (yarim kalp yok). Kalpler biraz kucuk ve daha sik.
+- Dusme hasari 4 bloktan itibaren: 4 blok = 1 kalp, her ek blok +1 kalp.
+- Mod betiklerinde heal / damage artik kalp cinsinden.
+
+Duzeltilen
+- Bloklarin yan yuzlerindeki dokular ters (180 derece donmus) ciziliyordu; yerdeki esyalar ve eldeki blok dahil.
+- Oyuncunun ayaklari zemine biraz gomuluyordu; duvara yururken duvardan once duruyordun; hizli duserken dusme mesafesi yanlis hesaplaniyordu.
+
+Not
+- Ag protokolu degisti: v0.4.3 eski surumlerle baglanamaz.
+- Eski kayitli dunyalar otomatik donusturulur (can 10 -> 5 kalp). Dunyayi bu surumle ilk acan isim eski envanteri alir; donusturmeden once meta.json.bak yedegi alinir.
+- Launcher oyunu kendi kullanici adinla acar; dunyayi hep ayni isimle acarsan esyalarin ayni kalir.
+- Eski surumler yeni blok dokusu bicimini dogru cizemez (ResourcePack klasoru ortak).
+
+
+=== Pre-Alpha v0.4.2 ===
+
+Yeni
+- Ayarlar: fareyi bir ayarin ustune getirince ne ise yaradigini anlatan bir kutu acilir.
+- Cok oyunculu: diger oyuncular egilmeni, vurma / blok koyma hareketini ve elindeki esyayi gorur.
+- Cok oyunculu: diger oyuncular seni kendi gordugun gorunumle (envanterdeki karakterle ayni) gorur.
+- Cok oyunculu: kirilan bloklardan dusen esyalar ve yere birakilan esyalar herkeste gorunur; bir esyayi yalnizca bir kisi alabilir.
+- Cok oyunculu: biri olunce olum mesaji herkese gorunur.
+
+Degisen
+- Oyundaki bilgilendirme / ipucu yazilari kaldirildi (envanter, harita, modlar, cok oyunculu, dunya olusturma ekranlari ve sohbet).
+- Hayatta kalma modunda kalpler, bloklarin oldugu yuva grubunun tam ustunde ve ortali.
+- Host oyunu kapatinca ya da baglanti kopunca diger oyuncular dunyalari kaydedilerek hemen menuye doner ve "Baglanti koptu" yazar (en gec 5 saniye).
+
+Duzeltilen
+- Olunce fare kendiliginden serbest kalir; Yeniden Dog'a basmak icin ESC gerekmez. Olunce esyalar oldugun yere sacilir (bu ozellik once hic calismiyordu).
+- Tanri modunda ucarken oyundan cikip girince artik asagi dusmuyorsun.
+- Tanri modunda mod betikleri oyuncuyu olduremez.
+- Oyundan cikarken farede tutulan esya kaybolmuyor.
+- Cok oyunculu: baskasi firini kirinca senin firina koydugun esyalar kaybolmuyor, yere dusuyor.
+
+Not
+- Ag protokolu degisti: v0.4.2 eski surumlerle baglanamaz.
+
+
+=== Pre-Alpha v0.4.1 ===
+
+Duzeltilen
+- Envanterde eski duz karakter cizimi yerine oyundaki gercek 3B karakter gorunuyor.
+- Cok oyunculu: diger oyuncular artik baktiklari yone donuk gorunuyor (once arkasi donuk ya da yanlis yone bakiyor gorunebiliyordu). Kafalari da baktiklari yere bakiyor.
+- Cok oyunculu: baska bir oyuncunun durdugu yere blok konamiyor (oyuncu sikistirilamiyor). Kenardan sarkan arkadasin altina kopru kurmak yine mumkun.
+- Envanterdeki yardim yazilari artik panelden tasmiyor.
+
+Degisen
+- Gereksiz bilgilendirme yazilari kaldirildi: hizli erisim cubugundaki grup adlari (Aletler / Bloklar / Yemek / Mesale), Ayarlar'in en altindaki yazilar, Kontroller, Resource Packs ve Culling sekmelerindeki aciklamalar.
+
+Not
+- Ag protokolu degisti: v0.4.1 ile eski surumler birbirine baglanamaz. Herkes v0.4.1 kullanmali.
+
+
+=== Pre-Alpha v0.4.0 ===
+
+Yeni
+- F5 artik uc kamera arasinda gecer: birinci sahis -> arkadan -> onden -> birinci sahis.
+- Ucuncu sahista fareyle 45 dereceye kadar saga sola bakinca karakterin govdesi donmez, sadece kafasi doner. Daha fazla donunce govde de takip eder; yururken govde bakis yonune doner.
+- Terk edilmis yapilar: yikik ev, yikik kule, eski kuyu. Nadir cikar; iclerinde komur ve firin var.
+- Harita (M): bulundugun ve gectigin yerlerin kusbakisi haritasi. Dunyayla birlikte kaydedilir.
+- Envanter kisayollari: Shift + tik ile hizli tasima, fare yuvanin ustundeyken 1-9 ile cubuga atma.
+- Envanter duzenleme: surukleyerek esit bolme (sag tus: birer birer), cift tikla toplama, "Duzenle" dugmesi.
+- Gorus acisi (FOV) ayari: Ayarlar > Detay. Varsayilan 90.
+
+Degisen
+- Hareket Minecraft'taki gibi: ayni hizlar, ziplama yuksekligi, birakinca hafif kayma, havada momentum.
+- Kosma: CTRL ile kosmaya basladiktan sonra CTRL'yi birakabilirsin; ileri gitmeye devam ettikce kosma surer. Ileri tusunu birakinca, egilince ya da duvara carpinca durur.
+- Firin acikken Shift + tik: pisirilecek esya ve yakit firina gider. Tarifte Shift + tik: bir yigin uretir.
+
+Duzeltilen
+- F5 kamerasi artik yerin ve duvarlarin icine girmiyor.
+- Genis FOV'da el kuculup kenara kacmiyor.
+- Pencere kapatilinca (X / Alt+F4) oyun kaydediliyor; once ilerleme kayboluyordu.
+- Otomatik kayit basarisiz olursa bir sonraki turda yeniden deneniyor. Eski bir otomatik kayit artik yeni kaydin ustune yazamiyor.
+- Yarim kalmis chunks.bin dunyayi acilamaz yapmiyor: saglam kismi yuklenir, dosya chunks.bin.bak olarak yedeklenir.
+- Baska oyuncu firini kirinca icindekiler kaybolmuyor, yere dusuyor.
+- Cok oyunculu: hostta olup sende olmayan mod bloklari tas olarak gorunuyor (once binalar kayboluyor, dunyalar ayrisiyordu).
+- Cok oyunculu: dunya disi yukseklige (y < 0, y >= 64) blok konamiyor; host ve sunucu ayni kurallari uyguluyor.
+- Bozuk relay oda kodu oyunu cokertmiyor.
+- Sunucu, okunamayan dunya dosyasinin ustune yazmiyor (yedekler ya da durur).
+- Modlar: set_block / give / spawn_item ile esyalar dunyaya blok olarak konamiyor; random_int uc degerlerde cokmuyor.
+- Yaprak kalitesi degisince uzak arazi de guncelleniyor. Uzak arazideki uzun duvarlarda doku bozulmasi giderildi.
+
+Performans
+- Harita dokulari sadece harita acikken bellekte durur.
+
+
+=== Pre-Alpha v0.3.0 ===
+
+Yeni
+- Oda kodu ile cok oyunculu: internet saglayicin CGNAT kullansa da calisir.
+- NewDawnRelay.exe: oda kodlari icin relay sunucusu.
+- Modlari oyunu kapatmadan yenileme: Modlar > "Yeniden Yukle" ya da /reload.
+
+Degisen
+- Kod duzeni: main.rs parcalara ayrildi (src/app).
+
+Duzeltilen
+- Eksik ornek mod yuzunden basarisiz olan test.
+
+Performans
+- En agir ayarda (gorus 64): 50 -> 436 FPS, RAM 2043 -> 452 MB.
+- Oyun artik dizustulerde guclu ekran kartini kullaniyor.
+- Uzak arazi bolgeler halinde tek parca ciziliyor; ayni yuzeyler birlestiriliyor.
+- Takilmalar giderildi: 60 FPS altina dusen kare kalmadi.
+
+
+=== Pre-Alpha v0.2.0 ===
+
+- Notlari tutulmamis.
+
+
+=== Pre-Alpha v0.1.0 ===
+
+- Notlari tutulmamis. Surum numaralari bu surumle "Pre-Alpha" olarak yeniden basladi.
+
+
+=== Eski ic surumler (v0.3.0, v0.4.0) ===
+
+- v0.4.0: komur cevheri, komur blogu ve firin eklendi.

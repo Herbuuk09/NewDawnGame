@@ -1,0 +1,385 @@
+//! 3B dunyanin cizimi ve ustune binen ekran efektleri.
+use super::*;
+use crate::character::head_yaw_for;
+
+/// Birinci sahis elin cizildigi sabit gorus acisi (el bu aciya gore tasarlandi)
+const HAND_FOV: f32 = 45.0;
+/// Ucuncu sahis (F5) kamerasinin oyuncudan uzakligi
+const THIRD_PERSON_DISTANCE: f32 = 6.0;
+/// Kamera gozden bundan daha yakina sikisirsa (duvar, alcak tavan) o kare
+/// birinci sahis cizilir: kamera kafanin icine girmez, bakis matrisi bozulmaz.
+const MIN_THIRD_PERSON_DISTANCE: f32 = 0.6;
+
+/// Ucuncu sahis kamerasi: gozden `dir` yonune isin gonderilir; arada blok varsa
+/// kamera blogun onunde durur (kamera yerin / duvarin icine girmez).
+/// Arkadan gorunum icin `dir = -front`, onden gorunum icin `dir = front`.
+/// Kameranin konumunu ve gozden uzakligini dondurur.
+fn third_person_camera(eye: Vec3, dir: Vec3, solid: impl Fn(Cell) -> bool) -> (Vec3, f32) {
+    let desired = eye + dir * THIRD_PERSON_DISTANCE + vec3(0.0, 1.0, 0.0);
+    let offset = desired - eye;
+    let len = offset.length();
+    if len < 0.01 {
+        return (eye, 0.0);
+    }
+    let dir = offset / len;
+    // Kameranin kendi payi: yakin duzlem yuzeye degip icini gostermesin
+    const MARGIN: f32 = 0.35;
+    let mut t = 0.0;
+    while t < len {
+        if solid(cell_of(eye + dir * (t + MARGIN))) {
+            break;
+        }
+        t += 0.05;
+    }
+    let t = t.min(len);
+    (eye + dir * t, t)
+}
+
+/// Bu karenin kamerasi: konum, hedef ve model / el / nisangah kararlari tek yerde.
+/// Ucuncu sahis kamerasi cok yakina sikisirsa kare tamamen birinci sahis olur
+/// (el ve nisangah gorunur, model gizli): oyuncu duvara dayaninca da tutarli.
+pub(super) fn camera_setup(
+    view: CameraView,
+    eye: Vec3,
+    front: Vec3,
+    solid: impl Fn(Cell) -> bool,
+) -> CameraSetup {
+    let dir = match view {
+        CameraView::FirstPerson => return CameraSetup::first_person(eye, front),
+        CameraView::ThirdBack => -front,
+        CameraView::ThirdFront => front,
+    };
+    let (position, dist) = third_person_camera(eye, dir, solid);
+    if dist < MIN_THIRD_PERSON_DISTANCE {
+        return CameraSetup::first_person(eye, front);
+    }
+    CameraSetup {
+        position,
+        target: eye,
+        draw_model: true,
+        draw_hand: false,
+        show_crosshair: view == CameraView::ThirdBack,
+    }
+}
+
+impl App {
+    /// Dunya (chunk'lar, oyuncular, esyalar, el), gece / su alti efektleri,
+    /// diger oyuncularin isimleri. Menulerde gun batimi arka plani.
+    pub(super) fn draw_world(&mut self, f: &mut Frame) {
+        f.show_world = self.game.in_game
+            && (self.state == State::Playing
+                || self.state == State::Pause
+                || (self.state == State::Settings && self.settings_from == State::Pause));
+
+        if f.show_world {
+            self.draw_scene(f);
+        } else {
+            clear_background(Color::new(0.10, 0.14, 0.22, 1.0));
+        }
+
+        set_default_camera();
+
+        if !f.show_world {
+            theme::draw_backdrop(get_time() as f32);
+            return;
+        }
+        if let Some(texture) = self.gfx.scene_target.texture() {
+            draw_texture_ex(
+                texture,
+                0.0,
+                0.0,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(screen_width(), screen_height())),
+                    flip_y: true,
+                    ..Default::default()
+                },
+            );
+        }
+        let full_screen = |color: Color| {
+            draw_rectangle(0.0, 0.0, screen_width(), screen_height(), color);
+        };
+        // Gece karartmasi (gokyuzu rengi zaten degisiyor; arazi de kararsin)
+        let world = &self.game.world;
+        let dark = daytime::darkness(world.time_of_day);
+        if dark > 0.001 {
+            full_screen(Color::new(0.01, 0.02, 0.08, dark));
+        }
+        // Su alti efekti
+        let ec = cell_of(f.eye);
+        if self.settings.water_quality > 0 && world.get(ec.0, ec.1, ec.2) == WATER {
+            full_screen(Color::new(0.1, 0.3, 0.7, 0.35));
+        }
+        self.draw_nameplates(f);
+    }
+
+    /// `--bench-shot outline`: test blogunu (firin, altinda tahta direk) dunyaya
+    /// koyar ve kamera ile blok arasini bosaltir. Olcum hicbir seyi kaydetmez.
+    fn setup_outline_bench(&mut self) {
+        let Some(b) = self.bench.as_mut() else {
+            return;
+        };
+        if !b.outline() || b.outline_ready {
+            return;
+        }
+        let t = b.outline_target(self.game.spawn);
+        let world = &mut self.game.world;
+        let loaded = (-1..=1).all(|dz| {
+            (-1..=1).all(|dx| world.is_full((t.0 + dx * 4).div_euclid(16), (t.2 + dz * 4).div_euclid(16)))
+        });
+        if !loaded {
+            return;
+        }
+        b.outline_ready = true;
+        // Kamera tarafini (ve blogun cevresini) bosalt
+        for y in t.1..t.1 + 4 {
+            for z in t.2 - 3..=t.2 + 1 {
+                for x in t.0 - 4..=t.0 + 1 {
+                    world.set(x, y, z, AIR);
+                }
+            }
+        }
+        world.set(t.0, t.1, t.2, FURNACE);
+        // Altinda yere kadar tahta direk (blok havada asili durmasin)
+        let mut y = t.1 - 1;
+        while y > 0 && !is_solid(world.get(t.0, y, t.2)) {
+            world.set(t.0, y, t.2, PLANKS);
+            y -= 1;
+        }
+        // Yaninda tek tas: komsu blokla hizasi da gorunsun
+        world.set(t.0, t.1, t.2 + 1, STONE);
+    }
+
+    /// 3B sahne: sahne hedefine (32-bit derinlik) cizilir
+    fn draw_scene(&mut self, f: &Frame) {
+        self.setup_outline_bench();
+        let bench_outline = self.bench.as_ref().map_or(false, |b| b.outline());
+        let g = &mut self.game;
+        let gfx = &mut self.gfx;
+        // Kamera ve model / el kararlari `aim` asamasinda (camera_setup) hesaplandi
+        let view = f.camera;
+        let camera_position = view.position;
+        let (target_w, target_h) = gfx.scene_target.size();
+        let camera = Camera3D {
+            position: camera_position,
+            target: view.target,
+            up: Vec3::Y,
+            fovy: g.player.fov.to_radians(),
+            aspect: Some(target_w.max(1) as f32 / target_h.max(1) as f32),
+            z_near: CAMERA_NEAR,
+            // Yatay gorus + dikey fark: dunyanin tepesinden (y 511) asagidaki
+            // araziye ya da yerden yuksek yapilara bakinca da kesilmesin
+            z_far: {
+                let horizontal = ((f.radius + 2) as f32 * 16.0 * 1.5).max(512.0);
+                let vertical = camera_position.y.abs().max(crate::CH as f32 - camera_position.y) + 16.0;
+                (horizontal * horizontal + vertical * vertical).sqrt()
+            },
+            ..Default::default()
+        };
+        set_camera(&camera);
+        gfx.scene_target.bind();
+        clear_background(daytime::sky_color(g.world.time_of_day));
+        let occlusion_started = Instant::now();
+        gfx.occlusion.update(
+            self.settings.occlusion_culling,
+            &g.world,
+            camera_position,
+            f.chunk,
+            f.radius,
+            f.dt,
+        );
+        if let Some(b) = self.bench.as_mut() {
+            b.add(bench::S_OCCLUSION, occlusion_started);
+        }
+        gfx.view_proj = camera.matrix();
+        let draw_started = Instant::now();
+        // Yeni gelen mesh'ler GPU'ya bir kez yuklenir, sonra her karede sadece cizilir
+        g.world.upload_pending();
+        gfx.render_stats = draw_chunks(
+            &g.world,
+            &gfx.chunk_renderer,
+            &gfx.textures.atlas,
+            gfx.scene_target.pass(),
+            gfx.scene_target.size(),
+            gfx.view_proj,
+            camera_position,
+            f.chunk,
+            f.radius,
+            Culling {
+                frustum: self.settings.frustum_culling,
+                backface: self.settings.backface_culling,
+                occlusion: self.settings.occlusion_culling,
+            },
+            &gfx.occlusion.hidden,
+        );
+        if let Some(b) = self.bench.as_mut() {
+            b.add(bench::S_DRAW, draw_started);
+        }
+        // Oyuncu modelleri ve yerdeki esyalar macroquad ile, ayni derinlik
+        // tamponuna (chunk'lardan sonra) cizilir.
+        if view.draw_model {
+            let pose = Pose {
+                body_yaw: g.body_yaw,
+                head_yaw: head_yaw_for(g.body_yaw, g.player.yaw),
+                head_pitch: g.player.pitch,
+                walk_phase: g.player_anim.phase,
+                walk_amount: g.player_anim.amount,
+                swing: g.player_anim.swing_progress(),
+                crouch: g.player.crouching,
+                ..Default::default()
+            };
+            let hand = draw_character(g.player.render_pos(), &pose, &Look::local(), 1.0);
+            if let Some(id) = f.held {
+                draw_held_item(hand, id, &gfx.textures.blocks, 0.7);
+            }
+        }
+        // Ag oyunculari: yumusak hareket + yurume animasyonu, kafa bakis yonune,
+        // comelme / kol vurusu / eldeki esya agdan; kendi gorunumleriyle.
+        // Olu oyuncu cizilmez.
+        for r in self.net.remotes.values_mut().filter(|r| r.visible()) {
+            r.avatar.tick(f.dt);
+            let hand = draw_character(r.avatar.pos, &r.avatar.pose(), &r.look, 1.0);
+            if let Some(id) = r.avatar.held() {
+                draw_held_item(hand, id, &gfx.textures.blocks, 0.7);
+            }
+        }
+
+        g.dropped.draw(&gfx.textures.blocks, get_time() as f32);
+        g.particles.draw();
+
+        if let Some((hit, _)) = f.target {
+            let p = vec3(hit.0 as f32, hit.1 as f32, hit.2 as f32);
+            draw_cube_wires(p, vec3(1.02, 1.02, 1.02), BLACK);
+            // Kirma ilerlemesi: blok giderek kararir
+            // (--bench-shot outline: sabit ilerlemeyle hep cizilir)
+            let progress = match g.breaking {
+                Some((cell, t)) if cell == hit => {
+                    let id = g.world.get(hit.0, hit.1, hit.2);
+                    Some((t / break_time(id, f.held)).clamp(0.0, 1.0))
+                }
+                _ if bench_outline => Some(bench::OUTLINE_BREAK_PROGRESS),
+                _ => None,
+            };
+            if let Some(progress) = progress {
+                draw_cube(
+                    p,
+                    vec3(1.006, 1.006, 1.006),
+                    None,
+                    Color::new(0.0, 0.0, 0.0, 0.12 + 0.45 * progress),
+                );
+            }
+        }
+
+        // Birinci sahis: el (ve eldeki esya) her seyin onunde, yururken sallanir.
+        // El, oyuncunun sectigi FOV'dan bagimsiz sabit bir acida cizilir (oyunlarda
+        // "viewmodel FOV"): genis FOV'da kucuk ve kenara kacmis gorunmez.
+        if view.draw_hand && !g.health.dead {
+            let hand_camera = Camera3D {
+                position: f.eye,
+                target: f.eye + f.front,
+                up: Vec3::Y,
+                fovy: HAND_FOV.to_radians(),
+                aspect: Some(target_w.max(1) as f32 / target_h.max(1) as f32),
+                z_near: CAMERA_NEAR,
+                z_far: 64.0,
+                ..Default::default()
+            };
+            let scene_target = &gfx.scene_target;
+            draw_first_person_hand(
+                hand_camera.matrix(),
+                f.eye,
+                f.front,
+                &g.player_anim,
+                &Look::local(),
+                f.held,
+                &gfx.textures.blocks,
+                1.0,
+                get_time() as f32,
+                || scene_target.bind(),
+            );
+        }
+    }
+
+    /// Diger oyuncularin isimleri (kafalarinin ustunde)
+    fn draw_nameplates(&self, f: &Frame) {
+        let now = get_time();
+        for (id, r) in self.net.remotes.iter().filter(|(_, r)| r.visible() && !r.name.is_empty()) {
+            let name = &r.name;
+            let p = &r.avatar.pos;
+            let clip = self.gfx.view_proj * vec4(p.x, p.y + 2.4, p.z, 1.0);
+            if clip.w <= 0.1 {
+                continue; // kameranin arkasinda
+            }
+            let ndc = clip.truncate() / clip.w;
+            if ndc.x.abs() > 1.1 || ndc.y.abs() > 1.1 {
+                continue;
+            }
+            let sx = (ndc.x * 0.5 + 0.5) * screen_width();
+            let sy = (0.5 - ndc.y * 0.5) * screen_height();
+            let distance = (*p - f.eye).length();
+            // Tam sayi boy: font onbellegi az sayida boy tutsun
+            let size = (26.0 - distance * 0.15).clamp(14.0, 26.0).round();
+            let m = crate::theme::measure(name, size);
+            draw_rectangle(
+                sx - m.width / 2.0 - 5.0,
+                sy - size,
+                m.width + 10.0,
+                size + 6.0,
+                Color::new(0.0, 0.0, 0.0, 0.5),
+            );
+            crate::theme::text(name, sx - m.width / 2.0, sy, size, WHITE);
+            // Sesli sohbette konusuyor: etiketin ustunde kucuk hoparlor
+            if self.voice.is_speaking(*id, now) {
+                let s = size.round();
+                draw_speaking_icon(sx - s / 2.0, sy - size - s - 4.0, s, Color::new(0.45, 0.95, 0.45, 0.95));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f5_cycles_views() {
+        let v = CameraView::FirstPerson;
+        assert_eq!(v.next(), CameraView::ThirdBack);
+        assert_eq!(v.next().next(), CameraView::ThirdFront);
+        assert_eq!(v.next().next().next(), CameraView::FirstPerson);
+    }
+
+    #[test]
+    fn open_space_third_person() {
+        let eye = vec3(0.5, 10.0, 0.5);
+        let front = vec3(1.0, 0.0, 0.0);
+        let back = camera_setup(CameraView::ThirdBack, eye, front, |_| false);
+        assert!(back.draw_model && !back.draw_hand && back.show_crosshair);
+        assert!(back.position.x < eye.x - 5.0);
+        assert_eq!(back.target, eye);
+        let fr = camera_setup(CameraView::ThirdFront, eye, front, |_| false);
+        assert!(fr.draw_model && !fr.draw_hand && !fr.show_crosshair);
+        assert!(fr.position.x > eye.x + 5.0);
+        let fp = camera_setup(CameraView::FirstPerson, eye, front, |_| false);
+        assert!(!fp.draw_model && fp.draw_hand && fp.show_crosshair);
+        assert_eq!(fp.target, eye + front);
+    }
+
+    #[test]
+    fn wall_in_front_falls_back_to_first_person() {
+        // Hemen onunde duvar (x >= 1): onden kamera sikisir -> birinci sahis kare
+        let eye = vec3(0.5, 10.0, 0.5);
+        let front = vec3(1.0, 0.0, 0.0);
+        let s = camera_setup(CameraView::ThirdFront, eye, front, |c| c.0 >= 1);
+        assert!(!s.draw_model && s.draw_hand && s.show_crosshair);
+        assert_eq!(s.position, eye);
+        assert!((s.target - s.position).length() > 0.5); // bozuk bakis matrisi yok
+        // Arka bos: arkadan gorunum etkilenmez
+        let b = camera_setup(CameraView::ThirdBack, eye, front, |c| c.0 >= 1);
+        assert!(b.draw_model);
+        // Duvar biraz uzakta: kamera duvarin onunde durur, model gorunur
+        let m = camera_setup(CameraView::ThirdFront, eye, front, |c| c.0 >= 4);
+        assert!(m.draw_model);
+        assert!(m.position.x < 4.0 - 0.3 && m.position.x > eye.x + 0.6);
+    }
+}

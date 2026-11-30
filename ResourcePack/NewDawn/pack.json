@@ -1,0 +1,10 @@
+{
+  "author": "",
+  "blocks": {
+    "furnace": "blocks/furnace.png"
+  },
+  "description": "",
+  "format": 2,
+  "name": "NewDawn",
+  "version": "1.0"
+}

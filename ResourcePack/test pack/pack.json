@@ -1,0 +1,18 @@
+{
+  "author": "The Creator of the game",
+  "blocks": {
+    "dirt": "blocks/dirt.png",
+    "grass": "blocks/grass.png",
+    "leaves": "blocks/leaves.png",
+    "planks": "blocks/planks.png",
+    "sand": "blocks/sand.png",
+    "snow": "blocks/snow.png",
+    "stone": "blocks/stone.png",
+    "water": "blocks/water.png",
+    "wood": "blocks/wood.png"
+  },
+  "description": "Oyunun varsayilan piksel texture paketi",
+  "format": 1,
+  "name": "test pack",
+  "version": "1.0"
+}

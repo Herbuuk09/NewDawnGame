@@ -1,0 +1,176 @@
+//! Dunya kurma: yeni / kayitli dunyaya giris ve yukleme ekrani.
+use super::*;
+
+/// Yeni / kayitli dunyaya giris: yukleme ekrani bunu kare kare isler
+pub enum PendingLoad {
+    New { name: String, seed: u32, god_mode: bool },
+    Existing(SaveSummary),
+}
+
+/// Yukleme ekraninda senkron hazirlanan alanin yaricapi (chunk)
+const LOAD_RADIUS: i32 = 3;
+
+pub fn scramble(s: u32) -> u32 {
+    let mut h = s.wrapping_mul(2654435761);
+    h ^= h >> 15;
+    h = h.wrapping_mul(2246822519);
+    h ^= h >> 13;
+    h
+}
+
+/// Yazilan seed'i dunya seed'ine cevirir. Bos ise rastgele.
+/// Sayi girilirse AYNEN kullanilir: dunya listesinde gorunen seed'i yazan
+/// kisi birebir ayni dunyayi elde eder. Yazi girilirse hash'lenir.
+pub fn resolve_seed(s: &str) -> u32 {
+    let t = s.trim();
+    if t.is_empty() {
+        return random_seed();
+    }
+    if let Ok(n) = t.parse::<i64>() {
+        return n as u32;
+    }
+    let mut h = 0u32;
+    for b in t.bytes() {
+        h = h.wrapping_mul(31).wrapping_add(b as u32);
+    }
+    scramble(h)
+}
+
+/// Saatten turetilen rastgele seed
+pub fn random_seed() -> u32 {
+    scramble(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u32)
+            .unwrap_or(12345),
+    )
+}
+
+pub fn start_world(seed: u32) -> (World, Vec3) {
+    let mut world = World::new(seed);
+    let sp = find_spawn(seed);
+    let spawn = vec3(
+        sp.0 as f32,
+        terrain_height(sp.0, sp.1, seed) as f32 + 1.0,
+        sp.1 as f32,
+    );
+    prepare_spawn(&mut world, spawn);
+    (world, spawn)
+}
+
+/// Oyuncunun etrafindaki kucuk alani senkron hazirlar; gerisini arka plan
+/// iscileri doldurur.
+fn prepare_spawn(world: &mut World, at: Vec3) {
+    let pc = cell_of(at);
+    prepare_area(world, pc.0.div_euclid(16), pc.2.div_euclid(16), 2);
+}
+
+impl App {
+    /// Dunya yukleme (once "yukleniyor" yazisi cizilir, sonraki karede uretilir)
+    pub(super) fn step_loading(&mut self) {
+        if self.state != State::Loading {
+            return;
+        }
+        if let Some(load) = self.game.pending_load.take() {
+            self.begin_load(load);
+        } else if let Some(loader) = self.game.area_loader.as_mut() {
+            // Her karede ~12 ms is: pencere donmaz, cubuk akici ilerler
+            if loader.step(&mut self.game.world, Duration::from_millis(12)) {
+                self.game.area_loader = None;
+                // Olcumde hicbir sey kaydedilmez (saves klasoru temiz kalir)
+                if self.game.loading_new && self.bench.is_none() {
+                    let _ = self.game.save_now(&self.settings.player_name, false);
+                }
+                let g = &mut self.game;
+                g.thumb_timer = if self.bench.is_some() || has_thumbnail(&g.world_info.folder) {
+                    None
+                } else {
+                    Some(3.0)
+                };
+                g.save_timer = 0.0;
+                g.in_game = true;
+                self.state = State::Playing;
+                self.grab_mouse();
+            }
+        } else {
+            self.state = State::WorldSelect;
+        }
+    }
+
+    /// Ilk kare: dunyayi kur, spawn'i bul, yuklenecek alani belirle
+    fn begin_load(&mut self, load: PendingLoad) {
+        // Onceki dunyanin basarisiz otomatik kaydi yeni dunyayi "kaydedilmedi" yapmasin
+        let _ = crate::saves::take_save_failed();
+        let mut start_player: Option<PlayerState> = None;
+        let g = &mut self.game;
+        match load {
+            PendingLoad::New { name, seed, god_mode } => {
+                g.loading_new = true;
+                g.world = World::new(seed);
+                let sp = find_spawn(seed);
+                g.spawn = vec3(
+                    sp.0 as f32,
+                    terrain_height(sp.0, sp.1, seed) as f32 + 1.0,
+                    sp.1 as f32,
+                );
+                g.world_info = SaveInfo {
+                    folder: unique_folder(&name, seed),
+                    name,
+                    created: now_secs(),
+                    play_time: 0,
+                    client_of: None,
+                };
+                g.play_secs = 0.0;
+                g.god_mode = god_mode;
+                g.pvp = true;
+            }
+            PendingLoad::Existing(save) => {
+                g.loading_new = false;
+                match load_world(&save, &self.settings.player_name) {
+                    Ok(loaded) => {
+                        g.world = loaded.world;
+                        g.spawn = loaded.spawn;
+                        g.god_mode = loaded.god_mode;
+                        g.pvp = loaded.pvp;
+                        start_player = loaded.player;
+                        g.world_info = SaveInfo {
+                            folder: save.folder.clone(),
+                            name: save.name.clone(),
+                            created: save.created,
+                            play_time: save.play_time,
+                            client_of: None,
+                        };
+                        g.play_secs = save.play_time as f64;
+                    }
+                    Err(error) => {
+                        self.menus
+                            .world_select
+                            .show_message(format!("Dünya açılamadı: {}", error), 4.0);
+                        self.state = State::WorldSelect;
+                        return;
+                    }
+                }
+            }
+        }
+
+        g.seed_label = g.world.seed.to_string();
+        g.breaking = None;
+        g.open_furnace = None;
+        g.map_open = false;
+        g.dropped.clear();
+        g.particles.clear();
+        g.drop_repeat = None;
+        // Bu ADIN kaydi: ciktigi yer, bakis, can, envanter, secili yuva. Bu
+        // dunyada yeni bir ad (ya da yeni dunya): bos envanterle dogus noktasinda.
+        g.apply_player_save(start_player.take(), self.net.session.as_mut());
+        let g = &mut self.game;
+        g.name_timer = 2.0;
+        self.gfx.occlusion.clear();
+        let pc = cell_of(g.player.pos);
+        g.area_loader = Some(AreaLoader::new(
+            pc.0.div_euclid(16),
+            pc.2.div_euclid(16),
+            LOAD_RADIUS,
+        ));
+    }
+}

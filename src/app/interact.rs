@@ -1,0 +1,363 @@
+//! Bakilan blok, blok kirma / koyma ve firin acma.
+use super::*;
+
+/// Oyuncunun carpisma kutusunun yari genisligi (world::collides ile ayni)
+const PLAYER_HALF_W: f32 = 0.3;
+/// Oyuncunun boyu (world::collides en ust nokta 1.8)
+const PLAYER_HEIGHT: f32 = 1.8;
+/// Diger oyuncular icin guvenlik payi: ag konumu ~50 ms geriden gelir
+const REMOTE_MARGIN: f32 = 0.1;
+/// Yuzeye tam degmek (ornegin ayagin altindaki blok) cakisma sayilmasin
+const TOUCH_EPS: f32 = 0.01;
+/// Duran oyuncunun ayagi tam blok ustunde durur (player.rs: hucre + 0.5).
+/// Kutunun alti bu kadar yukaridan baslar: ag konumu biraz asagida gelse de
+/// ayagin altindaki hucre dolu sayilmaz (kenarda duranin altina kopru uzar).
+const FEET_TOLERANCE: f32 = 0.06;
+/// Diger oyuncuya vurma erimi (gozden, blok). Host 4.5'e kadar kabul eder.
+const ATTACK_REACH: f32 = 3.5;
+/// Comelen oyuncunun carpisma kutusu boyu
+const CROUCH_HEIGHT: f32 = 1.5;
+
+/// Isin (`origin`, birim `dir`) ile eksenlere hizali kutunun kesisimi: kutuya
+/// giris uzakligi (isin kutunun icinden basliyorsa 0). Kesmiyorsa None.
+fn ray_box(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
+    let (mut t0, mut t1) = (0.0f32, f32::INFINITY);
+    for a in 0..3 {
+        if dir[a].abs() < 1e-8 {
+            if origin[a] < min[a] || origin[a] > max[a] {
+                return None;
+            }
+            continue;
+        }
+        let inv = 1.0 / dir[a];
+        let (mut n, mut f) = ((min[a] - origin[a]) * inv, (max[a] - origin[a]) * inv);
+        if n > f {
+            std::mem::swap(&mut n, &mut f);
+        }
+        t0 = t0.max(n);
+        t1 = t1.min(f);
+        if t0 > t1 {
+            return None;
+        }
+    }
+    Some(t0)
+}
+
+/// Bakilan diger oyuncu: (id, uzaklik). Erim (ATTACK_REACH) icinde ve
+/// bakilan bloktan (`block_dist`) yakin olanlarin en yakini. `players`:
+/// (id, ayak konumu, comeliyor mu); kutu 0.6 x 1.8 (comelince 1.5) x 0.6.
+fn aimed_player(
+    eye: Vec3,
+    front: Vec3,
+    players: impl Iterator<Item = (u64, Vec3, bool)>,
+    block_dist: Option<f32>,
+) -> Option<(u64, f32)> {
+    let dir = front.normalize_or_zero();
+    let limit = block_dist.map_or(ATTACK_REACH, |b| b.min(ATTACK_REACH));
+    players
+        .filter_map(|(id, feet, crouch)| {
+            let h = if crouch { CROUCH_HEIGHT } else { PLAYER_HEIGHT };
+            let min = feet - vec3(PLAYER_HALF_W, 0.0, PLAYER_HALF_W);
+            let max = feet + vec3(PLAYER_HALF_W, h, PLAYER_HALF_W);
+            ray_box(eye, dir, min, max).filter(|t| *t <= limit).map(|t| (id, t))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// y = 0 blogunun ustunde duran oyuncunun ayak yuksekligi: tam blok ustu
+/// (player.rs zemine oturtma: hucre + 0.5)
+#[cfg(test)]
+const RESTING_FEET_Y: f32 = 0.5;
+
+/// `cell` hucresi (merkez = tamsayi koordinat, kenar 1) ayaklari `feet`te duran
+/// bir oyuncunun kutusuyla (pay dahil) kesisiyor mu? Ayagin altindaki hucre
+/// serbest: pay sadece yanlara ve kafanin ustune eklenir.
+fn cell_hits_player(cell: Cell, feet: Vec3) -> bool {
+    let half = PLAYER_HALF_W + REMOTE_MARGIN;
+    let (cx, cy, cz) = (cell.0 as f32, cell.1 as f32, cell.2 as f32);
+    let overlap = |c: f32, lo: f32, hi: f32| c - 0.5 < hi - TOUCH_EPS && c + 0.5 > lo + TOUCH_EPS;
+    overlap(cx, feet.x - half, feet.x + half)
+        && overlap(cz, feet.z - half, feet.z + half)
+        && overlap(cy, feet.y + FEET_TOLERANCE, feet.y + PLAYER_HEIGHT + REMOTE_MARGIN)
+}
+
+impl App {
+    /// Kamera yumusatmalari ve bakilan blok
+    pub(super) fn aim(&mut self, f: &mut Frame) {
+        let g = &mut self.game;
+        g.player.smooth_camera(f.dt, self.settings.fov);
+        f.eye = g.player.eye();
+        f.front = g.player.front();
+        let world = &g.world;
+        f.camera = super::draw::camera_setup(g.camera_view, f.eye, f.front, |c| {
+            is_solid(world.get(c.0, c.1, c.2))
+        });
+        f.target = if self.state == State::Playing {
+            raycast(&g.world, f.eye, f.front)
+        } else {
+            None
+        };
+    }
+
+    /// Blok kirma / koyma ve firin acma (envanterde tiklamak blok kirmasin)
+    pub(super) fn interact_blocks(&mut self, f: &mut Frame) {
+        let can_interact = self.state == State::Playing
+            && !self.chat.open
+            && !self.game.inventory_open
+            && !self.game.map_open
+            && !self.game.health.dead;
+        let g = &mut self.game;
+        g.break_cooldown = (g.break_cooldown - f.dt).max(0.0);
+        g.attack_cooldown = (g.attack_cooldown - f.dt).max(0.0);
+        // PvP: bakilan oyuncu (bloktan yakinsa) sol tikla vurulur; o sirada
+        // arkasindaki blok kazilmaz. Vurusu host dogrular (NetEvent::Hurt).
+        // God modunda PvP yok: god modundaki oyuncu vurmaz (sol tik blok
+        // kirar) ve god modundaki oyuncuya nisan alinmaz (host da reddeder).
+        let aimed = if can_interact && g.pvp && !g.god_mode && self.net.session.is_some() {
+            let block_dist = f.target.and_then(|(hit, _)| {
+                let c = vec3(hit.0 as f32, hit.1 as f32, hit.2 as f32);
+                ray_box(f.eye, f.front.normalize_or_zero(), c - Vec3::splat(0.5), c + Vec3::splat(0.5))
+            });
+            let players = self.net.remotes.iter().filter_map(|(id, r)| {
+                r.state.filter(|s| !s.dead && !s.god).map(|s| (*id, vec3(s.p[0], s.p[1], s.p[2]), s.crouch))
+            });
+            aimed_player(f.eye, f.front, players, block_dist)
+        } else {
+            None
+        };
+        if let Some((target, _)) = aimed {
+            g.breaking = None;
+            if is_mouse_button_pressed(MouseButton::Left) && g.attack_cooldown <= 0.0 {
+                g.attack_cooldown = protocol::CLIENT_ATTACK_INTERVAL;
+                if let Some(session) = self.net.session.as_mut() {
+                    session.attack(target);
+                }
+                if let Some(r) = self.net.remotes.get_mut(&target) {
+                    r.avatar.flash_hurt();
+                }
+            }
+        }
+        let mut broke_block: Option<(Cell, u8)> = None;
+        let mut placed_block: Option<(Cell, u8)> = None;
+        let held = g.inventory.selected_block(g.selected);
+        f.held = held;
+        // Tiklayinca / kazarken kol sallanir (birinci ve ucuncu sahis)
+        if can_interact
+            && (is_mouse_button_pressed(MouseButton::Left)
+                || is_mouse_button_pressed(MouseButton::Right)
+                || g.breaking.is_some())
+        {
+            // Yeni baslayan her vurus sayilir: digerleri sayac degisince vurusu oynatir
+            if g.player_anim.swing() {
+                g.swing_seq = g.swing_seq.wrapping_add(1);
+            }
+        }
+        match (can_interact, f.target) {
+            (true, Some((hit, prev))) => {
+                // Oyuncuya bakarken sol tus blok kirmaz (vurus)
+                let left_down = is_mouse_button_down(MouseButton::Left) && aimed.is_none();
+                if g.god_mode {
+                    // Tanri modu: aninda kirar, esya dusmez
+                    g.breaking = None;
+                    if is_mouse_button_pressed(MouseButton::Left) && aimed.is_none() && hit.1 > 0 {
+                        broke_block = Some((hit, g.world.get(hit.0, hit.1, hit.2)));
+                    }
+                } else if left_down && hit.1 > 0 && g.break_cooldown <= 0.0 {
+                    // Hayatta kalma: basili tutarak kirilir
+                    let id = g.world.get(hit.0, hit.1, hit.2);
+                    let elapsed = match g.breaking {
+                        Some((cell, t)) if cell == hit => t + f.dt,
+                        _ => 0.0,
+                    };
+                    if elapsed >= break_time(id, held) {
+                        broke_block = Some((hit, id));
+                        g.breaking = None;
+                        g.break_cooldown = 0.15;
+                    } else {
+                        g.breaking = Some((hit, elapsed));
+                    }
+                } else if !left_down {
+                    g.breaking = None;
+                }
+
+                let right_pressed = is_mouse_button_pressed(MouseButton::Right);
+                let hit_id = g.world.get(hit.0, hit.1, hit.2);
+                if broke_block.is_none() && right_pressed && hit_id == FURNACE && !g.player.crouching {
+                    // Firini ac (egilirken sag tik ise yanina blok koyar)
+                    g.world.furnaces.entry(hit).or_default();
+                    g.open_furnace = Some(hit);
+                    g.inventory_open = true;
+                    g.breaking = None;
+                    set_cursor_grab(false);
+                    show_mouse(true);
+                    self.skip_look = true;
+                } else if broke_block.is_none() && right_pressed {
+                    let old = g.world.get(prev.0, prev.1, prev.2);
+                    // Tanri modunda envantere paletten blok alinir; koyunca azalmaz.
+                    // Komur ve kazma gibi esyalar yere konamaz.
+                    if let Some(place_id) = held.filter(|id| is_placeable(*id)) {
+                        if (old == AIR || old == WATER) && prev.1 >= 0 && prev.1 < CH {
+                            // Baska bir oyuncunun icine blok konmaz (onu hapsetmesin)
+                            let blocks_other = self
+                                .net
+                                .remotes
+                                .values()
+                                .filter_map(|r| r.feet())
+                                .any(|feet| cell_hits_player(prev, feet));
+                            g.world.set(prev.0, prev.1, prev.2, place_id);
+                            if blocks_other || collides(&g.world, g.player.pos) {
+                                g.world.set(prev.0, prev.1, prev.2, old);
+                            } else {
+                                if place_id == FURNACE {
+                                    g.world.furnaces.insert(prev, Furnace::default());
+                                }
+                                if !g.god_mode {
+                                    g.inventory.consume(g.selected);
+                                }
+                                placed_block = Some((prev, place_id));
+                                if let Some(session) = self.net.session.as_mut() {
+                                    session.send_block(prev.0, prev.1, prev.2, place_id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => g.breaking = None,
+        }
+
+        // Mod betikleri: blok koyma olayi
+        if let Some((cell, id)) = placed_block {
+            if !self.scripts.is_empty() {
+                self.run_scripts(f.front, |s, view| s.on_place(cell, id, view));
+            }
+        }
+        if let Some((hit, old_id)) = broke_block {
+            self.break_block(f, hit, old_id, held);
+        }
+    }
+
+    /// Kirilan blok: parcaciklar, su dolmasi, ag, firin icerigi, dusen esya, mod olayi
+    fn break_block(&mut self, f: &Frame, hit: Cell, old_id: u8, held: Option<u8>) {
+        let g = &mut self.game;
+        g.world.set(hit.0, hit.1, hit.2, AIR);
+        if self.settings.particles {
+            g.particles.burst(hit, old_id);
+        }
+        // Kirilan yerin yaninda su varsa su dolsun
+        let water_near = [(0, 1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)]
+            .iter()
+            .any(|(dx, dy, dz)| g.world.get(hit.0 + dx, hit.1 + dy, hit.2 + dz) == WATER);
+        let mut final_id = AIR;
+        if water_near {
+            final_id = WATER;
+            g.world.set(hit.0, hit.1, hit.2, WATER);
+        }
+        if let Some(session) = self.net.session.as_mut() {
+            session.send_block(hit.0, hit.1, hit.2, final_id);
+        }
+        let center = vec3(hit.0 as f32, hit.1 as f32, hit.2 as f32);
+        // Kirilan firinin icindekiler (her modda) yere sacilir. Firin icerigi
+        // eslenmez: diger oyuncular kendi kopyalarini sacar (net.rs).
+        if let Some(mut fur) = g.world.furnaces.remove(&hit) {
+            for s in fur.drain() {
+                spawn_drop(&mut g.dropped, self.net.session.as_mut(), center, s.id, s.count, 3.0, 0.4);
+            }
+            g.world.unsaved_changes = true;
+        }
+        // Hayatta kalmada kirilan blok yere duser (bazi bloklar kazma ister)
+        if !g.god_mode {
+            if let Some(drop_id) = mined_drop(old_id, held) {
+                if old_id == COAL_ORE {
+                    g.xp += XP_COAL_ORE;
+                }
+                spawn_drop(&mut g.dropped, self.net.session.as_mut(), center, drop_id, 1, 2.0, 0.4);
+            }
+        }
+        // Mod betikleri: blok kirma olayi (blok artik kirilmis durumda)
+        if !self.scripts.is_empty() {
+            self.run_scripts(f.front, |s, view| s.on_break(hit, old_id, view));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// y = 0 blogunun ustunde duran oyuncu: gercek oturma yuksekligi (blok ustu)
+    const FEET: Vec3 = Vec3::new(0.0, RESTING_FEET_Y, 0.0);
+
+    #[test]
+    fn resting_player_frees_cell_under_feet_but_blocks_body() {
+        assert!(!cell_hits_player((0, 0, 0), FEET)); // ayagin alti serbest
+        assert!(cell_hits_player((0, 1, 0), FEET)); // govde hizasi kapali
+        // Kenardan tasan takim arkadasinin altina kopru uzatilabilir
+        let overhang = vec3(0.7, RESTING_FEET_Y, 0.0);
+        assert!(!cell_hits_player((1, 0, 0), overhang));
+        assert!(cell_hits_player((1, 1, 0), overhang));
+        // Ag konumu biraz asagida gelse de (FEET_TOLERANCE icinde) ayagin alti serbest
+        assert!(!cell_hits_player((0, 0, 0), vec3(0.0, RESTING_FEET_Y - 0.049, 0.0)));
+    }
+
+    #[test]
+    fn body_and_head_cells_blocked() {
+        assert!(cell_hits_player((0, 1, 0), FEET)); // bacak / govde
+        assert!(cell_hits_player((0, 2, 0), FEET)); // kafa
+        assert!(!cell_hits_player((0, 3, 0), FEET)); // kafanin ustu serbest
+    }
+
+    #[test]
+    fn cell_under_feet_allowed() {
+        assert!(!cell_hits_player((0, 0, 0), FEET));
+        assert!(!cell_hits_player((0, -1, 0), FEET));
+    }
+
+    #[test]
+    fn neighbours_and_touching_edges() {
+        // Ortada duran oyuncu: yan ve capraz komsular serbest
+        assert!(!cell_hits_player((1, 1, 0), FEET));
+        assert!(!cell_hits_player((-1, 1, 0), FEET));
+        assert!(!cell_hits_player((0, 1, 1), FEET));
+        assert!(!cell_hits_player((1, 1, 1), FEET));
+        // Kutu (pay dahil) komsu hucreye tam degiyor: serbest
+        assert!(!cell_hits_player((1, 1, 0), vec3(0.1, FEET.y, 0.0)));
+        // Biraz tasinca (pay icinde) kapali
+        assert!(cell_hits_player((1, 1, 0), vec3(0.15, FEET.y, 0.0)));
+        // Kosede duran oyuncu capraz hucreye tasar
+        assert!(cell_hits_player((1, 1, 1), vec3(0.3, FEET.y, 0.3)));
+        assert!(cell_hits_player((-1, 2, -1), vec3(-0.3, FEET.y, -0.3)));
+    }
+
+    #[test]
+    fn aiming_at_players_respects_reach_blocks_and_crouch() {
+        let eye = vec3(0.0, 1.62, 0.0);
+        let east = vec3(1.0, 0.0, 0.0);
+        let at = |x: f32, crouch: bool| (7u64, vec3(x, 0.0, 0.0), crouch);
+        // Ayakta, 2 blok ileride: vurulur (kutu yuzeyi 1.7)
+        let hit = aimed_player(eye, east, [at(2.0, false)].into_iter(), None).unwrap();
+        assert_eq!(hit.0, 7);
+        assert!((hit.1 - 1.7).abs() < 1e-4);
+        // Erim disi
+        assert!(aimed_player(eye, east, [at(4.0, false)].into_iter(), None).is_none());
+        // Arada blok varsa (blok daha yakin) vurulmaz
+        assert!(aimed_player(eye, east, [at(2.0, false)].into_iter(), Some(1.0)).is_none());
+        assert!(aimed_player(eye, east, [at(2.0, false)].into_iter(), Some(3.0)).is_some());
+        // Comelen oyuncunun kafasinin ustunden (y 1.6) gecen isin: 1.5 boyda iska
+        assert!(aimed_player(eye, east, [at(2.0, true)].into_iter(), None).is_none());
+        // En yakin oyuncu secilir
+        let two = [(1u64, vec3(3.0, 0.0, 0.0), false), (2u64, vec3(1.5, 0.0, 0.0), false)];
+        assert_eq!(aimed_player(eye, east, two.into_iter(), None).unwrap().0, 2);
+        // Arkadaki oyuncu vurulmaz
+        assert!(aimed_player(eye, east, [at(-2.0, false)].into_iter(), None).is_none());
+    }
+
+    #[test]
+    fn jumping_player_blocks_cell_below_feet_only_when_inside() {
+        // Havada (ayak y = 0.8): ayagin alti (y = 0 hucresinin ustu 0.5) serbest,
+        // y = 1 hucresi icinde
+        let feet = vec3(0.0, 0.8, 0.0);
+        assert!(!cell_hits_player((0, 0, 0), feet));
+        assert!(cell_hits_player((0, 1, 0), feet));
+    }
+}

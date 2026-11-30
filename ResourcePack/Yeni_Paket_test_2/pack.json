@@ -1,0 +1,12 @@
+{
+  "author": "",
+  "blocks": {
+    "furnace": "blocks/furnace.png",
+    "grass": "blocks/grass.png",
+    "wood": "blocks/wood.png"
+  },
+  "description": "",
+  "format": 2,
+  "name": "Yeni Paket test 2",
+  "version": "1.0"
+}

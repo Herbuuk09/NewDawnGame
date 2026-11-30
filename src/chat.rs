@@ -1,0 +1,226 @@
+//! Sohbet: mesaj gecmisi, yazma kutusu, komutlar ve ekrana cizim.
+use super::daytime;
+use crate::theme;
+use macroquad::prelude::*;
+
+/// Sohbet kapaliyken bir mesajin ekranda tam gorunur kalma suresi (sn)
+const VISIBLE_SECS: f64 = 8.0;
+/// Ardindan solarak kaybolma suresi (sn)
+const FADE_SECS: f64 = 1.5;
+/// Gecmiste tutulan en fazla satir
+const MAX_LINES: usize = 8;
+/// Yazilabilecek en uzun mesaj (karakter)
+const MAX_INPUT: usize = 160;
+
+/// Sohbete yazilan komutlar
+#[derive(Debug, PartialEq)]
+pub enum Command {
+    /// /gamemode god
+    GodMode,
+    /// /gamemode survival
+    Survival,
+    /// /time set <arg>: Some(saat) ya da gecersiz arguman (None)
+    SetTime(Option<f32>),
+}
+
+impl Command {
+    pub fn parse(message: &str) -> Option<Command> {
+        if message.eq_ignore_ascii_case("/gamemode god") {
+            return Some(Command::GodMode);
+        }
+        if message.eq_ignore_ascii_case("/gamemode survival") {
+            return Some(Command::Survival);
+        }
+        daytime::time_command(message).map(|arg| Command::SetTime(daytime::parse_time_arg(arg)))
+    }
+}
+
+/// Enter'a basilinca sohbetten cikan sey
+pub enum Submitted {
+    Command(Command),
+    /// Komut olmayan normal mesaj
+    Message(String),
+}
+
+#[derive(Default)]
+pub struct Chat {
+    /// (satir, eklendigi an, sistem satiri mi)
+    history: Vec<(String, f64, bool)>,
+    input: String,
+    pub open: bool,
+    /// Sohbeti acan "T" harfi yazi kutusuna dusmesin
+    opened_this_frame: bool,
+}
+
+impl Chat {
+    /// Gecmise satir ekler; en eski satirlar atilir
+    pub fn push(&mut self, line: impl Into<String>) {
+        self.push_line(line.into(), false);
+    }
+
+    /// Sunucunun sistem satiri (olum, katildi / ayrildi): isimsiz, farkli renkte
+    pub fn push_system(&mut self, line: impl Into<String>) {
+        self.push_line(line.into(), true);
+    }
+
+    fn push_line(&mut self, line: String, system: bool) {
+        self.history.push((line, get_time(), system));
+        if self.history.len() > MAX_LINES {
+            let extra = self.history.len() - MAX_LINES;
+            self.history.drain(..extra);
+        }
+    }
+
+    /// Gecmiste satir var mi
+    pub fn has_lines(&self) -> bool {
+        !self.history.is_empty()
+    }
+
+    pub fn open(&mut self) {
+        self.open = true;
+        self.opened_this_frame = true;
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.input.clear();
+    }
+
+    /// Yazilan karakterleri isler. Enter: mesaj / komut doner ve sohbet kapanir.
+    /// Esc de sohbeti kapatir. (Kapandiysa true, Submitted)
+    pub fn handle_input(&mut self, typed: &[char]) -> (bool, Option<Submitted>) {
+        if !self.open {
+            return (false, None);
+        }
+        let mut skipped_open_key = false;
+        for c in typed {
+            if self.opened_this_frame && !skipped_open_key && c.eq_ignore_ascii_case(&'t') {
+                skipped_open_key = true;
+                continue;
+            }
+            // Turkce harfler dahil fontun cizebildigi her karakter yazilabilir
+            if theme::has_glyph(*c) && self.input.chars().count() < MAX_INPUT {
+                self.input.push(*c);
+            }
+        }
+        self.opened_this_frame = false;
+        if is_key_pressed(KeyCode::Backspace) {
+            self.input.pop();
+        }
+        if is_key_pressed(KeyCode::Escape) {
+            self.close();
+            return (true, None);
+        }
+        if is_key_pressed(KeyCode::Enter) {
+            let message = self.input.trim().to_string();
+            self.close();
+            if message.is_empty() {
+                return (true, None);
+            }
+            let submitted = match Command::parse(&message) {
+                Some(cmd) => Submitted::Command(cmd),
+                None => Submitted::Message(message),
+            };
+            return (true, Some(submitted));
+        }
+        (false, None)
+    }
+
+    /// Kapali sohbette mesajin saydamligi (0 = gorunmez)
+    fn alpha(&self, added: f64, now: f64) -> f32 {
+        if self.open {
+            return 1.0;
+        }
+        let age = now - added;
+        if age <= VISIBLE_SECS {
+            1.0
+        } else {
+            (1.0 - (age - VISIBLE_SECS) / FADE_SECS).clamp(0.0, 1.0) as f32
+        }
+    }
+
+    /// Sohbet acikken tum gecmis; kapaliyken sadece yeni mesajlar
+    /// (birkac saniye sonra solarak kaybolur).
+    pub fn draw(&self) {
+        let now = get_time();
+        let shown: Vec<(&str, f32, bool)> = self
+            .history
+            .iter()
+            .map(|(line, added, system)| (line.as_str(), self.alpha(*added, now), *system))
+            .filter(|(_, a, _)| *a > 0.0)
+            .collect();
+        if shown.is_empty() && !self.open {
+            return;
+        }
+        let chat_h = 38.0 + shown.len() as f32 * 24.0;
+        let chat_y = screen_height() - 92.0 - chat_h;
+        let box_alpha = if self.open {
+            1.0
+        } else {
+            shown.iter().map(|(_, a, _)| *a).fold(0.0f32, f32::max)
+        };
+        draw_rectangle(
+            12.0,
+            chat_y,
+            620.0,
+            chat_h,
+            Color::new(0.0, 0.0, 0.0, 0.58 * box_alpha),
+        );
+        for (i, (line, a, system)) in shown.iter().enumerate() {
+            let ty = chat_y + 24.0 + i as f32 * 24.0;
+            theme::text(
+                line,
+                23.0,
+                ty + 1.0,
+                19.0,
+                Color::new(0.0, 0.0, 0.0, 0.6 * a),
+            );
+            // Sistem satirlari (olum, katildi / ayrildi) sari: oyuncu sohbetinden ayrilsin
+            let color = if *system {
+                Color::new(1.0, 0.86, 0.35, *a)
+            } else {
+                Color::new(1.0, 1.0, 1.0, *a)
+            };
+            theme::text(line, 22.0, ty, 19.0, color);
+        }
+        if self.open {
+            draw_rectangle(
+                12.0,
+                screen_height() - 82.0,
+                620.0,
+                38.0,
+                Color::new(0.03, 0.03, 0.03, 0.95),
+            );
+            theme::text(
+                &format!("> {}_", self.input),
+                22.0,
+                screen_height() - 56.0,
+                21.0,
+                WHITE,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_parse() {
+        assert_eq!(Command::parse("/gamemode god"), Some(Command::GodMode));
+        assert_eq!(
+            Command::parse("/GAMEMODE Survival"),
+            Some(Command::Survival)
+        );
+        assert_eq!(
+            Command::parse("./time set night"),
+            Some(Command::SetTime(Some(daytime::NIGHT_HOUR)))
+        );
+        assert_eq!(
+            Command::parse("/time set xyz"),
+            Some(Command::SetTime(None))
+        );
+        assert_eq!(Command::parse("merhaba"), None);
+    }
+}

@@ -1,0 +1,157 @@
+{
+  "author": "NewDawnDefault",
+  "blocks": {
+    "coal_block": "blocks/coal_block.png",
+    "coal_ore": "blocks/coal_ore.png",
+    "dirt": "blocks/dirt.png",
+    "furnace": "blocks/furnace.png",
+    "grass": "blocks/grass.png",
+    "leaves": "blocks/leaves.png",
+    "planks": "blocks/planks.png",
+    "sand": "blocks/sand.png",
+    "snow": "blocks/snow.png",
+    "stone": "blocks/stone.png",
+    "water": "blocks/water.png",
+    "wood": "blocks/wood.png"
+  },
+  "description": "Oyunun varsayilan piksel texture paketi",
+  "format": 2,
+  "items": {
+    "coal": "items/coal.png",
+    "coal_block": "items/coal_block.png",
+    "coal_ore": "items/coal_ore.png",
+    "dirt": "items/dirt.png",
+    "furnace": "items/furnace.png",
+    "grass": "items/grass.png",
+    "leaves": "items/leaves.png",
+    "planks": "items/planks.png",
+    "sand": "items/sand.png",
+    "snow": "items/snow.png",
+    "stone": "items/stone.png",
+    "wood": "items/wood.png",
+    "wooden_pickaxe": "items/wooden_pickaxe.png"
+  },
+  "name": "Default",
+  "ui": {
+    "armor_empty": "ui/armor_empty.png",
+    "armor_full": "ui/armor_full.png",
+    "button": {
+      "border": [7, 7, 7, 11],
+      "file": "ui/button.png"
+    },
+    "button_danger": {
+      "border": [7, 7, 7, 11],
+      "file": "ui/button_danger.png"
+    },
+    "button_danger_hover": {
+      "border": [7, 7, 7, 11],
+      "file": "ui/button_danger_hover.png"
+    },
+    "button_disabled": {
+      "border": [7, 7, 7, 11],
+      "file": "ui/button_disabled.png"
+    },
+    "button_hover": {
+      "border": [7, 7, 7, 11],
+      "file": "ui/button_hover.png"
+    },
+    "button_primary": {
+      "border": [8, 8, 8, 12],
+      "file": "ui/button_primary.png"
+    },
+    "button_primary_hover": {
+      "border": [8, 8, 8, 12],
+      "file": "ui/button_primary_hover.png"
+    },
+    "button_small": {
+      "border": [2, 2, 2, 2],
+      "file": "ui/button_small.png"
+    },
+    "button_small_hover": {
+      "border": [2, 2, 2, 2],
+      "file": "ui/button_small_hover.png"
+    },
+    "crosshair": "ui/crosshair.png",
+    "field": {
+      "border": [6, 6, 6, 6],
+      "file": "ui/field.png"
+    },
+    "field_focused": {
+      "border": [6, 6, 6, 6],
+      "file": "ui/field_focused.png"
+    },
+    "field_hover": {
+      "border": [6, 6, 6, 6],
+      "file": "ui/field_hover.png"
+    },
+    "furnace_arrow_empty": "ui/furnace_arrow_empty.png",
+    "furnace_arrow_full": "ui/furnace_arrow_full.png",
+    "furnace_fire_empty": "ui/furnace_fire_empty.png",
+    "furnace_fire_full": "ui/furnace_fire_full.png",
+    "heart_empty": "ui/heart_empty.png",
+    "heart_empty_flash": "ui/heart_empty_flash.png",
+    "heart_full": "ui/heart_full.png",
+    "heart_full_flash": "ui/heart_full_flash.png",
+    "heart_half": "ui/heart_half.png",
+    "hotbar_group": {
+      "border": [2, 2, 2, 2],
+      "file": "ui/hotbar_group.png"
+    },
+    "hotbar_selected": {
+      "border": [3, 3, 3, 3],
+      "file": "ui/hotbar_selected.png"
+    },
+    "hotbar_slot": "ui/hotbar_slot.png",
+    "inner_box": {
+      "border": [3, 3, 3, 3],
+      "file": "ui/inner_box.png"
+    },
+    "inventory_divider": "ui/inventory_divider.png",
+    "logo": "ui/logo.png",
+    "panel": {
+      "border": [7, 7, 12, 14],
+      "file": "ui/panel.png",
+      "pad": [0, 0, 5, 7]
+    },
+    "progress": {
+      "border": [3, 3, 3, 3],
+      "file": "ui/progress.png"
+    },
+    "progress_fill": "ui/progress_fill.png",
+    "recipe": {
+      "border": [1, 1, 1, 1],
+      "file": "ui/recipe.png"
+    },
+    "recipe_disabled": {
+      "border": [1, 1, 1, 1],
+      "file": "ui/recipe_disabled.png"
+    },
+    "recipe_hover": {
+      "border": [1, 1, 1, 1],
+      "file": "ui/recipe_hover.png"
+    },
+    "slider": {
+      "border": [7, 7, 7, 8],
+      "file": "ui/slider.png"
+    },
+    "slider_fill": "ui/slider_fill.png",
+    "slider_knob": "ui/slider_knob.png",
+    "slider_track": "ui/slider_track.png",
+    "slot": "ui/slot.png",
+    "slot_hover": "ui/slot_hover.png",
+    "tab_selected": {
+      "border": [2, 2, 2, 2],
+      "file": "ui/tab_selected.png"
+    },
+    "tooltip_small": {
+      "border": [2, 2, 2, 2],
+      "file": "ui/tooltip_small.png"
+    },
+    "xp_bar": {
+      "border": [3, 3, 3, 3],
+      "file": "ui/xp_bar.png"
+    },
+    "xp_fill": "ui/xp_fill.png"
+  },
+  "version": "2.0"
+}

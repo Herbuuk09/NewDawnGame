@@ -1,0 +1,238 @@
+//! Envanter ekraninin yerlesimi: olculer, yuva / kutu konumlari, uretim
+//! kutusu kaydirmasi ve farenin ustundeki hedefin bulunmasi.
+use crate::survival::{recipes, HOTBAR_SLOTS, INVENTORY_SLOTS};
+use crate::ui::hud::{group_of, HOTBAR_GROUP_GAP};
+use crate::ui::widgets::{hit, UI_MUTED};
+use macroquad::prelude::*;
+/// Envanter ekraninin yerlesimi
+// Ana cerceve: solda karakter sutunu, sagda uretim kutusu + 24 yuvali canta.
+// Cercevenin altinda ayrica hizli erisim cubugu seridi var.
+pub(super) const INV_W: f32 = 880.0;
+pub(super) const INV_H: f32 = 520.0;
+/// Hizli erisim seridinin yuksekligi (cercevenin altinda)
+pub(super) const INV_STRIP_H: f32 = 92.0;
+pub(super) const INV_SLOT: f32 = 52.0;
+const INV_STEP: f32 = 57.0;
+/// Sol sutunun genisligi (ayirici cizgi)
+pub(super) const INV_LEFT_W: f32 = 270.0;
+/// Uretim kutusu (cerceveye gore x, y, genislik, yukseklik)
+pub(super) const CRAFT_BOX: (f32, f32, f32, f32) = (290.0, 20.0, 370.0, 250.0);
+/// Canta kutusu
+pub(super) const BAG_BOX: (f32, f32, f32, f32) = (290.0, 286.0, 570.0, 214.0);
+const BAG_COLS: usize = 8;
+/// Uretim tarifi dugmeleri
+pub(super) const RECIPE_W: f32 = 168.0;
+pub(super) const RECIPE_H: f32 = 46.0;
+
+pub(super) fn inventory_origin() -> (f32, f32) {
+    (
+        (screen_width() - INV_W) * 0.5,
+        ((screen_height() - INV_H - INV_STRIP_H) * 0.5).max(4.0),
+    )
+}
+
+/// Kutunun ekrandaki sol ust kosesi
+pub(super) fn box_origin(b: (f32, f32, f32, f32)) -> (f32, f32) {
+    let (x, y) = inventory_origin();
+    (x + b.0, y + b.1)
+}
+
+/// Envanterdeki hizli erisim satirinin x'i: oyun ici cubukla ayni gruplar
+pub(super) fn inventory_hotbar_x(slot: usize) -> f32 {
+    let (x, _) = inventory_origin();
+    let total = HOTBAR_SLOTS as f32 * INV_SLOT
+        + (HOTBAR_SLOTS - 3) as f32 * (INV_STEP - INV_SLOT)
+        + 2.0 * HOTBAR_GROUP_GAP;
+    let g = group_of(slot);
+    x + (INV_W - total) / 2.0
+        + slot as f32 * INV_SLOT
+        + (slot - g) as f32 * (INV_STEP - INV_SLOT)
+        + g as f32 * HOTBAR_GROUP_GAP
+}
+
+/// Envanter yuvasinin ekrandaki sol ust kosesi (0..11 hizli erisim, 11..35 canta)
+pub(super) fn inventory_slot_pos(slot: usize) -> (f32, f32) {
+    let (_, y) = inventory_origin();
+    if slot < HOTBAR_SLOTS {
+        (inventory_hotbar_x(slot), y + INV_H + 34.0)
+    } else {
+        let (bx, by) = box_origin(BAG_BOX);
+        let rows = (INVENTORY_SLOTS - HOTBAR_SLOTS).div_ceil(BAG_COLS);
+        let gw = BAG_COLS as f32 * INV_STEP - 5.0;
+        let gh = rows as f32 * INV_STEP - 5.0;
+        let gx = bx + (BAG_BOX.2 - gw) / 2.0;
+        let gy = by + 14.0 + (BAG_BOX.3 - gh) / 2.0;
+        let i = slot - HOTBAR_SLOTS;
+        (
+            gx + (i % BAG_COLS) as f32 * INV_STEP,
+            gy + (i / BAG_COLS) as f32 * INV_STEP,
+        )
+    }
+}
+
+// ---- Palet / tarif listesi kaydirma (modlar eklendikce kutuya sigmayabilir)
+pub(super) const PALETTE_COLS: usize = 6;
+pub(super) const PALETTE_ROWS: usize = 3;
+pub(super) const RECIPE_COLS: usize = 2;
+pub(super) const RECIPE_ROWS: usize = 3;
+
+thread_local! {
+    /// Uretim kutusunda kac satir asagi kaydirildi
+    static PANEL_SCROLL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn panel_scroll() -> usize {
+    PANEL_SCROLL.with(|s| s.get())
+}
+
+pub(super) fn palette() -> &'static [u8] {
+    crate::mods::registry().palette()
+}
+
+/// Su an gorunen ogeler: (genel sira, oge)
+pub(super) fn visible<T>(
+    list: &[T],
+    cols: usize,
+    rows: usize,
+) -> impl Iterator<Item = (usize, &T)> {
+    let start = panel_scroll() * cols;
+    list.iter().enumerate().skip(start).take(cols * rows)
+}
+
+/// Fare uretim kutusunun ustundeyken tekerlek satir kaydirir
+pub(super) fn scroll_panel(mouse: Vec2, len: usize, cols: usize, rows: usize) {
+    let max = len.div_ceil(cols).saturating_sub(rows);
+    let (bx, by) = box_origin(CRAFT_BOX);
+    let mut s = panel_scroll().min(max);
+    if hit(mouse, bx, by, CRAFT_BOX.2, CRAFT_BOX.3) {
+        let wheel = mouse_wheel().1;
+        if wheel < 0.0 {
+            s = (s + 1).min(max);
+        } else if wheel > 0.0 {
+            s = s.saturating_sub(1);
+        }
+    }
+    PANEL_SCROLL.with(|c| c.set(s));
+    if max > 0 {
+        // Sayfa gostergesi (sag alt koseye yasli)
+        let label = format!("{}/{}", s + 1, max + 1);
+        let lw = crate::theme::text_width(&label, 16.0);
+        crate::theme::text(
+            &label,
+            bx + CRAFT_BOX.2 - 12.0 - lw,
+            by + CRAFT_BOX.3 - 8.0,
+            16.0,
+            UI_MUTED,
+        );
+    }
+}
+
+pub(super) fn palette_slot_pos(i: usize) -> (f32, f32) {
+    let i = i.saturating_sub(panel_scroll() * PALETTE_COLS);
+    let (bx, by) = box_origin(CRAFT_BOX);
+    (
+        bx + 14.0 + (i % 6) as f32 * INV_STEP,
+        by + 48.0 + (i / 6) as f32 * INV_STEP,
+    )
+}
+
+pub(super) fn recipe_pos(i: usize) -> (f32, f32) {
+    let i = i.saturating_sub(panel_scroll() * RECIPE_COLS);
+    let (bx, by) = box_origin(CRAFT_BOX);
+    (
+        bx + 10.0 + (i % 2) as f32 * (RECIPE_W + 8.0),
+        by + 50.0 + (i / 2) as f32 * (RECIPE_H + 8.0),
+    )
+}
+
+/// Firin yuvalari: 0 = pisecek esya, 1 = yakit, 2 = cikti
+pub(super) fn furnace_slot_pos(k: u8) -> (f32, f32) {
+    let (bx, by) = box_origin(CRAFT_BOX);
+    match k {
+        0 => (bx + 80.0, by + 48.0),
+        1 => (bx + 80.0, by + 166.0),
+        _ => (bx + 270.0, by + 107.0),
+    }
+}
+
+pub enum InventoryTarget {
+    Slot(usize),
+    /// Cantanin "Duzenle" dugmesi
+    Sort,
+    Palette(u8),
+    Recipe(usize),
+    Furnace(u8),
+}
+
+/// Envanter ekraninin sag ust bolumunde ne var?
+#[derive(Clone, Copy, PartialEq)]
+pub enum InventoryPanel {
+    /// Yaratici mod: blok paleti
+    Creative,
+    /// Hayatta kalma: uretim tarifleri
+    Crafting,
+    /// Acik firin
+    Furnace,
+}
+
+/// Fare envanter penceresinin (ana cerceve + alttaki hizli erisim seridi)
+/// icinde mi? Disarida elde yiginla tiklamak esyayi yere atar (app/gameplay.rs).
+pub fn inventory_window_contains(mouse: Vec2) -> bool {
+    let (x, y) = inventory_origin();
+    mouse.x >= x && mouse.x < x + INV_W && mouse.y >= y && mouse.y < y + INV_H + INV_STRIP_H
+}
+
+impl InventoryPanel {
+    /// `inventory_window_contains` (layout modulu disariya sadece bu turleri
+    /// acar; ui/inventory/mod.rs fonksiyonu da disari acarsa dogrudan o kullanilabilir)
+    pub fn window_contains(mouse: Vec2) -> bool {
+        inventory_window_contains(mouse)
+    }
+}
+
+/// Cantanin "Duzenle" dugmesi (x, y, genislik, yukseklik)
+pub(super) fn sort_button_rect() -> (f32, f32, f32, f32) {
+    let (bx, by) = box_origin(BAG_BOX);
+    (bx + BAG_BOX.2 - 112.0, by + 8.0, 98.0, 26.0)
+}
+
+/// Farenin ustunde oldugu envanter yuvasi
+pub fn inventory_target_at(mouse: Vec2, panel: InventoryPanel) -> Option<InventoryTarget> {
+    let inside = |(sx, sy): (f32, f32)| {
+        mouse.x >= sx && mouse.x < sx + INV_SLOT && mouse.y >= sy && mouse.y < sy + INV_SLOT
+    };
+    let (sx, sy, sw, sh) = sort_button_rect();
+    if hit(mouse, sx, sy, sw, sh) {
+        return Some(InventoryTarget::Sort);
+    }
+    for slot in 0..INVENTORY_SLOTS {
+        if inside(inventory_slot_pos(slot)) {
+            return Some(InventoryTarget::Slot(slot));
+        }
+    }
+    match panel {
+        InventoryPanel::Creative => {
+            for (i, id) in visible(palette(), PALETTE_COLS, PALETTE_ROWS) {
+                if inside(palette_slot_pos(i)) {
+                    return Some(InventoryTarget::Palette(*id));
+                }
+            }
+        }
+        InventoryPanel::Crafting => {
+            for (i, _) in visible(recipes(), RECIPE_COLS, RECIPE_ROWS) {
+                let (rx, ry) = recipe_pos(i);
+                if hit(mouse, rx, ry, RECIPE_W, RECIPE_H) {
+                    return Some(InventoryTarget::Recipe(i));
+                }
+            }
+        }
+        InventoryPanel::Furnace => {
+            for k in 0..3u8 {
+                if inside(furnace_slot_pos(k)) {
+                    return Some(InventoryTarget::Furnace(k));
+                }
+            }
+        }
+    }
+    None
+}

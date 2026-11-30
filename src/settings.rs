@@ -1,0 +1,474 @@
+use super::{
+    MAX_FPS_LIMIT, MAX_LOD_DISTANCE, MAX_VIEW_DISTANCE, MIN_FPS_LIMIT, MIN_LOD_DISTANCE,
+    MIN_VIEW_DISTANCE,
+};
+use macroquad::prelude::*;
+use std::path::PathBuf;
+
+/// Gorus acisi (dikey, derece) siniri ve varsayilani
+pub const MIN_FOV: f32 = 30.0;
+pub const MAX_FOV: f32 = 110.0;
+pub const DEFAULT_FOV: f32 = 90.0;
+/// Sesli sohbet ses seviyesinin ust siniri (yuzde)
+pub const MAX_VOICE_VOLUME: f32 = 200.0;
+
+// ======================= AYARLAR (KAYDEDILIR) =======================
+#[derive(Clone)]
+pub struct Settings {
+    pub player_name: String,
+    pub fullscreen: bool,
+    /// 0 = Tam ekran, 1 = Pencereli tam ekran, 2 = Cerceveli pencere
+    pub display_mode: usize,
+    /// (0, 0) = Yerel
+    pub resolution: (u32, u32),
+    pub lod_enabled: bool,
+    /// LOD acikken gorus mesafesinin otesine eklenen dusuk detayli chunk sayisi
+    pub lod_distance: i32,
+    pub vsync: bool,
+    pub fps_limit: u32,
+    pub view_distance: i32,
+    pub chunk_loading: usize,
+    pub particles: bool,
+    pub leaf_quality: usize,
+    pub water_quality: usize,
+    pub graphics_quality: usize,
+    pub frustum_culling: bool,
+    pub backface_culling: bool,
+    pub occlusion_culling: bool,
+    pub dlss_mode: usize,
+    pub selected_pack: String,
+    /// CGNAT asmak icin relay sunucusu (or. 140.238.1.2:5100). Bos = kapali.
+    pub relay_server: String,
+    /// Gorus acisi (dikey, derece)
+    pub fov: f32,
+    pub forward: KeyCode,
+    pub backward: KeyCode,
+    pub left: KeyCode,
+    pub right: KeyCode,
+    pub jump: KeyCode,
+    pub crouch: KeyCode,
+    pub sprint: KeyCode,
+    /// Secili yuvadan esya at (basili tutunca tek tek hizli)
+    pub drop: KeyCode,
+    /// Sesli sohbette diger oyuncularin ses seviyesi (yuzde, 0..MAX_VOICE_VOLUME)
+    pub voice_volume: f32,
+    /// Mikrofon hassasiyeti (0..100): yuksek = kisik sesler de gonderilir
+    pub mic_sensitivity: f32,
+    /// Degisti ama henuz diske yazilmadi (bkz. request_save / flush_save)
+    pending_save: bool,
+}
+
+impl Settings {
+    pub fn path() -> PathBuf {
+        crate::paths::game_dir().join("ayarlar.txt")
+    }
+
+    pub fn load() -> Settings {
+        let mut s = Settings {
+            player_name: "Oyuncu".to_string(),
+            fullscreen: false,
+            display_mode: 2,
+            resolution: (0, 0),
+            lod_enabled: true,
+            lod_distance: 16,
+            vsync: false,
+            fps_limit: 60,
+            view_distance: 8,
+            chunk_loading: 1,
+            particles: true,
+            leaf_quality: 1,
+            water_quality: 1,
+            graphics_quality: 1,
+            frustum_culling: false,
+            backface_culling: false,
+            occlusion_culling: false,
+            dlss_mode: 0,
+            selected_pack: "Default".to_string(),
+            relay_server: String::new(),
+            fov: DEFAULT_FOV,
+            forward: KeyCode::W,
+            backward: KeyCode::S,
+            left: KeyCode::A,
+            right: KeyCode::D,
+            jump: KeyCode::Space,
+            crouch: KeyCode::LeftShift,
+            sprint: KeyCode::LeftControl,
+            drop: KeyCode::Q,
+            voice_volume: 100.0,
+            mic_sensitivity: 50.0,
+            pending_save: false,
+        };
+        let mut display_mode_seen = false;
+        if let Ok(text) = std::fs::read_to_string(Settings::path()) {
+            for line in text.lines() {
+                if let Some((k, v)) = line.split_once('=') {
+                    let v = v.trim();
+                    match k.trim() {
+                        "fullscreen" => s.fullscreen = v == "1",
+                        "display_mode" => {
+                            if let Ok(i) = v.parse::<usize>() {
+                                s.display_mode = i.min(2);
+                                display_mode_seen = true;
+                            }
+                        }
+                        "resolution" => {
+                            if let Some((w, h)) = v.split_once('x') {
+                                if let (Ok(w), Ok(h)) = (w.trim().parse::<u32>(), h.trim().parse::<u32>()) {
+                                    s.resolution = (w, h);
+                                }
+                            }
+                        }
+                        "lod_enabled" => s.lod_enabled = v == "1",
+                        "lod_distance" => {
+                            if let Ok(n) = v.parse::<i32>() {
+                                s.lod_distance = n.clamp(MIN_LOD_DISTANCE, MAX_LOD_DISTANCE);
+                            }
+                        }
+                        "vsync" => s.vsync = v == "1",
+                        "fps_limit" => {
+                            if let Ok(n) = v.parse::<u32>() {
+                                s.fps_limit = if n == 0 {
+                                    0
+                                } else {
+                                    n.clamp(MIN_FPS_LIMIT, MAX_FPS_LIMIT)
+                                };
+                            }
+                        }
+                        "view_distance" => {
+                            if let Ok(n) = v.parse::<i32>() {
+                                s.view_distance = n.clamp(MIN_VIEW_DISTANCE, MAX_VIEW_DISTANCE);
+                            }
+                        }
+                        "chunk_loading" => {
+                            if let Ok(i) = v.parse::<usize>() {
+                                s.chunk_loading = i.min(2);
+                            }
+                        }
+                        "particles" => s.particles = v == "1",
+                        "leaf_quality" => {
+                            if let Ok(i) = v.parse::<usize>() {
+                                s.leaf_quality = i.min(1);
+                            }
+                        }
+                        "water_quality" => {
+                            if let Ok(i) = v.parse::<usize>() {
+                                s.water_quality = i.min(1);
+                            }
+                        }
+                        "graphics_quality" => {
+                            if let Ok(i) = v.parse::<usize>() {
+                                s.graphics_quality = i.min(2);
+                            }
+                        }
+                        "frustum_culling" => s.frustum_culling = v == "1",
+                        "backface_culling" => s.backface_culling = v == "1",
+                        "occlusion_culling" => s.occlusion_culling = v == "1",
+                        "dlss_mode" => {
+                            if let Ok(i) = v.parse::<usize>() {
+                                s.dlss_mode = i.min(3);
+                            }
+                        }
+                        "fps_idx" => {
+                            if let Ok(i) = v.parse::<usize>() {
+                                s.fps_limit =
+                                    [30, 60, 120, 144, 240, 0].get(i).copied().unwrap_or(60);
+                            }
+                        }
+                        "view_idx" => {
+                            if let Ok(i) = v.parse::<usize>() {
+                                s.view_distance =
+                                    [2, 3, 4, 6, 8, 12, 16].get(i).copied().unwrap_or(8);
+                            }
+                        }
+                        "selected_pack" => s.selected_pack = v.to_string(),
+                        "relay_server" => s.relay_server = v.chars().take(100).collect(),
+                        "fov" => {
+                            if let Ok(f) = v.parse::<f32>() {
+                                if f.is_finite() {
+                                    s.fov = f.clamp(MIN_FOV, MAX_FOV);
+                                }
+                            }
+                        }
+                        "player_name" => {
+                            if !v.trim().is_empty() {
+                                s.player_name = v.trim().chars().take(16).collect();
+                            }
+                        }
+                        "forward" => {
+                            if let Some(k) = parse_key(v) {
+                                s.forward = k
+                            }
+                        }
+                        "backward" => {
+                            if let Some(k) = parse_key(v) {
+                                s.backward = k
+                            }
+                        }
+                        "left" => {
+                            if let Some(k) = parse_key(v) {
+                                s.left = k
+                            }
+                        }
+                        "right" => {
+                            if let Some(k) = parse_key(v) {
+                                s.right = k
+                            }
+                        }
+                        "jump" => {
+                            if let Some(k) = parse_key(v) {
+                                s.jump = k
+                            }
+                        }
+                        "crouch" => {
+                            if let Some(k) = parse_key(v) {
+                                s.crouch = k
+                            }
+                        }
+                        "sprint" => {
+                            if let Some(k) = parse_key(v) {
+                                s.sprint = k
+                            }
+                        }
+                        "drop" => {
+                            if let Some(k) = parse_key(v) {
+                                s.drop = k
+                            }
+                        }
+                        "voice_volume" => {
+                            if let Ok(f) = v.parse::<f32>() {
+                                if f.is_finite() {
+                                    s.voice_volume = f.clamp(0.0, MAX_VOICE_VOLUME);
+                                }
+                            }
+                        }
+                        "mic_sensitivity" => {
+                            if let Ok(f) = v.parse::<f32>() {
+                                if f.is_finite() {
+                                    s.mic_sensitivity = f.clamp(0.0, 100.0);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        // Eski ayar dosyasi: sadece tam ekran acik/kapali biliniyordu
+        if !display_mode_seen {
+            s.display_mode = if s.fullscreen { 0 } else { 2 };
+        }
+        // Launcher'dan gelen degerler kayitli ayarlarin onune gecer
+        let args = crate::paths::launch_args();
+        if let Some(name) = &args.username {
+            s.player_name = name.clone();
+        }
+        if args.fullscreen {
+            s.display_mode = 0;
+        } else if let Some(res) = args.resolution {
+            s.display_mode = 2;
+            s.resolution = res;
+        }
+        s.fullscreen = s.display_mode != 2;
+        // Olcum: her bilgisayarda/her calistirmada ayni kosullar
+        if let Some(b) = &args.bench {
+            s.display_mode = 2;
+            s.fullscreen = false;
+            s.resolution = (1280, 720);
+            s.vsync = false;
+            s.fps_limit = 0;
+            s.view_distance = b.view.clamp(MIN_VIEW_DISTANCE, MAX_VIEW_DISTANCE);
+            s.lod_enabled = b.lod > 0;
+            s.lod_distance = b.lod.clamp(MIN_LOD_DISTANCE, MAX_LOD_DISTANCE);
+            s.graphics_quality = b.quality;
+            s.chunk_loading = 2;
+            s.particles = true;
+            s.leaf_quality = 1;
+            s.water_quality = 1;
+            s.frustum_culling = true;
+            s.backface_culling = true;
+            s.occlusion_culling = true;
+            // Varsayilan 45: onceki olcumlerle karsilastirilabilsin
+            s.fov = b.fov.clamp(MIN_FOV, MAX_FOV);
+        }
+        s
+    }
+
+    /// Kaydetmeyi isaretle. Asil yazma lush_save ile (kare sonunda, surgu
+    /// birakilinca) yapilir: surgu suruklenirken her karede diske yazilmaz.
+    pub fn request_save(&mut self) {
+        self.pending_save = true;
+    }
+
+    pub fn flush_save(&mut self) {
+        if self.pending_save {
+            self.pending_save = false;
+            self.save();
+        }
+    }
+
+    pub fn save(&self) {
+        // Olcum ayarlari oyuncunun ayar dosyasina asla yazilmaz
+        if crate::paths::launch_args().bench.is_some() {
+            return;
+        }
+        let mut text = format!(
+            "fullscreen={}\nvsync={}\nfps_limit={}\nview_distance={}\nchunk_loading={}\nparticles={}\nleaf_quality={}\nwater_quality={}\ngraphics_quality={}\nfrustum_culling={}\nbackface_culling={}\nocclusion_culling={}\ndlss_mode={}\nselected_pack={}\nplayer_name={}\nforward={}\nbackward={}\nleft={}\nright={}\njump={}\ncrouch={}\nsprint={}\n",
+            self.fullscreen as u8, self.vsync as u8, self.fps_limit, self.view_distance,
+            self.chunk_loading, self.particles as u8, self.leaf_quality, self.water_quality,
+            self.graphics_quality, self.frustum_culling as u8, self.backface_culling as u8, self.occlusion_culling as u8, self.dlss_mode, self.selected_pack, self.player_name,
+            key_name(self.forward), key_name(self.backward), key_name(self.left), key_name(self.right),
+            key_name(self.jump), key_name(self.crouch), key_name(self.sprint)
+        );
+        text.push_str(&format!(
+            "display_mode={}\nresolution={}x{}\nlod_enabled={}\nlod_distance={}\nrelay_server={}\nfov={}\ndrop={}\n",
+            self.display_mode,
+            self.resolution.0,
+            self.resolution.1,
+            self.lod_enabled as u8,
+            self.lod_distance,
+            self.relay_server,
+            self.fov,
+            key_name(self.drop)
+        ));
+        text.push_str(&format!(
+            "voice_volume={}\nmic_sensitivity={}\n",
+            self.voice_volume, self.mic_sensitivity
+        ));
+        let _ = std::fs::write(Settings::path(), text);
+    }
+}
+
+pub fn key_name(key: KeyCode) -> &'static str {
+    match key {
+        KeyCode::Space => "Space",
+        KeyCode::LeftShift => "Shift",
+        KeyCode::RightShift => "RightShift",
+        KeyCode::LeftControl => "Ctrl",
+        KeyCode::RightControl => "RightCtrl",
+        KeyCode::A => "A",
+        KeyCode::B => "B",
+        KeyCode::C => "C",
+        KeyCode::D => "D",
+        KeyCode::E => "E",
+        KeyCode::F => "F",
+        KeyCode::G => "G",
+        KeyCode::H => "H",
+        KeyCode::I => "I",
+        KeyCode::J => "J",
+        KeyCode::K => "K",
+        KeyCode::L => "L",
+        KeyCode::M => "M",
+        KeyCode::N => "N",
+        KeyCode::O => "O",
+        KeyCode::P => "P",
+        KeyCode::Q => "Q",
+        KeyCode::R => "R",
+        KeyCode::S => "S",
+        KeyCode::T => "T",
+        KeyCode::U => "U",
+        KeyCode::V => "V",
+        KeyCode::W => "W",
+        KeyCode::X => "X",
+        KeyCode::Y => "Y",
+        KeyCode::Z => "Z",
+        KeyCode::Key0 => "0",
+        KeyCode::Key1 => "1",
+        KeyCode::Key2 => "2",
+        KeyCode::Key3 => "3",
+        KeyCode::Key4 => "4",
+        KeyCode::Key5 => "5",
+        KeyCode::Key6 => "6",
+        KeyCode::Key7 => "7",
+        KeyCode::Key8 => "8",
+        KeyCode::Key9 => "9",
+        KeyCode::Enter => "Enter",
+        KeyCode::Tab => "Tab",
+        KeyCode::F1 => "F1",
+        KeyCode::F2 => "F2",
+        KeyCode::F3 => "F3",
+        KeyCode::F4 => "F4",
+        KeyCode::F5 => "F5",
+        KeyCode::F6 => "F6",
+        KeyCode::F7 => "F7",
+        KeyCode::F8 => "F8",
+        KeyCode::F9 => "F9",
+        KeyCode::F10 => "F10",
+        KeyCode::F11 => "F11",
+        KeyCode::F12 => "F12",
+        _ => "Bilinmeyen",
+    }
+}
+
+pub fn parse_key(value: &str) -> Option<KeyCode> {
+    Some(match value.to_uppercase().as_str() {
+        "SPACE" => KeyCode::Space,
+        "SHIFT" => KeyCode::LeftShift,
+        "RIGHTSHIFT" => KeyCode::RightShift,
+        "CTRL" => KeyCode::LeftControl,
+        "RIGHTCTRL" => KeyCode::RightControl,
+        "ENTER" => KeyCode::Enter,
+        "TAB" => KeyCode::Tab,
+        "0" => KeyCode::Key0,
+        "1" => KeyCode::Key1,
+        "2" => KeyCode::Key2,
+        "3" => KeyCode::Key3,
+        "4" => KeyCode::Key4,
+        "5" => KeyCode::Key5,
+        "6" => KeyCode::Key6,
+        "7" => KeyCode::Key7,
+        "8" => KeyCode::Key8,
+        "9" => KeyCode::Key9,
+        "A" => KeyCode::A,
+        "B" => KeyCode::B,
+        "C" => KeyCode::C,
+        "D" => KeyCode::D,
+        "E" => KeyCode::E,
+        "F" => KeyCode::F,
+        "G" => KeyCode::G,
+        "H" => KeyCode::H,
+        "I" => KeyCode::I,
+        "J" => KeyCode::J,
+        "K" => KeyCode::K,
+        "L" => KeyCode::L,
+        "M" => KeyCode::M,
+        "N" => KeyCode::N,
+        "O" => KeyCode::O,
+        "P" => KeyCode::P,
+        "Q" => KeyCode::Q,
+        "R" => KeyCode::R,
+        "S" => KeyCode::S,
+        "T" => KeyCode::T,
+        "U" => KeyCode::U,
+        "V" => KeyCode::V,
+        "W" => KeyCode::W,
+        "X" => KeyCode::X,
+        "Y" => KeyCode::Y,
+        "Z" => KeyCode::Z,
+        "F1" => KeyCode::F1,
+        "F2" => KeyCode::F2,
+        "F3" => KeyCode::F3,
+        "F4" => KeyCode::F4,
+        "F5" => KeyCode::F5,
+        "F6" => KeyCode::F6,
+        "F7" => KeyCode::F7,
+        "F8" => KeyCode::F8,
+        "F9" => KeyCode::F9,
+        "F10" => KeyCode::F10,
+        "F11" => KeyCode::F11,
+        "F12" => KeyCode::F12,
+        _ => return None,
+    })
+}
+
+pub fn binding_key(settings: &Settings, action: usize) -> KeyCode {
+    [
+        settings.forward,
+        settings.backward,
+        settings.left,
+        settings.right,
+        settings.jump,
+        settings.crouch,
+        settings.sprint,
+        settings.drop,
+    ][action]
+}

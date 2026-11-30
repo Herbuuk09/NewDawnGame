@@ -1,0 +1,52 @@
+{
+  "id": "gunes_madeni",
+  "name": "Gunes Madeni",
+  "version": "1.0.0",
+  "author": "New Dawn",
+  "description": "Ornek mod (sadece testlerde kullanilir, oyunla gelmez)",
+  "format": 1,
+
+  "blocks": [
+    {
+      "id": "gunes_cevheri",
+      "name": "Gunes Cevheri",
+      "color": [200, 170, 90],
+      "texture": "textures/gunes_cevheri.png",
+      "hardness": 3.0,
+      "needs_pickaxe": true,
+      "drops": "gunes_parcasi",
+      "ore": { "min_y": 2, "max_y": 28, "frequency": 0.025, "density": 0.4 }
+    },
+    {
+      "id": "gunes_blogu",
+      "name": "Gunes Blogu",
+      "color": [255, 200, 60],
+      "texture_top": "textures/gunes_blogu_ust.png",
+      "texture_bottom": "textures/gunes_blogu.png",
+      "texture_side": "textures/gunes_blogu.png",
+      "hardness": 1.5,
+      "fuel": 400
+    }
+  ],
+
+  "items": [
+    {
+      "id": "gunes_parcasi",
+      "name": "Gunes Parcasi",
+      "color": [255, 190, 40],
+      "texture": "textures/gunes_parcasi.png",
+      "fuel": 80
+    }
+  ],
+
+  "recipes": [
+    { "input": ["gunes_parcasi", 9], "output": ["gunes_blogu", 1] },
+    { "input": ["gunes_blogu", 1], "output": ["gunes_parcasi", 9] }
+  ],
+
+  "smelting": [
+    { "input": "gunes_cevheri", "output": "gunes_parcasi" }
+  ],
+
+  "script": "main.rhai"
+}

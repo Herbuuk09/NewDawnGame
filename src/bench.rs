@@ -1,0 +1,327 @@
+//! Performans olcumu: `NewDawn.exe --bench 60 --bench-out sonuc.txt`
+//!
+//! Sabit seed'li yeni bir dunyada, sabit hizla ve sabit rotada ucar (yeni
+//! chunk'lar surekli yuklenir, bakis yonu salinir: culling de denenir).
+//! Kare surelerini ve bellegi toplar, sonucu dosyaya yazar ve oyunu kapatir.
+//! Hicbir sey kaydedilmez. Ayni komut her zaman ayni isi yapar: optimizasyon
+//! oncesi/sonrasi sayilar karsilastirilabilir.
+//! `--bench-shot inventory|back|front|settings|outline`: gorsel kontrol icin o gorunum
+//! olcum boyunca acik kalir (FPS sayilari o zaman `world` ile karsilastirilamaz).
+//! `--bench-survival`: yaratici mod kapali (kalpler gorunur), hasar alinmaz.
+pub use crate::paths::BenchShot;
+use crate::paths::BenchArgs;
+use crate::scene::RenderStats;
+use crate::Cell;
+use macroquad::prelude::*;
+use std::time::Instant;
+
+pub const SEED: u32 = 20_261_128;
+/// Ilk saniyeler (yukleme patlamasi) ayri raporlanir
+const WARMUP_SECS: f32 = 5.0;
+const FLY_SPEED: f32 = 10.0;
+const FLY_HEIGHT: f32 = 62.0;
+/// `--bench-shot outline`: gozun test blogunun merkezine gore yeri
+pub const OUTLINE_EYE_OFFSET: Vec3 = Vec3::new(-1.9, 1.1, -1.3);
+/// `--bench-shot outline`: ekran goruntusundeki sahte kirma ilerlemesi
+pub const OUTLINE_BREAK_PROGRESS: f32 = 0.5;
+
+pub struct Bench {
+    args: BenchArgs,
+    started: Option<Instant>,
+    last: Option<Instant>,
+    /// (gecen sure, kare suresi ms)
+    frames: Vec<(f32, f32)>,
+    peak_ws: f64,
+    peak_private: f64,
+    next_sample: f32,
+    gpu: String,
+    /// Bolum bazinda islemci suresi (toplam sn) ve karenin toplam CPU suresi
+    sections: [f64; SECTIONS.len()],
+    frame_cpu: f64,
+    cpu_frames: u32,
+    shot_taken: bool,
+    /// --bench-structure: bakilan yapinin ortasi
+    structure_view: std::cell::OnceCell<Vec3>,
+    /// --bench-shot outline: test blogu dunyaya kondu mu
+    pub outline_ready: bool,
+}
+
+/// Olculen bolumler (main.rs'de `bench.add(i, ...)`)
+pub const SECTIONS: [&str; 4] = ["chunk_isci", "occlusion", "cizim_chunk", "kare_cpu"];
+pub const S_CHUNKS: usize = 0;
+pub const S_OCCLUSION: usize = 1;
+pub const S_DRAW: usize = 2;
+pub const S_FRAME: usize = 3;
+
+pub struct Report<'a> {
+    pub stats: &'a RenderStats,
+    pub loaded_chunks: usize,
+    pub full_chunks: usize,
+    pub stored_chunks: usize,
+    pub regions: usize,
+    /// Dunyadaki toplam geometri: (mesh, vertex, indeks)
+    pub geometry: (usize, usize, usize),
+    /// Vertex dagilimi: (tam detay chunk, LOD chunk, bolge)
+    pub split: (usize, usize, usize),
+}
+
+impl Bench {
+    pub fn new(args: BenchArgs) -> Self {
+        Bench {
+            args,
+            started: None,
+            last: None,
+            frames: Vec::with_capacity(20_000),
+            peak_ws: 0.0,
+            peak_private: 0.0,
+            next_sample: 0.0,
+            gpu: gpu_name(),
+            sections: [0.0; SECTIONS.len()],
+            frame_cpu: 0.0,
+            cpu_frames: 0,
+            shot_taken: false,
+            structure_view: std::cell::OnceCell::new(),
+            outline_ready: false,
+        }
+    }
+
+    /// Bir bolumun bu karedeki suresini ekle (isinma sonrasi sayilir)
+    pub fn add(&mut self, section: usize, started: Instant) {
+        if self.elapsed() >= WARMUP_SECS {
+            let secs = started.elapsed().as_secs_f64();
+            if section == S_FRAME {
+                self.frame_cpu += secs;
+                self.cpu_frames += 1;
+            } else {
+                self.sections[section] += secs;
+            }
+        }
+    }
+
+    /// Gorsel kontrol icin haritayi ekran goruntusunden hemen once ac
+    pub fn wants_map(&self) -> bool {
+        self.args.map
+    }
+
+    /// `--bench-shot`: olcum boyunca acik tutulacak gorunum
+    pub fn shot(&self) -> BenchShot {
+        self.args.shot
+    }
+
+    /// `--bench-survival`: yaratici mod kapali gorunur (kalpler), hasar alinmaz
+    pub fn survival(&self) -> bool {
+        self.args.survival
+    }
+
+    /// Dunyada gecen sure (oyuna girmeden 0)
+    pub fn elapsed(&self) -> f32 {
+        self.started.map_or(0.0, |s| s.elapsed().as_secs_f32())
+    }
+
+    /// `--bench-shot outline`: hedef cercevesi kontrolu
+    pub fn outline(&self) -> bool {
+        self.args.outline
+    }
+
+    /// `--bench-shot outline`: kameranin baktigi test blogu (dogusa gore sabit)
+    pub fn outline_target(&self, spawn: Vec3) -> Cell {
+        let c = crate::world::cell_of(spawn);
+        (c.0 + 3, c.1 + 1, c.2)
+    }
+
+    /// t anindaki kamera: konum, yaw, pitch
+    pub fn camera_at(&self, spawn: Vec3) -> (Vec3, f32, f32) {
+        if self.args.outline {
+            // Test bloguna yakindan, ust-on-capraz: ust, -x ve -z yuzleri ve
+            // cercevenin 9 kenari gorunur
+            let t = self.outline_target(spawn);
+            let target = vec3(t.0 as f32, t.1 as f32, t.2 as f32);
+            let eye = target + OUTLINE_EYE_OFFSET;
+            let to = target - eye;
+            let yaw = to.z.atan2(to.x);
+            let pitch = (to.y / vec2(to.x, to.z).length()).atan();
+            return (eye - vec3(0.0, 1.62, 0.0), yaw, pitch);
+        }
+        if self.args.structure {
+            // En yakin ev ya da kulenin on-capraz karsisindan bak (sabit kamera)
+            let target = *self.structure_view.get_or_init(|| nearest_structure(spawn));
+            let eye = target + vec3(-11.0, 7.0, -11.0);
+            let to = target - eye;
+            let yaw = to.z.atan2(to.x);
+            let pitch = (to.y / vec2(to.x, to.z).length()).atan();
+            return (eye - vec3(0.0, 1.62, 0.0), yaw, pitch);
+        }
+        let t = self.elapsed();
+        let pos = vec3(spawn.x + t * FLY_SPEED, FLY_HEIGHT, spawn.z + t * FLY_SPEED * 0.35);
+        let yaw = 0.33 + (t * 0.4).sin() * 1.0;
+        (pos, yaw, -0.28)
+    }
+
+    /// Gorsel kontrol: 4. saniyede (isinma icinde, olcumu bozmasin) ekran
+    /// goruntusu, sonuc dosyasinin yanina
+    pub fn maybe_screenshot(&mut self) {
+        // Yapi gorunumunde kamera uzaga isinlanir: etrafin yuklenmesini bekle
+        let at = if self.args.structure { 9.0 } else { 4.0 };
+        if !self.shot_taken && self.elapsed() >= at {
+            self.shot_taken = true;
+            let path = self.args.out.with_extension("png");
+            get_screen_data().export_png(&path.to_string_lossy());
+        }
+    }
+
+    /// Oyundaki her karede cagrilir. Sure dolduysa true.
+    pub fn frame(&mut self) -> bool {
+        let now = Instant::now();
+        let started = *self.started.get_or_insert(now);
+        if let Some(last) = self.last {
+            let t = now.duration_since(started).as_secs_f32();
+            self.frames.push((t, now.duration_since(last).as_secs_f32() * 1000.0));
+        }
+        self.last = Some(now);
+        let t = now.duration_since(started).as_secs_f32();
+        if t >= self.next_sample {
+            self.next_sample = t + 0.5;
+            let (ws, private, _) = crate::diagnostics::process_memory_mb();
+            self.peak_ws = self.peak_ws.max(ws);
+            self.peak_private = self.peak_private.max(private);
+        }
+        t >= self.args.seconds
+    }
+
+    pub fn write(&self, r: Report) {
+        let (ws, private, peak_ws_os) = crate::diagnostics::process_memory_mb();
+        let measure = |from: f32| -> (usize, f64, f64, f64) {
+            let mut ms: Vec<f32> = self.frames.iter().filter(|f| f.0 >= from).map(|f| f.1).collect();
+            if ms.is_empty() {
+                return (0, 0.0, 0.0, 0.0);
+            }
+            let total: f64 = ms.iter().map(|&v| v as f64).sum();
+            let avg_fps = ms.len() as f64 / (total / 1000.0);
+            ms.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+            let worst = (ms.len() / 100).max(1);
+            let low1 = worst as f64 / (ms[..worst].iter().map(|&v| v as f64).sum::<f64>() / 1000.0);
+            (ms.len(), avg_fps, low1, ms[0] as f64)
+        };
+        let (n_all, fps_all, low_all, max_all) = measure(0.0);
+        let (n, fps, low, max) = measure(WARMUP_SECS);
+        // Takilma: 30 FPS'in (33 ms) ve 60 FPS'in (16.7 ms) altina dusen kareler
+        let slow = |limit: f32| {
+            self.frames
+                .iter()
+                .filter(|f| f.0 >= WARMUP_SECS && f.1 > limit)
+                .count()
+        };
+        let (over33, over16) = (slow(33.3), slow(16.7));
+        let text = format!(
+            "gpu={}\n\
+             ayar=gorus {} lod {} kalite {} 1280x720 vsync kapali\n\
+             sure_sn={:.1}\n\
+             kare={} (tumu {})\n\
+             fps_ort={:.1}\n\
+             fps_1_dusuk={:.1}\n\
+             en_uzun_kare_ms={:.1}\n\
+             tumu_fps_ort={:.1}\n\
+             tumu_fps_1_dusuk={:.1}\n\
+             tumu_en_uzun_kare_ms={:.1}\n\
+             ram_calisma_mb={:.0}\n\
+             ram_private_mb={:.0}\n\
+             ram_calisma_tepe_mb={:.0}\n\
+             ram_private_tepe_mb={:.0}\n\
+             chunk_yuklu={}\n\
+             chunk_tam={}\n\
+             chunk_saklanan={}\n\
+             chunk_cizilen={}\n\
+             bolge_yuklu={}\n\
+             bolge_cizilen={}\n\
+             draw_call={}\n\
+             vertex={}\n\
+             ucgen={}\n",
+            self.gpu,
+            self.args.view,
+            self.args.lod,
+            self.args.quality,
+            self.elapsed(),
+            n,
+            n_all,
+            fps,
+            low,
+            max,
+            fps_all,
+            low_all,
+            max_all,
+            ws,
+            private,
+            self.peak_ws.max(peak_ws_os),
+            self.peak_private.max(private),
+            r.loaded_chunks,
+            r.full_chunks,
+            r.stored_chunks,
+            r.stats.chunks,
+            r.regions,
+            r.stats.regions,
+            r.stats.draw_calls,
+            r.stats.vertices,
+            r.stats.triangles,
+        );
+        let mut text = text;
+        text.push_str(&format!("takilma_33ms={}\ntakilma_16ms={}\n", over33, over16));
+        text.push_str(&format!(
+            "vertex_tam_detay={}\nvertex_lod_chunk={}\nvertex_bolge={}\n",
+            r.split.0, r.split.1, r.split.2
+        ));
+        let (meshes, verts, idx) = r.geometry;
+        text.push_str(&format!(
+            "geometri_mesh={}\ngeometri_vertex={}\ngeometri_mb={:.1}\n",
+            meshes,
+            verts,
+            (verts * std::mem::size_of::<crate::render::ChunkVertex>() + idx * 2) as f64 / (1024.0 * 1024.0)
+        ));
+        let frames = self.cpu_frames.max(1) as f64;
+        for (i, name) in SECTIONS.iter().enumerate() {
+            let total = if i == S_FRAME { self.frame_cpu } else { self.sections[i] };
+            text.push_str(&format!("cpu_ms_{}={:.3}\n", name, total * 1000.0 / frames));
+        }
+        let _ = std::fs::write(&self.args.out, text);
+    }
+}
+
+/// Dogusa en yakin ev / kulenin ortasi (yoksa dogus noktasi)
+fn nearest_structure(spawn: Vec3) -> Vec3 {
+    use crate::structures::{structure_in_cell, Kind, CELL};
+    let (ccx, ccz) = ((spawn.x as i32).div_euclid(CELL), (spawn.z as i32).div_euclid(CELL));
+    let mut best: Option<(f32, Vec3)> = None;
+    for dz in -8..=8 {
+        for dx in -8..=8 {
+            let Some(p) = structure_in_cell((ccx + dx, ccz + dz), SEED) else {
+                continue;
+            };
+            if p.kind == Kind::Well {
+                continue;
+            }
+            let (w, d) = p.size();
+            let c = vec3(p.x0 as f32 + w as f32 / 2.0, p.floor as f32 + 2.0, p.z0 as f32 + d as f32 / 2.0);
+            let dist = c.distance(spawn);
+            if best.map_or(true, |(b, _)| dist < b) {
+                best = Some((dist, c));
+            }
+        }
+    }
+    best.map_or(spawn, |(_, c)| c)
+}
+
+/// Oyunun gercekte calistigi ekran karti (hibrit dizustulerde onemli)
+fn gpu_name() -> String {
+    const GL_VENDOR: u32 = 0x1F00;
+    const GL_RENDERER: u32 = 0x1F01;
+    let read = |name: u32| unsafe {
+        let p = macroquad::miniquad::gl::glGetString(name);
+        if p.is_null() {
+            String::from("?")
+        } else {
+            std::ffi::CStr::from_ptr(p as *const std::ffi::c_char)
+                .to_string_lossy()
+                .into_owned()
+        }
+    };
+    format!("{} / {}", read(GL_RENDERER), read(GL_VENDOR))
+}

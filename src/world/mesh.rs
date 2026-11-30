@@ -1,0 +1,568 @@
+use super::*;
+
+// ======================= MESH URETIMI =======================
+/// Bir chunk'in butun parcalarini tek vertex/indeks dizisine paketler (arka plan
+/// iscisinde calisir; ana thread'e kopyalanacak bir sey kalmaz):
+///  * her vertex'e dokusunun atlas hucresini yazar,
+///  * opak parcalari yone gore siralar: her yon tek bir aralik olur, cizimde
+///    gorunen komsu yonler tek cagriyla cizilir,
+///  * su en sona, kendi araligina gider,
+///  * 65535 vertex'e kadar u16 indeks kullanir (yari bellek).
+pub fn pack_geometry(output: MeshOutput) -> PackedGeometry {
+    let MeshOutput { mut opaque, water } = output;
+    opaque.sort_by_key(|m| m.dir);
+    let total: usize = opaque.iter().chain(water.iter()).map(|m| m.vertices.len()).sum();
+    let index_total: usize = opaque.iter().chain(water.iter()).map(|m| m.indices.len()).sum();
+    let mut vertices: Vec<ChunkVertex> = Vec::with_capacity(total);
+    let mut indices: Vec<u32> = Vec::with_capacity(index_total);
+    let mut ranges: Vec<DrawRange> = Vec::new();
+    let append = |raw: RawMesh, vertices: &mut Vec<ChunkVertex>, indices: &mut Vec<u32>| -> u32 {
+        let cell = atlas_cell(raw.tex);
+        let base = vertices.len() as u32;
+        let start = indices.len() as u32;
+        vertices.extend(raw.vertices.into_iter().map(|mut v| {
+            v.tex[2] = cell[0];
+            v.tex[3] = cell[1];
+            v
+        }));
+        indices.extend(raw.indices.iter().map(|i| i + base));
+        start
+    };
+    for raw in opaque {
+        let (dir, count) = (raw.dir, raw.indices.len() as u32);
+        if count == 0 {
+            continue;
+        }
+        let start = append(raw, &mut vertices, &mut indices);
+        match ranges.last_mut() {
+            Some(r) if r.dir == dir && r.start + r.count == start => r.count += count,
+            _ => ranges.push(DrawRange { dir, start, count }),
+        }
+    }
+    let water_start = indices.len() as u32;
+    for raw in water {
+        append(raw, &mut vertices, &mut indices);
+    }
+    let water_count = indices.len() as u32 - water_start;
+    let indices = if vertices.len() <= u16::MAX as usize + 1 {
+        Indices::U16(indices.into_iter().map(|i| i as u16).collect())
+    } else {
+        Indices::U32(indices)
+    };
+    PackedGeometry {
+        vertices,
+        indices,
+        opaque: ranges,
+        water: (water_count > 0).then_some(DrawRange {
+            dir: 255,
+            start: water_start,
+            count: water_count,
+        }),
+    }
+}
+
+pub struct RawMesh {
+    pub tex: (u8, u8),
+    pub dir: u8,
+    pub vertices: Vec<ChunkVertex>,
+    pub indices: Vec<u32>,
+}
+
+pub struct MeshOutput {
+    pub opaque: Vec<RawMesh>,
+    pub water: Vec<RawMesh>,
+}
+
+pub(super) struct MeshBuilder {
+    pub(super) v: Vec<ChunkVertex>,
+    i: Vec<u32>,
+}
+
+impl MeshBuilder {
+    pub(super) fn new() -> Self {
+        MeshBuilder {
+            v: Vec::new(),
+            i: Vec::new(),
+        }
+    }
+    pub(super) fn quad(&mut self, p: [[f32; 3]; 4], c: Color) {
+        self.quad_uv(p, [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]], c);
+    }
+    /// Her kose icin doku UV'si disaridan verilir (birlestirilmis yuzeylerde 0..N tekrar eder).
+    pub(super) fn quad_uv(&mut self, p: [[f32; 3]; 4], uv: [[f32; 2]; 4], c: Color) {
+        let shade = (c.r * 255.0).round().clamp(0.0, 255.0) as u8;
+        let b = self.v.len() as u32;
+        for (q, t) in p.iter().zip(uv.iter()) {
+            self.v.push(ChunkVertex::new(*q, *t, shade));
+        }
+        self.i
+            .extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+    }
+    pub(super) fn finish(self) -> (Vec<ChunkVertex>, Vec<u32>) {
+        (self.v, self.i)
+    }
+    /// Baska bir builder'in dortgenlerini sona ekler
+    pub(super) fn append(&mut self, other: MeshBuilder) {
+        let base = self.v.len() as u32;
+        self.v.extend(other.v);
+        self.i.extend(other.i.into_iter().map(|i| i + base));
+    }
+}
+
+pub(super) fn finish_builders(builders: FastMap<(u8, u8), MeshBuilder>, keep_dir: bool) -> Vec<RawMesh> {
+    let mut out = Vec::new();
+    for ((block, face), builder) in builders {
+        let (vertices, indices) = builder.finish();
+        if indices.is_empty() {
+            continue;
+        }
+        out.push(RawMesh {
+            // Her dunya yonunun kendi dokusu (acinimin hangi hucresi: bkz.
+            // resource_packs::block_net::face_for_dir)
+            tex: (block, face),
+            dir: if keep_dir { face } else { 255 },
+            vertices,
+            indices,
+        });
+    }
+    out
+}
+
+/// Yan yuz (x / z yonlu) dortgeninin doku koordinatlari. Kose sirasi butun yan
+/// yuzlerde ayni: [sag-alt, sag-ust, sol-ust, sol-alt] (yuze disaridan bakana gore).
+/// Doku resminin ilk satiri (v = 0) blogun USTUNE, u = 0 SOLUNA gelir; bloklar
+/// arasinda doku her blokta tekrar eder (u, v tam sayi). Eskiden v asagidan
+/// yukari ve u sagdan sola artiyordu: yan dokular 180 derece donuk cikiyordu
+/// (firinin atesi ustte, asagi dogru).
+pub(super) fn side_uv(width: usize, height: usize) -> [[f32; 2]; 4] {
+    let (w, h) = (width as f32, height as f32);
+    [[w, h], [w, 0.0], [0.0, 0.0], [0.0, h]]
+}
+
+/// Birlestirilmis bir dortgenin bir kenari en fazla bu kadar blok: UV'ler
+/// vertex'te bir bayta (-128..127) paketlenir (bkz. render::ChunkVertex).
+/// 16'lik yatay yuzler bunu zaten asmaz; dikey (yan) yuzler 512'lik dunyada asabilir.
+const MAX_MERGE: usize = 64;
+
+/// `mask` satirlari v, sutunlari u. Her Some hucre bir dortgene girer ve None
+/// olur: cagri bitince maske tamamen bostur (tekrar kullanilabilir).
+fn greedy_mask<const U: usize, F>(mask: &mut [[Option<u8>; U]], mut emit: F)
+where
+    F: FnMut(u8, usize, usize, usize, usize),
+{
+    let rows = mask.len();
+    for v in 0..rows {
+        let mut u = 0;
+        while u < U {
+            let Some(block) = mask[v][u] else {
+                u += 1;
+                continue;
+            };
+            let mut width = 1;
+            while u + width < U && mask[v][u + width] == Some(block) {
+                width += 1;
+            }
+            let mut height = 1;
+            'height: while v + height < rows && height < MAX_MERGE {
+                for x in u..u + width {
+                    if mask[v + height][x] != Some(block) {
+                        break 'height;
+                    }
+                }
+                height += 1;
+            }
+            for y in v..v + height {
+                for x in u..u + width {
+                    mask[y][x] = None;
+                }
+            }
+            emit(block, u, v, width, height);
+            u += width;
+        }
+    }
+}
+
+/// Dolgulu hacim (bkz. World::padded_volume). Yuksekligi uzunlugundan cikar;
+/// ustu hava.
+struct Volume<'a>(&'a [u8]);
+
+impl Volume<'_> {
+    #[inline]
+    fn get(&self, x: i32, y: i32, z: i32) -> u8 {
+        if y < 0 {
+            return STONE;
+        }
+        *self.0.get(pidx(x, y, z)).unwrap_or(&AIR)
+    }
+
+    fn height(&self) -> i32 {
+        (self.0.len() / (PAD * PAD) as usize) as i32
+    }
+}
+
+/// Tam detay (LOD 0) mesh: greedy birlestirilmis kati yuzeyler + su.
+/// Sadece y = 0..=max_y (ve hacmin yuksekligi) taranir: 512'lik dunyada da
+/// normal arazi ~64 katman isler.
+pub fn build_full_mesh(vol: &[u8], cx: i32, cz: i32, max_y: i32) -> MeshOutput {
+    let v = Volume(vol);
+    let max_y = max_y.min(v.height() - 1).clamp(0, CH - 1);
+    // Yan yuz maskesi: (max_y + 1) satir, butun dilimlerde tekrar kullanilir
+    // (greedy_mask her seferinde bosaltir)
+    let mut side_mask = vec![[None::<u8>; 16]; (max_y + 1) as usize];
+    let mut builders: FastMap<(u8, u8), MeshBuilder> = FastMap::default();
+    let visible = |b: u8, n: u8| b != AIR && b != WATER && (n == AIR || n == WATER);
+    let shade = [1.0, 0.5, 0.8, 0.8, 0.65, 0.65];
+    let base_x = cx * 16;
+    let base_z = cz * 16;
+
+    // Y eksenli yuzler: ayni blok yuzlerini X/Z duzleminde birlestir.
+    for y in 0..=max_y {
+        for (face, normal_y) in [(0usize, 1i32), (1usize, -1i32)] {
+            let mut mask = [[None; 16]; 16];
+            for z in 0..16 {
+                for x in 0..16 {
+                    let b = v.get(x, y, z);
+                    if visible(b, v.get(x, y + normal_y, z)) {
+                        mask[z as usize][x as usize] = Some(b);
+                    }
+                }
+            }
+            greedy_mask(&mut mask[..], |b, x, z, width, depth| {
+                let yv = y as f32 + if face == 0 { 0.5 } else { -0.5 };
+                let x0 = (base_x + x as i32) as f32 - 0.5;
+                let z0 = (base_z + z as i32) as f32 - 0.5;
+                let x1 = x0 + width as f32;
+                let z1 = z0 + depth as f32;
+                let quad = [[x0, yv, z0], [x0, yv, z1], [x1, yv, z1], [x1, yv, z0]];
+                let (tw, td) = (width as f32, depth as f32);
+                let uv = [[0.0, 0.0], [0.0, td], [tw, td], [tw, 0.0]];
+                builders
+                    .entry((b, face as u8))
+                    .or_insert_with(MeshBuilder::new)
+                    .quad_uv(quad, uv, Color::new(shade[face], shade[face], shade[face], 1.0));
+            });
+        }
+    }
+
+    // X eksenli yuzler: ayni blok yuzlerini Y/Z duzleminde birlestir.
+    for x in 0..=16 {
+        for (face, normal_x) in [(2usize, 1i32), (3usize, -1i32)] {
+            let bx = x - if normal_x > 0 { 1 } else { 0 };
+            if !(0..16).contains(&bx) {
+                continue;
+            }
+            let mask = &mut side_mask;
+            for y in 0..=max_y {
+                for z in 0..16 {
+                    let b = v.get(bx, y, z);
+                    if visible(b, v.get(bx + normal_x, y, z)) {
+                        mask[y as usize][z as usize] = Some(b);
+                    }
+                }
+            }
+            greedy_mask(mask, |b, z, y, width, height| {
+                let xv = (base_x + x) as f32 - 0.5;
+                let z0 = (base_z + z as i32) as f32 - 0.5;
+                let z1 = z0 + width as f32;
+                let y0 = y as f32 - 0.5;
+                let y1 = y0 + height as f32;
+                let quad = if face == 2 {
+                    [[xv, y0, z0], [xv, y1, z0], [xv, y1, z1], [xv, y0, z1]]
+                } else {
+                    [[xv, y0, z1], [xv, y1, z1], [xv, y1, z0], [xv, y0, z0]]
+                };
+                builders
+                    .entry((b, face as u8))
+                    .or_insert_with(MeshBuilder::new)
+                    .quad_uv(quad, side_uv(width, height), Color::new(shade[face], shade[face], shade[face], 1.0));
+
+            });
+        }
+    }
+
+    // Z eksenli yuzler: ayni blok yuzlerini X/Y duzleminde birlestir.
+    for z in 0..=16 {
+        for (face, normal_z) in [(4usize, 1i32), (5usize, -1i32)] {
+            let bz = z - if normal_z > 0 { 1 } else { 0 };
+            if !(0..16).contains(&bz) {
+                continue;
+            }
+            let mask = &mut side_mask;
+            for y in 0..=max_y {
+                for x in 0..16 {
+                    let b = v.get(x, y, bz);
+                    if visible(b, v.get(x, y, bz + normal_z)) {
+                        mask[y as usize][x as usize] = Some(b);
+                    }
+                }
+            }
+            greedy_mask(mask, |b, x, y, width, height| {
+                let zv = (base_z + z) as f32 - 0.5;
+                let x0 = (base_x + x as i32) as f32 - 0.5;
+                let x1 = x0 + width as f32;
+                let y0 = y as f32 - 0.5;
+                let y1 = y0 + height as f32;
+                let quad = if face == 4 {
+                    [[x1, y0, zv], [x1, y1, zv], [x0, y1, zv], [x0, y0, zv]]
+                } else {
+                    [[x0, y0, zv], [x0, y1, zv], [x1, y1, zv], [x1, y0, zv]]
+                };
+                builders
+                    .entry((b, face as u8))
+                    .or_insert_with(MeshBuilder::new)
+                    .quad_uv(quad, side_uv(width, height), Color::new(shade[face], shade[face], shade[face], 1.0));
+
+            });
+        }
+    }
+
+    // Su yuzeyleri (ayri, seffaf cizilir). Ayni seviyedeki su birlestirilir:
+    // okyanusta blok basina bir dortgen yerine birkac buyuk dortgen.
+    let mut water_builder = MeshBuilder::new();
+    for y in 0..=max_y {
+        let mut mask = [[None; 16]; 16];
+        let mut any = false;
+        for z in 0..16 {
+            for x in 0..16 {
+                if v.get(x, y, z) == WATER && v.get(x, y + 1, z) == AIR {
+                    mask[z as usize][x as usize] = Some(WATER);
+                    any = true;
+                }
+            }
+        }
+        if !any {
+            continue;
+        }
+        let yy = y as f32 + 0.4;
+        greedy_mask(&mut mask[..], |_, x, z, width, depth| {
+            let x0 = (base_x + x as i32) as f32 - 0.5;
+            let z0 = (base_z + z as i32) as f32 - 0.5;
+            let (x1, z1) = (x0 + width as f32, z0 + depth as f32);
+            let (tw, td) = (width as f32, depth as f32);
+            water_builder.quad_uv(
+                [[x0, yy, z0], [x0, yy, z1], [x1, yy, z1], [x1, yy, z0]],
+                [[0.0, 0.0], [0.0, td], [tw, td], [tw, 0.0]],
+                WHITE,
+            );
+        });
+    }
+
+    MeshOutput {
+        opaque: finish_builders(builders, true),
+        water: water_mesh(water_builder),
+    }
+}
+
+pub(super) fn water_mesh(builder: MeshBuilder) -> Vec<RawMesh> {
+    let (vertices, indices) = builder.finish();
+    if indices.is_empty() {
+        return Vec::new();
+    }
+    vec![RawMesh {
+        tex: (WATER, 0),
+        dir: 255,
+        vertices,
+        indices,
+    }]
+}
+
+/// Yuz yonune gore golge: tam detay mesh'iyle AYNI degerler (ust, alt, x, x, z, z),
+/// boylece uzak arazi yakindakiyle ayni renkte gorunur.
+const FACE_SHADE: [f32; 6] = [1.0, 0.5, 0.8, 0.8, 0.65, 0.65];
+
+pub(super) fn shade_color(face: usize) -> Color {
+    let s = FACE_SHADE[face.min(5)];
+    Color::new(s, s, s, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_mesh_is_one_buffer_with_direction_ranges() {
+        let seed = 12345;
+        let mut world = World::new(seed);
+        prepare_area(&mut world, 0, 0, 1);
+        let mesh = world.chunks[&(0, 0)].mesh.as_ref().expect("chunk mesh'i yok");
+        assert!(!mesh.opaque.is_empty());
+        // Her yon en fazla bir kez, sirali ve ust uste binmeden
+        let mut end = 0;
+        let mut last_dir = None;
+        for r in &mesh.opaque {
+            assert!(r.dir < 6, "tam detayda yon bilinmeli");
+            assert!(last_dir.map_or(true, |d| d < r.dir), "yonler sirali ve tekil olmali");
+            assert_eq!(r.start, end, "araliklar bitisik olmali");
+            assert!(r.count > 0 && r.count % 6 == 0);
+            end = r.start + r.count;
+            last_dir = Some(r.dir);
+        }
+        if let Some(w) = mesh.water {
+            assert_eq!(w.start, end, "su opak araliklarin hemen ardindan gelmeli");
+        }
+    }
+
+    /// Tek blok (dunya hucresi (x, 10, z)): mesh tam olarak [x-0.5, x+0.5] kupunu
+    /// kaplar (fizik cell_of / raycast / hedef cercevesi ile ayni) ve yan yuz
+    /// dokusunun ust satiri (v = 0) blogun ustunde. Negatif chunk'ta da.
+    #[test]
+    fn single_block_fills_its_unit_cube_and_side_texture_is_upright() {
+        for (cx, cz) in [(0, 0), (-1, -2)] {
+            let mut vol = vec![AIR; (PAD * CH * PAD) as usize];
+            let (lx, y, lz) = (5, 10, 7);
+            vol[pidx(lx, y, lz)] = STONE;
+            let out = build_full_mesh(&vol, cx, cz, CH - 1);
+            let (wx, wz) = ((cx * 16 + lx) as f32, (cz * 16 + lz) as f32);
+            let mut faces = 0;
+            for m in &out.opaque {
+                faces += 1;
+                for v in &m.vertices {
+                    let [px, py, pz] = v.pos;
+                    assert!((px - wx).abs() == 0.5 && (pz - wz).abs() == 0.5, "{:?}", v.pos);
+                    assert!((py - y as f32).abs() == 0.5);
+                    if m.dir >= 2 {
+                        // Yan yuz: ust kenarda v = 0, alt kenarda v = 1
+                        let tv = v.tex[1] as i32 - 128;
+                        assert_eq!(tv, if py > y as f32 { 0 } else { 1 }, "yon {}", m.dir);
+                        // +x yuzune bakanin solu +z: u = 0 orada (ayna yok)
+                        let tu = v.tex[0] as i32 - 128;
+                        if m.dir == 2 {
+                            assert_eq!(tu, if pz > wz { 0 } else { 1 });
+                        }
+                    }
+                }
+            }
+            assert_eq!(faces, 6);
+        }
+    }
+
+    /// Kullanicinin renkli acinimi (her hucrenin sol-ust ceyreginde beyaz
+    /// isaret) -> yon dokulari -> tek blogun mesh UV'leri: her dunya yuzunde
+    /// dogru hucre; yan yuzler disaridan bakana dik ve aynasiz; UST'te ON
+    /// kenari resmin altinda, ALT'ta ustunde; SOL / SAG one bakanin solu / sagi.
+    #[test]
+    fn net_cells_land_on_world_faces_upright_and_unmirrored() {
+        use crate::resource_packs::block_net::tests::{colored_net, face_color, px, MARK};
+        use crate::resource_packs::block_net::{face_for_dir, split_faces, NetFace};
+        let normals = [Vec3::Y, -Vec3::Y, Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z];
+        let normal_of = |f: NetFace| normals[(0..6).find(|&d| face_for_dir(d) == f).unwrap()];
+        // ON +Z'de; ona bakanin (bakis -ON) sagi SAG yuzu, solu SOL yuzu
+        assert_eq!(normal_of(NetFace::Front), Vec3::Z);
+        let right_of_viewer = (-normal_of(NetFace::Front)).cross(Vec3::Y);
+        assert_eq!(normal_of(NetFace::Right), right_of_viewer);
+        assert_eq!(normal_of(NetFace::Left), -right_of_viewer);
+        assert_eq!(normal_of(NetFace::Back), -Vec3::Z);
+
+        let n = 8;
+        let tiles = split_faces(&colored_net(n, 3 * n, 4 * n)).unwrap();
+        let mut vol = vec![AIR; (PAD * CH * PAD) as usize];
+        vol[pidx(5, 10, 7)] = FURNACE;
+        let out = build_full_mesh(&vol, 0, 0, CH - 1);
+        let center = vec3(5.0, 10.0, 7.0);
+        let mut seen = 0;
+        for m in &out.opaque {
+            let dir = m.dir as usize;
+            assert_eq!(m.tex, (FURNACE, m.dir), "her yon kendi dokusunu kullanmali");
+            let tile = tiles[dir].as_ref().unwrap();
+            let face = face_for_dir(dir);
+            // Isaretin (acinimdaki resmin sol-ust ceyregi) dokudaki yeri; ALT
+            // aynali oldugu icin orada sol-altta. Karsi ceyrek yuzun rengi.
+            let quarter = |q: u32| if q == 0 { n / 4 } else { 3 * n / 4 };
+            let (qu, qv) = [(0, 0), (0, 1), (1, 0), (1, 1)]
+                .into_iter()
+                .find(|&(a, b)| px(tile, quarter(a), quarter(b)) == MARK)
+                .expect("isaret yok");
+            assert_eq!((qu, qv), (0, if face == NetFace::Down { 1 } else { 0 }));
+            assert_eq!(px(tile, quarter(1 - qu), quarter(1 - qv)), face_color(face));
+            let uv = |q: u32| if q == 0 { 0.25 } else { 0.75 };
+            // Isaretin dunyadaki yeri (kose UV'leri 0 / 1)
+            let at = |u: f32, v: f32| {
+                m.vertices.iter().fold(Vec3::ZERO, |acc, vx| {
+                    let (cu, cv) = (vx.tex[0] as f32 - 128.0, vx.tex[1] as f32 - 128.0);
+                    acc + Vec3::from(vx.pos) * (1.0 - (u - cu).abs()) * (1.0 - (v - cv).abs())
+                })
+            };
+            let p = at(uv(qu), uv(qv)) - center;
+            let left = normal_of(NetFace::Left);
+            match face {
+                // Resmin ustu ARKA tarafta (ON altta), solu SOL tarafta
+                NetFace::Up => assert!(p.dot(normal_of(NetFace::Back)) > 0.0 && p.dot(left) > 0.0, "{p}"),
+                // Resmin ustu ON tarafta, solu SOL tarafta
+                NetFace::Down => assert!(p.dot(normal_of(NetFace::Front)) > 0.0 && p.dot(left) > 0.0, "{p}"),
+                _ => {
+                    // Yan yuz: isaret ustte ve disaridan bakanin solunda
+                    let viewer_left = -(-normals[dir]).cross(Vec3::Y);
+                    assert!(p.y > 0.0 && p.dot(viewer_left) > 0.0, "{face:?} {p}");
+                }
+            }
+            seen += 1;
+        }
+        assert_eq!(seen, 6);
+    }
+
+    /// 512'lik dunyada dunyanin tepesine kadar direk: yan yuzler 64 bloktan
+    /// uzun birlestirilmez (UV bayti tasmaz), en ustteki blogun ust yuzu var.
+    #[test]
+    fn tall_pillar_sides_are_split_and_top_is_drawn() {
+        let mut vol = vec![AIR; (PAD * CH * PAD) as usize];
+        for y in 0..CH {
+            vol[pidx(5, y, 5)] = STONE;
+        }
+        let out = build_full_mesh(&vol, 0, 0, CH - 1);
+        let mut side_total = 0.0;
+        let mut top_y = f32::MIN;
+        for m in &out.opaque {
+            for q in m.vertices.chunks(4) {
+                for v in q {
+                    assert!(v.tex[0] > 0 && v.tex[0] < 255 && v.tex[1] > 0 && v.tex[1] < 255, "UV tasti: {:?}", v.tex);
+                }
+                if m.dir >= 2 {
+                    let (lo, hi) = q.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v.pos[1]), b.max(v.pos[1])));
+                    assert!(hi - lo <= MAX_MERGE as f32);
+                    side_total += hi - lo;
+                }
+                if m.dir == 0 {
+                    top_y = top_y.max(q[0].pos[1]);
+                }
+            }
+        }
+        assert_eq!(side_total, 4.0 * CH as f32, "4 yan yuz, her biri dunyanin boyu");
+        assert_eq!(top_y, CH as f32 - 0.5);
+        // Kisa hacim (dolu kisim kadar) ayni sonucu verir: ustu hava sayilir
+        let short: Vec<u8> = vol[..(PAD * 20 * PAD) as usize].to_vec();
+        let a = build_full_mesh(&short, 0, 0, CH - 1);
+        let b = build_full_mesh(&vol[..(PAD * 20 * PAD) as usize], 0, 0, 19);
+        let count = |o: &MeshOutput| o.opaque.iter().map(|m| m.vertices.len()).sum::<usize>();
+        assert_eq!(count(&a), count(&b));
+    }
+
+    #[test]
+    fn packing_encodes_uv_atlas_and_indices() {
+        let mut b = MeshBuilder::new();
+        // 5 blokluk birlestirilmis yuz ve negatif UV'li (LOD duvari) bir yuz
+        b.quad_uv(
+            [[0.0; 3], [0.0, 1.0, 0.0], [5.0, 1.0, 0.0], [5.0, 0.0, 0.0]],
+            [[0.0, 0.0], [0.0, 1.0], [5.0, 1.0], [5.0, 0.0]],
+            Color::new(0.8, 0.8, 0.8, 1.0),
+        );
+        b.quad_uv([[0.0; 3]; 4], [[0.0, -20.0], [0.0, 3.0], [8.0, 3.0], [8.0, -20.0]], WHITE);
+        let (vertices, indices) = b.finish();
+        let packed = pack_geometry(MeshOutput {
+            opaque: vec![RawMesh { tex: (STONE, 2), dir: 2, vertices, indices }],
+            water: Vec::new(),
+        });
+        assert_eq!(std::mem::size_of::<ChunkVertex>(), 20);
+        let v = &packed.vertices;
+        assert_eq!((v[2].tex[0], v[2].tex[1]), (128 + 5, 128 + 1));
+        assert_eq!(v[4].tex[1], 128 - 20);
+        assert_eq!(v[0].color, [204, 204, 204, 255]);
+        let cell = atlas_cell((STONE, 2));
+        assert!(v.iter().all(|x| x.tex[2] == cell[0] && x.tex[3] == cell[1]));
+        match &packed.indices {
+            Indices::U16(i) => assert_eq!(i, &vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]),
+            Indices::U32(_) => panic!("kucuk mesh u16 olmali"),
+        }
+        assert_eq!(packed.opaque, vec![DrawRange { dir: 2, start: 0, count: 12 }]);
+        assert!(packed.water.is_none());
+    }
+}
