@@ -5,6 +5,20 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.8.0 ===
+
+Yeni
+- Kenar yumusatma (Ayarlar > Goruntu > AA): Kapali / FXAA / MSAA 2x / 4x / 8x.
+- Mipmap (Ayarlar > Goruntu > Mipmap): Kapali / 2 / 4 / Maks. Uzaktaki dokularin kipirdamasini azaltir.
+- Ikisi de varsayilan olarak kapali: goruntu onceki surumle ayni baslar.
+
+Degisen (en agir ayarlarda: 256 chunk + 256 LOD, Kalite)
+- RAM ~860 MB'tan ~550 MB'a indi (yaklasik %36 daha az).
+- FPS yaklasik %20-35 artti; 1% dusuk FPS de yukseldi.
+- Goruntu ayni: chunk koseleri 20 yerine 8 baytta, birebir ayni konumlarla saklaniyor.
+- Arayuz (ana ekran, envanter, sohbet, ayarlar) cok daha az cizim cagrisiyla ciziliyor; macroquad'in tuttugu bellek azaldi.
+- Yerdeki esyalar tek seferde ciziliyor.
+
 === Pre-Alpha v0.7.0 ===
 
 Yeni

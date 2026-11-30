@@ -10,24 +10,36 @@ pub use mesh::*;
 pub use target::*;
 
 const CHUNK_VERTEX: &str = r#"#version 100
-attribute vec3 position;
-// (u + 128, v + 128, atlas sutunu, atlas satiri)
-attribute vec4 tex;
-attribute vec4 color0;
+// [World-RAM] 8 bayt, dort 16 bit alan (bkz. render/mesh.rs ChunkVertex):
+// x | golge << 11 | su << 13, y | sutun << 11, z | satir << 11, (u+128) | (v+128) << 8
+attribute vec4 position;
 
 varying mediump vec2 uv;
 varying mediump vec2 cell;
 varying lowp vec4 color;
 
 uniform mat4 Projection;
+// [World-RAM] mesh kokeni (GpuMesh::origin)
+uniform vec4 Origin;
 // x: doku kenar payi, y: atlas hucre boyu (1 / izgara)
 uniform mediump vec4 Inset;
 
 void main() {
-    gl_Position = Projection * vec4(position, 1);
-    color = color0 / 255.0;
-    uv = tex.xy - 128.0;
-    cell = tex.zw * Inset.y;
+    // [World-RAM] alanlari ayir (2'nin kuvvetleriyle: tam sayi, kayipsiz)
+    vec4 hi = floor(position * (1.0 / 2048.0));
+    vec3 p = position.xyz - hi.xyz * 2048.0;
+    float water = step(4.0, hi.x);
+    float si = hi.x - 4.0 * water;
+    // Konum bit bit eskisiyle ayni (yarim blok birimi); su yuzeyi y + 0.5 - 0.1 = y + 0.4
+    vec3 world = Origin.xyz + p * 0.5;
+    world.y -= 0.1 * water;
+    gl_Position = Projection * vec4(world, 1);
+    // Golge tablosu: render/mesh.rs SHADES ile ayni sira
+    float shade = si < 0.5 ? 255.0 : (si < 1.5 ? 128.0 : (si < 2.5 ? 204.0 : 166.0));
+    color = vec4(shade, shade, shade, 255.0) / 255.0;
+    float v8 = floor(position.w * (1.0 / 256.0));
+    uv = vec2(position.w - v8 * 256.0, v8) - 128.0;
+    cell = hi.yz * Inset.y;
 }"#;
 
 const CHUNK_FRAGMENT: &str = r#"#version 100
@@ -42,13 +54,20 @@ void main() {
     // Birlestirilmis (greedy) yuzlerde doku tekrar etsin: atlas icinde fract.
     // Doku kenarindan yarim piksel iceride kal: komsu doku sizmasin.
     mediump vec2 t = fract(uv) * (1.0 - 2.0 * Inset.x) + Inset.x;
-    gl_FragColor = color * texture2D(Texture, cell + t * Inset.y);
+    // MIPMAP (Dev-A): ATLAS_SAMPLE seviyeyi fract'siz UV'den secer (dikis
+    // olmasin); tanimi atlas.rs chunk_shader_sources'ta (GLSL surumune gore).
+    // Inset.z / Inset.w: mipmap'li atlasta doku yuvanin ortasinda (bkz.
+    // BlockAtlas::shader_inset; mipmap kapaliyken 1 ve 0, eskisiyle ayni).
+    gl_FragColor = color * ATLAS_SAMPLE(Texture, cell + (Inset.w + t * Inset.z) * Inset.y,
+        uv * (Inset.z * Inset.y));
 }"#;
 
 #[repr(C)]
 struct ChunkUniforms {
     projection: Mat4,
     inset: Vec4,
+    /// [World-RAM] mesh kokeni
+    origin: Vec4,
 }
 
 /// Chunk mesh'lerini kendi pipeline'i ile, macroquad'in toplu cizicisini
@@ -57,34 +76,33 @@ pub struct ChunkRenderer {
     opaque: miniquad::Pipeline,
     /// Su: seffaf, derinlik yazmaz (arkasindaki esyalar gorunsun)
     water: miniquad::Pipeline,
+    /// MIPMAP (Dev-A): shader seviyeyi surekli UV'den secebiliyor mu
+    pub mip_ok: bool,
+    /// Shader'daki `Origin` uniform'unun yeri: mesh basina sadece o yuklenir
+    /// (-1: bulunamadi, butun uniform'lar yuklenir)
+    origin_loc: i32,
 }
 
 impl ChunkRenderer {
     pub fn new() -> Self {
         use miniquad::*;
         let ctx = unsafe { get_internal_gl() }.quad_context;
-        let shader = ctx
-            .new_shader(
-                ShaderSource::Glsl {
-                    vertex: CHUNK_VERTEX,
-                    fragment: CHUNK_FRAGMENT,
-                },
-                ShaderMeta {
-                    images: vec!["Texture".to_string()],
-                    uniforms: UniformBlockLayout {
-                        uniforms: vec![
-                            UniformDesc::new("Projection", UniformType::Mat4),
-                            UniformDesc::new("Inset", UniformType::Float4),
-                        ],
-                    },
-                },
-            )
-            .unwrap_or_else(|e| panic!("chunk shader derlenemedi: {e}"));
-        // ChunkVertex ile ayni sira ve boyut (20 bayt)
+        // MIPMAP (Dev-A): GLSL surumune gore aday shader'lar (atlas.rs);
+        // hicbiri turev desteklemezse mipmap kapali kalir (mip_ok = false).
+        let (shader, mip_ok) = new_chunk_shader(ctx, CHUNK_VERTEX, CHUNK_FRAGMENT, || ShaderMeta {
+            images: vec!["Texture".to_string()],
+            uniforms: UniformBlockLayout {
+                uniforms: vec![
+                    UniformDesc::new("Projection", UniformType::Mat4),
+                    UniformDesc::new("Inset", UniformType::Float4),
+                    UniformDesc::new("Origin", UniformType::Float4), // [World-RAM]
+                ],
+            },
+        })
+        .unwrap_or_else(|e| panic!("chunk shader derlenemedi: {e}"));
+        // [World-RAM] ChunkVertex ile ayni boyut (8 bayt)
         let attributes = [
-            VertexAttribute::new("position", VertexFormat::Float3),
-            VertexAttribute::new("tex", VertexFormat::Byte4),
-            VertexAttribute::new("color0", VertexFormat::Byte4),
+            VertexAttribute::new("position", VertexFormat::Short4),
         ];
         let blend = Some(BlendState::new(
             Equation::Add,
@@ -110,7 +128,22 @@ impl ChunkRenderer {
             ..opaque_params
         };
         let water = ctx.new_pipeline(&[BufferLayout::default()], &attributes, shader, water_params);
-        ChunkRenderer { opaque, water }
+
+        // Origin uniform'unun yeri bir kez (acilista) sorulur
+        ctx.apply_pipeline(&opaque);
+        let mut program = 0i32;
+        unsafe { gl::glGetIntegerv(GL_CURRENT_PROGRAM, &mut program) };
+        let origin_loc = if program > 0 {
+            unsafe { gl::glGetUniformLocation(program as u32, c"Origin".as_ptr() as *const _) }
+        } else {
+            -1
+        };
+        ChunkRenderer {
+            opaque,
+            water,
+            mip_ok,
+            origin_loc,
+        }
     }
 
     /// Mesh'leri sahne hedefine hemen cizer. `clear_background`'dan SONRA,
@@ -135,14 +168,11 @@ impl ChunkRenderer {
         }
         ctx.apply_viewport(0, 0, size.0 as i32, size.1 as i32);
         ctx.apply_scissor_rect(0, 0, size.0 as i32, size.1 as i32);
-        let uniforms = ChunkUniforms {
+        let mut uniforms = ChunkUniforms {
+            origin: Vec4::ZERO, // [World-RAM] mesh basina (asagida)
             projection: view_proj,
-            inset: vec4(
-                0.5 / atlas.tile_px.max(1) as f32,
-                1.0 / atlas.grid.max(1) as f32,
-                0.0,
-                0.0,
-            ),
+            // MIPMAP (Dev-A): z/w = dokunun yuvadaki boyu / kenar boslugu
+            inset: atlas.shader_inset(),
         };
         let tex = atlas.texture.raw_miniquad_id();
         let is_gl = matches!(ctx.info().backend, miniquad::Backend::OpenGl);
@@ -159,17 +189,33 @@ impl ChunkRenderer {
                 unsafe { miniquad::gl::glDepthMask(0) };
             }
             ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
-            // Ayni mesh'in araliklari arka arkaya: tampon sadece degisince baglanir
-            let mut bound: Option<(miniquad::BufferId, miniquad::BufferId)> = None;
-            for item in items {
-                let Some(buffers) = item.mesh.buffers else {
+            // Ayni mesh'in araliklari arka arkaya: tampon sadece degisince baglanir.
+            // NOT: mesh basina kendi VAO'su (glBindVertexArray) denendi; NVIDIA
+            // surucusunde attribute'lari yeniden baglamaktan YAVAS cikti.
+            let mut rest = items;
+            while let Some(first) = rest.first() {
+                // Ayni mesh'in arka arkaya gelen araliklari bir grup
+                let n = rest.iter().take_while(|i| std::ptr::eq(i.mesh, first.mesh)).count();
+                let (group, tail) = rest.split_at(n);
+                rest = tail;
+                let Some(buffers) = first.mesh.buffers else {
                     continue;
                 };
-                if bound != Some(buffers) {
-                    ctx.apply_bindings_from_slice(&[buffers.0], buffers.1, &[tex]);
-                    bound = Some(buffers);
+                ctx.apply_bindings_from_slice(&[buffers.0], buffers.1, &[tex]);
+                // [World-RAM] vertex konumlari mesh kokune gore
+                let o = first.mesh.origin;
+                if self.origin_loc >= 0 && is_gl {
+                    // Ayni program bagli: sadece Origin (matris ve Inset degismez)
+                    unsafe { miniquad::gl::glUniform4f(self.origin_loc, o[0], o[1], o[2], 0.0) };
+                } else {
+                    uniforms.origin = vec4(o[0], o[1], o[2], 0.0);
+                    ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
                 }
-                ctx.draw(item.start as i32, item.count as i32, 1);
+                // NOT: glMultiDrawElements (grup basina tek cagri) denendi; NVIDIA'da
+                // islemci suresi azalmadi, sadece bekleme yer degistirdi.
+                for item in group {
+                    ctx.draw(item.start as i32, item.count as i32, 1);
+                }
             }
             if is_water && is_gl {
                 // Geri ac: yoksa sonraki karede derinlik tamponu temizlenmez
@@ -179,6 +225,8 @@ impl ChunkRenderer {
         ctx.end_render_pass();
     }
 }
+
+const GL_CURRENT_PROGRAM: u32 = 0x8B8D;
 
 /// Gercek frustum culling: kamera matrisinden 6 duzlem.
 /// Eski kod sadece kameranin tam arkasindaki ~50 derecelik koniyi atiyordu,

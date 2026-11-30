@@ -34,6 +34,10 @@ pub struct Settings {
     pub leaf_quality: usize,
     pub water_quality: usize,
     pub graphics_quality: usize,
+    /// Kenar yumusatma (render::AA_NAMES sirasi: Kapali, FXAA, MSAA 2x/4x/8x)
+    pub anti_aliasing: usize,
+    /// Blok dokusu mipmap'i (render::MIPMAP_NAMES sirasi: Kapali, 2, 4, Maks)
+    pub mipmap: usize,
     pub frustum_culling: bool,
     pub backface_culling: bool,
     pub occlusion_culling: bool,
@@ -80,6 +84,8 @@ impl Settings {
             leaf_quality: 1,
             water_quality: 1,
             graphics_quality: 1,
+            anti_aliasing: crate::render::AA_DEFAULT,
+            mipmap: crate::render::MIPMAP_DEFAULT,
             frustum_culling: false,
             backface_culling: false,
             occlusion_culling: false,
@@ -163,6 +169,16 @@ impl Settings {
                         "graphics_quality" => {
                             if let Ok(i) = v.parse::<usize>() {
                                 s.graphics_quality = i.min(2);
+                            }
+                        }
+                        "anti_aliasing" => {
+                            if let Some(i) = parse_choice(v, crate::render::AA_MAX) {
+                                s.anti_aliasing = i;
+                            }
+                        }
+                        "mipmap" => {
+                            if let Some(i) = parse_choice(v, crate::render::MIPMAP_MAX) {
+                                s.mipmap = i;
                             }
                         }
                         "frustum_culling" => s.frustum_culling = v == "1",
@@ -285,6 +301,10 @@ impl Settings {
             s.lod_enabled = b.lod > 0;
             s.lod_distance = b.lod.clamp(MIN_LOD_DISTANCE, MAX_LOD_DISTANCE);
             s.graphics_quality = b.quality;
+            // Onceki olcumlerle karsilastirilabilsin: kenar yumusatma ve mipmap
+            // kapali; --bench-max en yuksegini acar.
+            s.anti_aliasing = if b.max { crate::render::AA_MAX } else { 0 };
+            s.mipmap = if b.max { crate::render::MIPMAP_MAX } else { 0 };
             s.chunk_loading = 2;
             s.particles = true;
             s.leaf_quality = 1;
@@ -337,6 +357,10 @@ impl Settings {
         text.push_str(&format!(
             "voice_volume={}\nmic_sensitivity={}\nentity_distance={}\n",
             self.voice_volume, self.mic_sensitivity, self.entity_distance
+        ));
+        text.push_str(&format!(
+            "anti_aliasing={}\nmipmap={}\n",
+            self.anti_aliasing, self.mipmap
         ));
         let _ = std::fs::write(Settings::path(), text);
     }
@@ -475,4 +499,27 @@ pub fn binding_key(settings: &Settings, action: usize) -> KeyCode {
         settings.sprint,
         settings.drop,
     ][action]
+}
+
+/// Secenekli ayar (0..=max): bozuk deger yok sayilir, buyuk deger en yuksege
+/// indirilir (eski / elle duzenlenmis ayar dosyasi oyunu bozmasin).
+pub fn parse_choice(value: &str, max: usize) -> Option<usize> {
+    value.trim().parse::<usize>().ok().map(|i| i.min(max))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::{AA_MAX, MIPMAP_MAX};
+
+    #[test]
+    fn choice_settings_parse_and_clamp() {
+        assert_eq!(parse_choice("0", AA_MAX), Some(0));
+        assert_eq!(parse_choice(" 3 ", AA_MAX), Some(3));
+        assert_eq!(parse_choice("99", AA_MAX), Some(AA_MAX));
+        assert_eq!(parse_choice("7", MIPMAP_MAX), Some(MIPMAP_MAX));
+        assert_eq!(parse_choice("-1", MIPMAP_MAX), None);
+        assert_eq!(parse_choice("abc", MIPMAP_MAX), None);
+        assert_eq!(parse_choice("", AA_MAX), None);
+    }
 }

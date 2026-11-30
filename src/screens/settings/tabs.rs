@@ -4,6 +4,7 @@ use super::{
     display_columns, right_row_y, tips, Hover, SettingsAction, SettingsScreen, TAB_CULLING,
 };
 use crate::display::{apply_display, resolution_label, DISPLAY_MODE_NAMES};
+use crate::render::{AA_MAX, AA_NAMES, MIPMAP_MAX, MIPMAP_NAMES};
 use crate::resource_packs::ResourcePack;
 use crate::settings::{binding_key, key_name, Settings, MAX_FOV, MAX_VOICE_VOLUME, MIN_FOV};
 use crate::theme;
@@ -95,6 +96,10 @@ impl SettingsScreen {
             tips::GRAPHICS_QUALITY,
         );
         hover.track(mouse, right_x, right_y(3.0), panel_w, 48.0, tips::VSYNC);
+        // Kenar yumusatma ve mipmap: son satirda yan yana iki yarim dugme
+        let half_w = (panel_w - 8.0) / 2.0;
+        hover.track(mouse, right_x, right_y(5.0), half_w, 48.0, tips::ANTI_ALIASING);
+        hover.track(mouse, right_x + half_w + 8.0, right_y(5.0), half_w, 48.0, tips::MIPMAP);
         hover.track(
             mouse,
             right_x,
@@ -322,6 +327,25 @@ impl SettingsScreen {
             clicked,
         ) {
             settings.vsync = !settings.vsync;
+            settings.request_save();
+        }
+
+        let aa_label = format!("AA: {}", AA_NAMES[settings.anti_aliasing.min(AA_MAX)]);
+        if button(&aa_label, right_x, right_y(5.0), half_w, 48.0, mouse, clicked) {
+            settings.anti_aliasing = (settings.anti_aliasing + 1) % (AA_MAX + 1);
+            settings.request_save();
+        }
+        let mip_label = format!("Mipmap: {}", MIPMAP_NAMES[settings.mipmap.min(MIPMAP_MAX)]);
+        if button(
+            &mip_label,
+            right_x + half_w + 8.0,
+            right_y(5.0),
+            half_w,
+            48.0,
+            mouse,
+            clicked,
+        ) {
+            settings.mipmap = (settings.mipmap + 1) % (MIPMAP_MAX + 1);
             settings.request_save();
         }
 

@@ -83,19 +83,8 @@ impl App {
             theme::draw_backdrop(get_time() as f32);
             return;
         }
-        if let Some(texture) = self.gfx.scene_target.texture() {
-            draw_texture_ex(
-                texture,
-                0.0,
-                0.0,
-                WHITE,
-                DrawTextureParams {
-                    dest_size: Some(vec2(screen_width(), screen_height())),
-                    flip_y: true,
-                    ..Default::default()
-                },
-            );
-        }
+        // Sahne ekrana: MSAA indirme / FXAA (Dev-A, render/target.rs)
+        self.gfx.scene_target.present();
         let full_screen = |color: Color| {
             draw_rectangle(0.0, 0.0, screen_width(), screen_height(), color);
         };

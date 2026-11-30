@@ -104,8 +104,8 @@ const QUALITY_SCALES: [f32; 3] = [0.75, 1.0, 2.0];
 /// HER ayri cizim icin bu boyutta bir GPU tamponu acar ve hic geri vermez
 /// (65 bin vertex'te cizim basina ~2.8 MB; dahili ekran kartinda sistem RAM'i).
 /// Tek seferde bundan buyuk geometri gonderen karakter cizici kendini boler.
-pub const MAX_DRAW_VERTICES: usize = 16_384;
-const MAX_DRAW_INDICES: usize = 24_576;
+pub const MAX_DRAW_VERTICES: usize = 4096;
+const MAX_DRAW_INDICES: usize = 6144;
 /// Kamera yakin duzlemi. 0.01 derinlik hassasiyetini uzakta cokertiyordu.
 const CAMERA_NEAR: f32 = 0.1;
 

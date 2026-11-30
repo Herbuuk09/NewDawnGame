@@ -73,6 +73,14 @@ pub mod tips {
     pub const GRAPHICS_QUALITY: &str = "3B sahnenin iç çizim ölçeği. Performans: 0.75x (hızlı, biraz bulanık). \
         Dengeli: 1x. Kalite: 2x supersampling, pürüzsüz kenarlar ama ekran kartına çok ağır \
         (4K üstü ekranda 1.5x).";
+    pub const ANTI_ALIASING: &str = "Kenar yumuşatma (AA): blok ve dağ kenarlarındaki merdiven görüntüsünü azaltır. \
+        FXAA: çok hafif, kenarları biraz yumuşatır. \
+        MSAA 2x / 4x / 8x: kenarları gerçekten pürüzsüzleştirir, dokuları bulanıklaştırmaz; \
+        arttıkça ekran kartı yükü ve video belleği artar. Grafik kalitesi Kalite iken supersampling zaten kenarları \
+        yumuşattığı için MSAA daha az örnekle aynı sonucu verir. Ekran kartı desteklemiyorsa desteklediği en yüksek değer kullanılır.";
+    pub const MIPMAP: &str = "Mipmap: uzaktaki blokların dokularını küçültülmüş kopyalarından çizer. \
+        Uzak arazideki kumlanma ve titreşimi giderir; ekran kartı yükünü arttırmaz, çoğu zaman azaltır. \
+        Değer, kullanılan küçültme seviyesi sayısıdır (Maks: doku tek piksele inene kadar).";
     pub const VSYNC: &str = "Kare hızını monitörün yenileme hızına eşitler, ekran yırtılmasını önler; \
         biraz gecikme ekleyebilir. Değişiklik oyun yeniden başlatılınca uygulanır.";
     pub const CULLING_TAB: &str = "Culling sekmesini açar: görünmeyen chunk ve yüzeylerin çizilmemesini \
@@ -116,7 +124,7 @@ pub mod tips {
     pub fn all() -> Vec<&'static str> {
         let mut v = vec![
             VIEW_DISTANCE, LOD, LOD_DISTANCE, LOD_DISTANCE_OFF, FPS_LIMIT, DISPLAY_MODE, RESOLUTION,
-            GRAPHICS_QUALITY, VSYNC, CULLING_TAB, FRUSTUM, BACKFACE, OCCLUSION, CHUNK_LOADING,
+            GRAPHICS_QUALITY, ANTI_ALIASING, MIPMAP, VSYNC, CULLING_TAB, FRUSTUM, BACKFACE, OCCLUSION, CHUNK_LOADING,
             PARTICLES, LEAF_QUALITY, WATER_QUALITY, FOV, PACK, BINDING_HOW, VOICE_VOLUME,
             MIC_SENSITIVITY,
         ];
@@ -209,6 +217,9 @@ impl SettingsScreen {
         clicked: bool,
     ) -> SettingsAction {
         let mut action = SettingsAction::None;
+        // Yazilar biriktirilip tek seferde cizilir (daha az cizim cagrisi ve
+        // macroquad tamponu); ipucundan once bitirilir, ipucu her seyin ustunde kalsin.
+        theme::begin_text_batch();
         let (packs, selected_pack_idx, resolution_list, show_world) = (
             view.packs,
             view.selected_pack,
@@ -263,6 +274,7 @@ impl SettingsScreen {
         if button("Geri", bx, screen_height() - 82.0, bw, 52.0, mouse, clicked) {
             action = SettingsAction::Back;
         }
+        theme::end_text_batch();
         // Ipucu en sonda: her seyin ustunde. Surgu suruklenirken ya da tus
         // beklenirken gosterilmez.
         let tip = hover
@@ -292,7 +304,7 @@ mod tests {
     #[test]
     fn every_tooltip_is_non_empty_and_renderable() {
         let all = tips::all();
-        assert_eq!(all.len(), 30);
+        assert_eq!(all.len(), 32);
         for tip in all {
             assert!(!tip.trim().is_empty());
             // Her harf oyun fontunda olmali (yoksa kutu cizilir)

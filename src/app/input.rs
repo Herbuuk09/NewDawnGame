@@ -69,7 +69,10 @@ impl App {
             ((base_h * scale).round() as u32).clamp(180, 8192),
         );
         // 3B sahne her zaman 32-bit derinlikli kendi hedefimize cizilir.
-        self.gfx.scene_target.ensure(target_size.0, target_size.1);
+        // Kenar yumusatma (MSAA hedefi) ve atlas mipmap'i: degismediyse bir sey yapmaz.
+        self.gfx.scene_target.ensure(target_size.0, target_size.1, s.anti_aliasing, scale);
+        let mip_ok = self.gfx.chunk_renderer.mip_ok;
+        self.gfx.textures.atlas.sync_mipmaps(s.mipmap, mip_ok);
 
         // Tam detay yaricapi + (LOD aciksa) dusuk detayli ek halka.
         // Launcher'da secilen RAM miktari yukleme mesafesini sinirlar; tam detay

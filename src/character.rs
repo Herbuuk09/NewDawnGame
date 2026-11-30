@@ -548,60 +548,153 @@ pub fn block_cube_textures(textures: &HashMap<(u8, u8), Texture2D>, id: u8) -> O
 /// elde / yerde dunyadaki gibi gorunur. Ayni dokuyu kullanan ardisik yuzler
 /// tek cizimde gider.
 pub fn draw_block_cube_faces(center: Vec3, size: Vec3, textures: [&Texture2D; CUBE_FACES], color: Color) {
+    let mut batch = CubeBatch::new();
+    batch.block_cube(&Mat4::IDENTITY, center, size, textures, color);
+}
+
+/// Kup yuzlerinin koseleri ve UV'leri (`draw_block_cube_faces` sirasi)
+fn block_cube_corners(center: Vec3, size: Vec3) -> [([Vec3; 4], [[f32; 2]; 4]); CUBE_FACES] {
     let (min, max) = (center - size * 0.5, center + size * 0.5);
     const SIDE_UV: [[f32; 2]; 4] = [[1.0, 1.0], [1.0, 0.0], [0.0, 0.0], [0.0, 1.0]];
     const TOP_UV: [[f32; 2]; 4] = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
     const BOTTOM_UV: [[f32; 2]; 4] = [[0.0, 1.0], [0.0, 0.0], [1.0, 0.0], [1.0, 1.0]];
-    let faces: [([Vec3; 4], [[f32; 2]; 4]); CUBE_FACES] = [
+    [
         ([vec3(max.x, min.y, min.z), vec3(max.x, max.y, min.z), vec3(max.x, max.y, max.z), vec3(max.x, min.y, max.z)], SIDE_UV),
         ([vec3(min.x, min.y, max.z), vec3(min.x, max.y, max.z), vec3(min.x, max.y, min.z), vec3(min.x, min.y, min.z)], SIDE_UV),
         ([vec3(min.x, max.y, min.z), vec3(min.x, max.y, max.z), vec3(max.x, max.y, max.z), vec3(max.x, max.y, min.z)], TOP_UV),
         ([vec3(min.x, min.y, max.z), vec3(min.x, min.y, min.z), vec3(max.x, min.y, min.z), vec3(max.x, min.y, max.z)], BOTTOM_UV),
         ([vec3(max.x, min.y, max.z), vec3(max.x, max.y, max.z), vec3(min.x, max.y, max.z), vec3(min.x, min.y, max.z)], SIDE_UV),
         ([vec3(min.x, min.y, min.z), vec3(min.x, max.y, min.z), vec3(max.x, max.y, min.z), vec3(max.x, min.y, min.z)], SIDE_UV),
-    ];
-    let mut vertices: Vec<Vertex> = Vec::with_capacity(24);
-    let mut indices: Vec<u16> = Vec::with_capacity(36);
-    for (i, (corners, uv)) in faces.iter().enumerate() {
-        let base = vertices.len() as u16;
-        for k in 0..4 {
-            vertices.push(Vertex::new2(corners[k], vec2(uv[k][0], uv[k][1]), color));
+    ]
+}
+
+/// Kup biriktirici: yuzler dokularina gore toplanir, koseler CPU'da
+/// donusturulur (model matrisi yok). Boylece yerdeki butun esyalar doku
+/// basina TEK cizimde gider; eskiden esya / kopya / yuz grubu basina ayri
+/// cizim vardi ve macroquad her ayri cizim icin hic geri vermedigi bir GPU
+/// tamponu acar (bkz. main.rs MAX_DRAW_VERTICES). Birakilinca (ya da
+/// `flush`) cizer.
+pub struct CubeBatch {
+    /// (doku, koseler, indeksler); None = dokusuz (duz renk)
+    parts: Vec<(Option<Texture2D>, Vec<Vertex>, Vec<u16>)>,
+}
+
+impl CubeBatch {
+    pub fn new() -> Self {
+        CubeBatch { parts: Vec::new() }
+    }
+
+    /// Bu dokunun biriktirme kovasi; dolmak uzereyse once cizilir
+    fn part(&mut self, texture: Option<&Texture2D>, verts: usize) -> &mut (Option<Texture2D>, Vec<Vertex>, Vec<u16>) {
+        let i = match self.parts.iter().position(|p| p.0.as_ref() == texture) {
+            Some(i) => i,
+            None => {
+                self.parts.push((texture.cloned(), Vec::new(), Vec::new()));
+                self.parts.len() - 1
+            }
+        };
+        if self.parts[i].1.len() + verts > crate::MAX_DRAW_VERTICES - 64 {
+            Self::draw_part(&mut self.parts[i]);
         }
-        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-        // Sonraki yuz baska dokuysa (ya da son yuzse) biriken yuzleri ciz
-        if textures.get(i + 1).map_or(true, |next| *next != textures[i]) {
-            draw_mesh(&Mesh {
-                vertices: std::mem::take(&mut vertices),
-                indices: std::mem::take(&mut indices),
-                texture: Some(textures[i].clone()),
-            });
+        &mut self.parts[i]
+    }
+
+    fn draw_part(p: &mut (Option<Texture2D>, Vec<Vertex>, Vec<u16>)) {
+        if p.2.is_empty() {
+            return;
+        }
+        let mesh = Mesh {
+            vertices: std::mem::take(&mut p.1),
+            indices: std::mem::take(&mut p.2),
+            texture: p.0.clone(),
+        };
+        draw_mesh(&mesh);
+        p.1 = mesh.vertices;
+        p.2 = mesh.indices;
+        p.1.clear();
+        p.2.clear();
+    }
+
+    fn quad(&mut self, texture: Option<&Texture2D>, m: &Mat4, corners: [Vec3; 4], uv: [[f32; 2]; 4], color: Color) {
+        let (_, v, i) = self.part(texture, 4);
+        let base = v.len() as u16;
+        for k in 0..4 {
+            v.push(Vertex::new2(m.transform_point3(corners[k]), vec2(uv[k][0], uv[k][1]), color));
+        }
+        i.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
+    /// Yuz basina dokulu kup (`draw_block_cube_faces` ile ayni geometri / UV)
+    pub fn block_cube(&mut self, m: &Mat4, center: Vec3, size: Vec3, textures: [&Texture2D; CUBE_FACES], color: Color) {
+        for (f, (corners, uv)) in block_cube_corners(center, size).into_iter().enumerate() {
+            self.quad(Some(textures[f]), m, corners, uv, color);
+        }
+    }
+
+    /// Dokusuz duz renkli kup (macroquad `draw_cube(.., None, ..)` ile ayni yuzler)
+    pub fn color_cube(&mut self, m: &Mat4, center: Vec3, size: Vec3, color: Color) {
+        let (min, max) = (center - size * 0.5, center + size * 0.5);
+        const UV: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let faces = [
+            [vec3(min.x, min.y, max.z), vec3(max.x, min.y, max.z), vec3(max.x, max.y, max.z), vec3(min.x, max.y, max.z)],
+            [vec3(min.x, min.y, min.z), vec3(max.x, min.y, min.z), vec3(max.x, max.y, min.z), vec3(min.x, max.y, min.z)],
+            [vec3(min.x, max.y, min.z), vec3(min.x, max.y, max.z), vec3(max.x, max.y, max.z), vec3(max.x, max.y, min.z)],
+            [vec3(min.x, min.y, min.z), vec3(min.x, min.y, max.z), vec3(max.x, min.y, max.z), vec3(max.x, min.y, min.z)],
+            [vec3(max.x, min.y, min.z), vec3(max.x, max.y, min.z), vec3(max.x, max.y, max.z), vec3(max.x, min.y, max.z)],
+            [vec3(min.x, min.y, min.z), vec3(min.x, max.y, min.z), vec3(min.x, max.y, max.z), vec3(min.x, min.y, max.z)],
+        ];
+        for corners in faces {
+            self.quad(None, m, corners, UV, color);
+        }
+    }
+
+    /// Biriken her seyi cizer (dokulara gore, ilk gorulme sirasiyla)
+    pub fn flush(&mut self) {
+        for p in &mut self.parts {
+            Self::draw_part(p);
         }
     }
 }
+
+impl Drop for CubeBatch {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
 // ======================= ELDEKI ESYA =======================
 /// `m` donusumunde (orijin = esyanin merkezi) eldeki esyayi cizer
 pub fn draw_held_item(m: Mat4, id: u8, textures: &HashMap<(u8, u8), Texture2D>, scale: f32) {
+    // Donusum GPU'da (model matrisi): kenar pikselleri eskisiyle birebir ayni
     unsafe {
         get_internal_gl().quad_gl.push_model_matrix(m * Mat4::from_scale(Vec3::splat(scale)));
     }
+    let mut batch = CubeBatch::new();
+    add_held_item(&mut batch, id, textures);
+    batch.flush();
+    unsafe {
+        get_internal_gl().quad_gl.pop_model_matrix();
+    }
+}
+
+/// Eldeki esyayi (esya merkezi orijinde) biriktiriciye ekler
+fn add_held_item(batch: &mut CubeBatch, id: u8, textures: &HashMap<(u8, u8), Texture2D>) {
+    let m = Mat4::IDENTITY;
     if is_tool_or_item(id) {
         let color = face_color(id, 1, 1.0, 1.0);
         if id == WOODEN_PICKAXE {
             // Sap ileri dogru, bas ustte
-            draw_cube(vec3(0.0, 0.0, 0.0), vec3(0.06, 0.06, 0.45), None, color);
-            draw_cube(vec3(0.0, 0.04, 0.2), vec3(0.36, 0.07, 0.07), None, Color::new(0.72, 0.53, 0.28, 1.0));
+            batch.color_cube(&m, vec3(0.0, 0.0, 0.0), vec3(0.06, 0.06, 0.45), color);
+            batch.color_cube(&m, vec3(0.0, 0.04, 0.2), vec3(0.36, 0.07, 0.07), Color::new(0.72, 0.53, 0.28, 1.0));
         } else {
-            draw_cube(Vec3::ZERO, vec3(0.06, 0.24, 0.28), None, color);
+            batch.color_cube(&m, Vec3::ZERO, vec3(0.06, 0.24, 0.28), color);
         }
     } else {
         let size = Vec3::splat(0.3);
         match block_cube_textures(textures, id) {
-            Some(t) => draw_block_cube_faces(Vec3::ZERO, size, t, WHITE),
-            None => draw_cube(Vec3::ZERO, size, None, face_color(id, 1, 1.0, 1.0)),
+            Some(t) => batch.block_cube(&m, Vec3::ZERO, size, t, WHITE),
+            None => batch.color_cube(&m, Vec3::ZERO, size, face_color(id, 1, 1.0, 1.0)),
         }
-    }
-    unsafe {
-        get_internal_gl().quad_gl.pop_model_matrix();
     }
 }
 

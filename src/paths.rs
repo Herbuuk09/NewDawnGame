@@ -22,7 +22,7 @@ pub struct LaunchArgs {
 
 /// `--bench <sn> --bench-out <dosya> [--bench-view N] [--bench-lod N] [--bench-quality 0..2]
 /// [--bench-shot world|inventory|back|front|settings|outline] [--bench-survival]
-/// [--bench-shot-at <sn>]`
+/// [--bench-shot-at <sn>] [--bench-max]`
 /// Sabit bir dunyada sabit bir rotada ucar, FPS ve RAM'i dosyaya yazip cikar.
 /// Hicbir sey kaydetmez (ayar, dunya, logo).
 #[derive(Clone)]
@@ -50,6 +50,10 @@ pub struct BenchArgs {
     /// `--bench-shot-at <sn>`: ekran goruntusunun alinacagi saniye (uzak arazinin
     /// yuklenmesini beklemek icin; varsayilan isinma icinde)
     pub shot_at: Option<f32>,
+    /// `--bench-max`: en agir ayarlar (gorus/LOD 256, kalite 2, FOV 90, goruntu
+    /// 40. sn; yaprak/su kalitesi ve parcaciklar zaten en yuksekte). Tek basina
+    /// `--bench 45` yerine de gecer. Eski bayraklar aynen calisir.
+    pub max: bool,
 }
 
 /// Olcumde ekran goruntusunun neyi gosterecegi (gorsel kontrol)
@@ -101,6 +105,7 @@ pub fn launch_args() -> &'static LaunchArgs {
             survival: false,
             outline: false,
             shot_at: None,
+            max: false,
         };
         let mut it = std::env::args().skip(1);
         while let Some(arg) = it.next() {
@@ -140,6 +145,7 @@ pub fn launch_args() -> &'static LaunchArgs {
                 "--bench-map" => bench.map = true,
                 "--bench-structure" => bench.structure = true,
                 "--bench-survival" => bench.survival = true,
+                "--bench-max" => bench.max = true,
                 "--bench-shot-at" => bench.shot_at = it.next().and_then(|v| v.parse::<f32>().ok()),
                 "--bench-shot" => {
                     match it.next() {
@@ -162,6 +168,14 @@ pub fn launch_args() -> &'static LaunchArgs {
                 }
                 _ => {}
             }
+        }
+        if bench.max {
+            bench.view = crate::MAX_VIEW_DISTANCE;
+            bench.lod = crate::MAX_LOD_DISTANCE;
+            bench.quality = 2;
+            bench.fov = 90.0;
+            bench.shot_at = bench.shot_at.or(Some(40.0));
+            bench_secs = bench_secs.or(Some(45.0));
         }
         if let Some(secs) = bench_secs {
             bench.seconds = secs.clamp(5.0, 600.0);
@@ -208,12 +222,14 @@ pub fn ram_limited_distances(view: i32, lod: i32, lod_enabled: bool, detail_r: i
     }
 }
 
-/// Tahmini bellek (MB): tam detay chunk ~0.3 MB (mesh + yakinda blok verisi),
-/// LOD chunk'i seviyesine gore (bolge mesh'i + surucunun kopyasi; olculen:
-/// 64 + 64 ~220 MB, 256 + 256 ~590 MB halka). Her LOD seviyesinde hucre 4 kat
-/// buyur, chunk basina geometri kabaca 3-4 kat azalir.
+/// Tahmini bellek (MB): tam detay chunk ~0.1 MB (mesh + yakinda blok verisi),
+/// LOD chunk'i seviyesine gore (bolge mesh'i + surucunun kopyasi: surucu her
+/// GPU tamponunu RAM'de ~2 kat tutar). Vertex 20 -> 8 bayt ve ortak indeks
+/// tamponundan sonra geometri eskisinin ~%35'i (olculen, kalite 2: 256 + 256
+/// toplam ~560 MB, dunya disi ~320 MB). Her LOD seviyesinde hucre 4 kat buyur,
+/// chunk basina geometri kabaca 3-4 kat azalir.
 pub fn ram_cost_mb(view: i32, lod: i32, lod_enabled: bool, detail_r: i32) -> f32 {
-    const LOD_MB: [f32; 5] = [0.3, 0.02, 0.006, 0.002, 0.0004];
+    const LOD_MB: [f32; 5] = [0.1, 0.007, 0.0021, 0.0007, 0.00014];
     let full = std::f32::consts::PI * ((view + 3) * (view + 3)) as f32 * LOD_MB[0];
     if !lod_enabled {
         return full;
@@ -280,15 +296,16 @@ mod tests {
 
     #[test]
     fn ram_budget_shortens_horizon_first() {
-        // 720p (tam detay 19): 256 + 256 (ekrana gore 19 + 493) olculen ~1 GB, 2 GB'a sigar
+        // 720p (tam detay 19): 256 + 256 (ekrana gore 19 + 493) olculen ~560 MB
+        // (dunya ~240 MB + sabit pay), 2 GB'a rahat sigar
         let cost = ram_cost_mb(19, 493, true, 19);
-        assert!(cost > 600.0 && cost < 1400.0, "{cost}");
+        assert!(cost > 150.0 && cost < 500.0, "{cost}");
         assert_eq!(fit_to_ram(19, 493, true, 19, 2048), (19, 493));
         // Az RAM: once ufuk kisalir, tam detay korunur
-        let (v, l) = fit_to_ram(19, 493, true, 19, 1024);
+        let (v, l) = fit_to_ram(19, 493, true, 19, 512);
         assert_eq!(v, 19);
         assert!(l < 493 && l >= 19, "{l}");
-        assert!(ram_cost_mb(v, l, true, 19) <= 1024.0 - 300.0);
+        assert!(ram_cost_mb(v, l, true, 19) <= 512.0 - 300.0);
         // Cok az RAM: ikisi de kisalir ama sifira inmez
         let (v, l) = fit_to_ram(19, 493, true, 19, 128);
         assert!(v >= 2 && l >= 1 && v < 19);

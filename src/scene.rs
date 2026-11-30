@@ -105,10 +105,8 @@ pub fn draw_chunks(
         if !c.has_mesh() {
             continue;
         }
-        // Yerini hazir bir uzak bolge mesh'i aldiysa (silinmeyi bekliyor) cizme
-        if world.region_covers(cx, cz) {
-            continue;
-        }
+        // Ucuz testler once (uzaklik, frustum, occlusion); bolge aramalari
+        // (iki HashMap aramasi) sadece onlardan gecen chunk'lar icin
         let dx = cx - center.0;
         let dz = cz - center.1;
         if dx * dx + dz * dz > radius_sq {
@@ -128,6 +126,10 @@ pub fn draw_chunks(
         if culling.occlusion && occluded.contains(&(cx, cz)) {
             continue;
         }
+        // Yerini hazir bir uzak bolge mesh'i aldiysa (silinmeyi bekliyor) cizme
+        if world.region_covers(cx, cz) {
+            continue;
+        }
         stats.chunks += 1;
         stats.lod_counts[(c.mesh_lod as usize).min(3)] += 1;
         let ddx = cx as f32 * 16.0 - cam_x;
@@ -141,9 +143,6 @@ pub fn draw_chunks(
         let Some(mesh) = r.mesh.as_ref() else {
             continue;
         };
-        if world.region_replaced(rk) {
-            continue;
-        }
         let (rx, rz) = (rk.0, rk.1);
         let size = region_span(rk) as f32 * 16.0;
         let (x0, z0) = (rx as f32 * size, rz as f32 * size);
@@ -153,6 +152,9 @@ pub fn draw_chunks(
             if !frustum.aabb_visible(min, max) {
                 continue;
             }
+        }
+        if world.region_replaced(rk) {
+            continue;
         }
         stats.regions += 1;
         let ddx = x0 + size * 0.5 - camera.x;

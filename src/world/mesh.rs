@@ -1,57 +1,51 @@
 use super::*;
 
 // ======================= MESH URETIMI =======================
-/// Bir chunk'in butun parcalarini tek vertex/indeks dizisine paketler (arka plan
+/// Bir chunk'in butun parcalarini tek vertex dizisine paketler (arka plan
 /// iscisinde calisir; ana thread'e kopyalanacak bir sey kalmaz):
 ///  * her vertex'e dokusunun atlas hucresini yazar,
 ///  * opak parcalari yone gore siralar: her yon tek bir aralik olur, cizimde
 ///    gorunen komsu yonler tek cagriyla cizilir,
-///  * su en sona, kendi araligina gider,
-///  * 65535 vertex'e kadar u16 indeks kullanir (yari bellek).
+///  * su en sona, kendi araligina gider.
+/// Indeks dizisi yok: vertex'ler dortgen dortgen sirali, GPU'da butun mesh'ler
+/// ortak dortgen indekslerini kullanir (bkz. render::QUAD_INDICES).
 pub fn pack_geometry(output: MeshOutput) -> PackedGeometry {
     let MeshOutput { mut opaque, water } = output;
     opaque.sort_by_key(|m| m.dir);
     let total: usize = opaque.iter().chain(water.iter()).map(|m| m.vertices.len()).sum();
-    let index_total: usize = opaque.iter().chain(water.iter()).map(|m| m.indices.len()).sum();
     let mut vertices: Vec<ChunkVertex> = Vec::with_capacity(total);
-    let mut indices: Vec<u32> = Vec::with_capacity(index_total);
     let mut ranges: Vec<DrawRange> = Vec::new();
-    let append = |raw: RawMesh, vertices: &mut Vec<ChunkVertex>, indices: &mut Vec<u32>| -> u32 {
+    let origin = mesh_origin(opaque.iter().chain(water.iter()).flat_map(|m| m.vertices.iter()));
+    // Indeks birimiyle aralik baslangici (dortgen basina 4 vertex, 6 indeks)
+    let index_of = |vertex: usize| (vertex / 4 * 6) as u32;
+    let append = |raw: RawMesh, vertices: &mut Vec<ChunkVertex>, is_water: bool| -> u32 {
+        debug_assert!(raw.vertices.len() % 4 == 0, "mesh dortgenlerden olusmali");
         let cell = atlas_cell(raw.tex);
-        let base = vertices.len() as u32;
-        let start = indices.len() as u32;
-        vertices.extend(raw.vertices.into_iter().map(|mut v| {
-            v.tex[2] = cell[0];
-            v.tex[3] = cell[1];
-            v
+        let start = index_of(vertices.len());
+        vertices.extend(raw.vertices.iter().map(|v| {
+            ChunkVertex::encode(v, origin, is_water, cell)
         }));
-        indices.extend(raw.indices.iter().map(|i| i + base));
         start
     };
     for raw in opaque {
-        let (dir, count) = (raw.dir, raw.indices.len() as u32);
+        let (dir, count) = (raw.dir, index_of(raw.vertices.len()));
         if count == 0 {
             continue;
         }
-        let start = append(raw, &mut vertices, &mut indices);
+        let start = append(raw, &mut vertices, false);
         match ranges.last_mut() {
             Some(r) if r.dir == dir && r.start + r.count == start => r.count += count,
             _ => ranges.push(DrawRange { dir, start, count }),
         }
     }
-    let water_start = indices.len() as u32;
+    let water_start = index_of(vertices.len());
     for raw in water {
-        append(raw, &mut vertices, &mut indices);
+        append(raw, &mut vertices, true);
     }
-    let water_count = indices.len() as u32 - water_start;
-    let indices = if vertices.len() <= u16::MAX as usize + 1 {
-        Indices::U16(indices.into_iter().map(|i| i as u16).collect())
-    } else {
-        Indices::U32(indices)
-    };
+    let water_count = index_of(vertices.len()) - water_start;
     PackedGeometry {
         vertices,
-        indices,
+        origin,
         opaque: ranges,
         water: (water_count > 0).then_some(DrawRange {
             dir: 255,
@@ -61,11 +55,11 @@ pub fn pack_geometry(output: MeshOutput) -> PackedGeometry {
     }
 }
 
+/// Ayni dokulu dortgenler (vertex'ler 4'erli)
 pub struct RawMesh {
     pub tex: (u8, u8),
     pub dir: u8,
-    pub vertices: Vec<ChunkVertex>,
-    pub indices: Vec<u32>,
+    pub vertices: Vec<MeshVertex>,
 }
 
 pub struct MeshOutput {
@@ -73,17 +67,14 @@ pub struct MeshOutput {
     pub water: Vec<RawMesh>,
 }
 
+/// Dortgen toplayici (indeksler ortak: bkz. pack_geometry)
 pub(super) struct MeshBuilder {
-    pub(super) v: Vec<ChunkVertex>,
-    i: Vec<u32>,
+    pub(super) v: Vec<MeshVertex>,
 }
 
 impl MeshBuilder {
     pub(super) fn new() -> Self {
-        MeshBuilder {
-            v: Vec::new(),
-            i: Vec::new(),
-        }
+        MeshBuilder { v: Vec::new() }
     }
     pub(super) fn quad(&mut self, p: [[f32; 3]; 4], c: Color) {
         self.quad_uv(p, [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]], c);
@@ -91,29 +82,24 @@ impl MeshBuilder {
     /// Her kose icin doku UV'si disaridan verilir (birlestirilmis yuzeylerde 0..N tekrar eder).
     pub(super) fn quad_uv(&mut self, p: [[f32; 3]; 4], uv: [[f32; 2]; 4], c: Color) {
         let shade = (c.r * 255.0).round().clamp(0.0, 255.0) as u8;
-        let b = self.v.len() as u32;
         for (q, t) in p.iter().zip(uv.iter()) {
-            self.v.push(ChunkVertex::new(*q, *t, shade));
+            self.v.push(MeshVertex::new(*q, *t, shade));
         }
-        self.i
-            .extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
     }
-    pub(super) fn finish(self) -> (Vec<ChunkVertex>, Vec<u32>) {
-        (self.v, self.i)
+    pub(super) fn finish(self) -> Vec<MeshVertex> {
+        self.v
     }
     /// Baska bir builder'in dortgenlerini sona ekler
     pub(super) fn append(&mut self, other: MeshBuilder) {
-        let base = self.v.len() as u32;
         self.v.extend(other.v);
-        self.i.extend(other.i.into_iter().map(|i| i + base));
     }
 }
 
 pub(super) fn finish_builders(builders: FastMap<(u8, u8), MeshBuilder>, keep_dir: bool) -> Vec<RawMesh> {
     let mut out = Vec::new();
     for ((block, face), builder) in builders {
-        let (vertices, indices) = builder.finish();
-        if indices.is_empty() {
+        let vertices = builder.finish();
+        if vertices.is_empty() {
             continue;
         }
         out.push(RawMesh {
@@ -122,7 +108,6 @@ pub(super) fn finish_builders(builders: FastMap<(u8, u8), MeshBuilder>, keep_dir
             tex: (block, face),
             dir: if keep_dir { face } else { 255 },
             vertices,
-            indices,
         });
     }
     out
@@ -354,15 +339,14 @@ pub fn build_full_mesh(vol: &[u8], cx: i32, cz: i32, max_y: i32) -> MeshOutput {
 }
 
 pub(super) fn water_mesh(builder: MeshBuilder) -> Vec<RawMesh> {
-    let (vertices, indices) = builder.finish();
-    if indices.is_empty() {
+    let vertices = builder.finish();
+    if vertices.is_empty() {
         return Vec::new();
     }
     vec![RawMesh {
         tex: (WATER, 0),
         dir: 255,
         vertices,
-        indices,
     }]
 }
 
@@ -536,6 +520,67 @@ mod tests {
         assert_eq!(count(&a), count(&b));
     }
 
+    /// 12 baytlik GPU vertex'i: shader'in hesapladigi konum (decode_pos, render.rs
+    /// CHUNK_VERTEX ile ayni islem sirasi) uretilen f32 konumla BIT BIT ayni:
+    /// tam detay, butun LOD adimlari (agac, duvar, su dahil) ve her yukseklikte su.
+    #[test]
+    fn compact_vertex_positions_are_bit_exact() {
+        fn check(out: MeshOutput) -> usize {
+            let mut opaque: Vec<&RawMesh> = out.opaque.iter().collect();
+            opaque.sort_by_key(|m| m.dir);
+            let expected: Vec<([f32; 3], u8, [u8; 2])> = opaque
+                .iter()
+                .copied()
+                .chain(out.water.iter())
+                .flat_map(|m| m.vertices.iter().map(|v| (v.pos, v.color[0], [v.tex[0], v.tex[1]])))
+                .collect();
+            let packed = pack_geometry(out);
+            assert_eq!(packed.vertices.len(), expected.len());
+            for (v, (pos, shade, uv)) in packed.vertices.iter().zip(&expected) {
+                let got = v.decode_pos(packed.origin);
+                for k in 0..3 {
+                    assert_eq!(got[k].to_bits(), pos[k].to_bits(), "{got:?} != {pos:?} (koken {:?})", packed.origin);
+                }
+                assert_eq!(v.shade(), *shade);
+                assert_eq!([v.tex()[0], v.tex()[1]], *uv);
+            }
+            expected.len()
+        }
+        let seed = 9;
+        let mut world = World::new(seed);
+        let mut total = 0;
+        for (cx, cz) in [(0, 0), (-3, 5), (40, -77), (-2000, 1500)] {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let (x, z) = (cx + dx, cz + dz);
+                    world.accept_generated(x, z, gen_chunk_data(x, z, seed).blocks);
+                }
+            }
+            let vol = world.padded_volume(cx, cz).unwrap();
+            let max_y = world.chunks[&(cx, cz)].max_y;
+            total += check(build_full_mesh(&vol, cx, cz, max_y));
+            for step in LOD_STEPS[1..].iter() {
+                for leaf in 0..3 {
+                    total += check(super::super::lod::build_lod_mesh(None, cx, cz, seed, *step, leaf));
+                }
+            }
+        }
+        assert!(total > 1000);
+        // Her yukseklikte su yuzeyi (y + 0.4) ve en uc koseler
+        let mut vol = vec![AIR; (PAD * CH * PAD) as usize];
+        for y in 0..CH - 1 {
+            vol[pidx((y % 16) as i32, y, ((y / 16) % 16) as i32)] = WATER;
+        }
+        for y in 0..CH {
+            vol[pidx(15, y, 15)] = STONE;
+        }
+        for (cx, cz) in [(0, 0), (-1, -1), (60000, -60000)] {
+            let out = build_full_mesh(&vol, cx, cz, CH - 1);
+            assert!(!out.water.is_empty());
+            check(out);
+        }
+    }
+
     #[test]
     fn packing_encodes_uv_atlas_and_indices() {
         let mut b = MeshBuilder::new();
@@ -546,22 +591,21 @@ mod tests {
             Color::new(0.8, 0.8, 0.8, 1.0),
         );
         b.quad_uv([[0.0; 3]; 4], [[0.0, -20.0], [0.0, 3.0], [8.0, 3.0], [8.0, -20.0]], WHITE);
-        let (vertices, indices) = b.finish();
+        let vertices = b.finish();
         let packed = pack_geometry(MeshOutput {
-            opaque: vec![RawMesh { tex: (STONE, 2), dir: 2, vertices, indices }],
+            opaque: vec![RawMesh { tex: (STONE, 2), dir: 2, vertices }],
             water: Vec::new(),
         });
-        assert_eq!(std::mem::size_of::<ChunkVertex>(), 20);
+        assert_eq!(std::mem::size_of::<ChunkVertex>(), 8);
         let v = &packed.vertices;
-        assert_eq!((v[2].tex[0], v[2].tex[1]), (128 + 5, 128 + 1));
-        assert_eq!(v[4].tex[1], 128 - 20);
-        assert_eq!(v[0].color, [204, 204, 204, 255]);
+        assert_eq!((v[2].tex()[0], v[2].tex()[1]), (128 + 5, 128 + 1));
+        assert_eq!(v[4].tex()[1], 128 - 20);
+        assert_eq!(v[0].shade(), 204);
+        assert_eq!(v[2].decode_pos(packed.origin), [5.0, 1.0, 0.0]);
         let cell = atlas_cell((STONE, 2));
-        assert!(v.iter().all(|x| x.tex[2] == cell[0] && x.tex[3] == cell[1]));
-        match &packed.indices {
-            Indices::U16(i) => assert_eq!(i, &vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]),
-            Indices::U32(_) => panic!("kucuk mesh u16 olmali"),
-        }
+        assert!(v.iter().all(|x| x.tex()[2] == cell[0] && x.tex()[3] == cell[1]));
+        // Ortak dortgen indeksleri: iki dortgen = 12 indeks
+        assert_eq!(quad_indices::<u16>(2), vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
         assert_eq!(packed.opaque, vec![DrawRange { dir: 2, start: 0, count: 12 }]);
         assert!(packed.water.is_none());
     }

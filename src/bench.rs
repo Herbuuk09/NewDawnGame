@@ -8,6 +8,7 @@
 //! `--bench-shot inventory|back|front|settings|outline`: gorsel kontrol icin o gorunum
 //! olcum boyunca acik kalir (FPS sayilari o zaman `world` ile karsilastirilamaz).
 //! `--bench-survival`: yaratici mod kapali (kalpler gorunur), hasar alinmaz.
+//! `--bench-max`: en agir ayarlar tek bayrakla (bkz. paths::BenchArgs::max).
 pub use crate::paths::BenchShot;
 use crate::paths::BenchArgs;
 use crate::scene::RenderStats;
@@ -265,16 +266,21 @@ impl Bench {
         );
         let mut text = text;
         text.push_str(&format!("takilma_33ms={}\ntakilma_16ms={}\n", over33, over16));
+        text.push_str(&format!("bench_max={}\n", self.args.max as u8));
         text.push_str(&format!(
             "vertex_tam_detay={}\nvertex_lod_chunk={}\nvertex_bolge={}\n",
             r.split.0, r.split.1, r.split.2
         ));
+        // Indeksler artik mesh basina degil, ortak tamponda (bkz. render::mesh
+        // shared_indices; u16 hali sabit 192 KB): gercek geometri = vertex tamponlari.
+        // geometri_indeks = mesh'lerin cizdigi indeks sayisi (bilgi; bellekte yok).
         let (meshes, verts, idx) = r.geometry;
         text.push_str(&format!(
-            "geometri_mesh={}\ngeometri_vertex={}\ngeometri_mb={:.1}\n",
+            "geometri_mesh={}\ngeometri_vertex={}\ngeometri_indeks={}\ngeometri_mb={:.1}\n",
             meshes,
             verts,
-            (verts * std::mem::size_of::<crate::render::ChunkVertex>() + idx * 2) as f64 / (1024.0 * 1024.0)
+            idx,
+            (verts * std::mem::size_of::<crate::render::ChunkVertex>()) as f64 / (1024.0 * 1024.0)
         ));
         let frames = self.cpu_frames.max(1) as f64;
         for (i, name) in SECTIONS.iter().enumerate() {

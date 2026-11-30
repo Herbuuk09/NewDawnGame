@@ -427,7 +427,7 @@ pub(super) fn build_region(job: &RegionJob) -> (PackedGeometry, i32) {
     let max_y = geometry
         .vertices
         .iter()
-        .map(|v| v.pos[1])
+        .map(|v| v.decode_pos(geometry.origin)[1])
         .fold(0.0f32, f32::max)
         .ceil() as i32;
     (geometry, max_y)
@@ -444,13 +444,13 @@ mod tests {
         // Bitisik ve ayni: tek dortgen, u = toplam uzunluk (2 + 2 blok)
         let mut builders = FastMap::default();
         emit_walls(vec![seg(4, 1), seg(0, 1)], &mut builders);
-        let (v, _) = builders.remove(&(STONE, 2)).unwrap().finish();
+        let v = builders.remove(&(STONE, 2)).unwrap().finish();
         assert_eq!(v.len(), 4);
         assert_eq!(v[0].tex[0], 128 + 4);
         // Arada bosluk ya da farkli yukseklik: ayri kalir
         let mut builders = FastMap::default();
         emit_walls(vec![seg(0, 1), seg(8, 1), seg(4, 3)], &mut builders);
-        assert_eq!(builders.remove(&(STONE, 2)).unwrap().finish().0.len(), 12);
+        assert_eq!(builders.remove(&(STONE, 2)).unwrap().finish().len(), 12);
     }
 
     #[test]
@@ -461,7 +461,7 @@ mod tests {
             .collect();
         let mut builders = FastMap::default();
         emit_walls(walls, &mut builders);
-        let (v, _) = builders.remove(&(STONE, 2)).unwrap().finish();
+        let v = builders.remove(&(STONE, 2)).unwrap().finish();
         assert_eq!(v.len(), 4 * 4);
         let mut total = 0;
         for quad in v.chunks(4) {
@@ -509,7 +509,7 @@ mod tests {
         assert_eq!(geom.opaque.len(), 1, "bolge tek opak aralik olmali");
         assert!(max_y >= CH - 1, "degistirilmis chunk'taki direk bolge mesh'inde olmali");
         // 500 blokluk duvar parcalara bolunur: hicbir UV bayttan tasmaz
-        assert!(geom.vertices.iter().all(|v| v.tex[0] > 0 && v.tex[0] < 255 && v.tex[1] > 0 && v.tex[1] < 255));
+        assert!(geom.vertices.iter().all(|v| v.tex()[0] > 0 && v.tex()[0] < 255 && v.tex()[1] > 0 && v.tex()[1] < 255));
         // Buyuk bolge (32 x 32 chunk, 16'lik hucre): ayni direk, UV yine baytta
         // (16'lik hucre chunk'in ortasini (8, 8) ornekler)
         for y in 0..CH {
@@ -519,9 +519,9 @@ mod tests {
         let (geom, max_y) = build_region(&big);
         assert!(!geom.is_empty());
         assert!(max_y >= CH - 1, "buyuk bolge degistirilmis chunk'i da cizer");
-        assert!(geom.vertices.iter().all(|v| v.tex[0] > 0 && v.tex[0] < 255 && v.tex[1] > 0 && v.tex[1] < 255));
+        assert!(geom.vertices.iter().all(|v| v.tex()[0] > 0 && v.tex()[0] < 255 && v.tex()[1] > 0 && v.tex()[1] < 255));
         // Buyuk bolgenin kaplami: tam ortasindaki bir chunk'in 16'lik hucresi
-        assert!(geom.vertices.iter().all(|v| v.pos[0] > -20.0 && v.pos[0] < 32.0 * 16.0 + 20.0));
+        assert!(geom.vertices.iter().all(|v| v.decode_pos(geom.origin)[0] > -20.0 && v.decode_pos(geom.origin)[0] < 32.0 * 16.0 + 20.0));
     }
 
     /// Elle: bolge geometrisinin dagilimi (ust yuzey / duvar / agac)

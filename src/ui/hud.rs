@@ -1,10 +1,11 @@
 //! Oyun ici gosterge (HUD): nisangah, ust bilgi (biyom + saat), hizli erisim
 //! cubugu, kalpler, kirma ilerlemesi, hasar / olum ekrani.
 use super::icons::{
-    draw_globe_icon, draw_heart_sized, draw_hunger_icon, draw_mic_icon, draw_stack_icon, HEART_SIZE,
+    draw_globe_icon, draw_heart_sized, draw_hunger_icon, draw_item_glyph, draw_mic_icon, draw_stack_count,
+    HEART_SIZE,
 };
 use super::widgets::{button, centered_text, UI_MUTED};
-use crate::survival::{Inventory, HOTBAR_GROUPS, HOTBAR_SLOTS, MAX_FOOD, MAX_HEALTH};
+use crate::survival::{Inventory, Stack, HOTBAR_GROUPS, HOTBAR_SLOTS, MAX_FOOD, MAX_HEALTH};
 use crate::theme;
 use crate::world::block_name;
 use macroquad::prelude::*;
@@ -106,10 +107,12 @@ pub fn draw_top_hud(biome: &str, hour: f32, day: u32) {
     let x = (screen_width() - (w1 + w2 + gap)) / 2.0;
     let y = 12.0;
     let h = 30.0;
-    draw_globe_icon(x, y + (h - icon) / 2.0, icon);
-    theme::shadow_text(biome, x + icon + 8.0, y + 22.0, fs, WHITE);
     let x2 = x + w1 + gap;
+    // Once iki simge, sonra yazilar: ust uste binmezler; sekil / font gecisi
+    // (ayri cizim cagrisi) dort yerine iki kez olur
+    draw_globe_icon(x, y + (h - icon) / 2.0, icon);
     draw_sky_icon(x2, y + (h - icon) / 2.0, icon, crate::daytime::is_day(hour));
+    theme::shadow_text(biome, x + icon + 8.0, y + 22.0, fs, WHITE);
     theme::shadow_text(&clock, x2 + icon + 8.0, y + 22.0, fs, theme::GOLD);
     theme::shadow_text(
         phase,
@@ -175,30 +178,65 @@ pub(super) fn draw_slot_group(
             );
         }
     }
-    for i in 0..HOTBAR_SLOTS {
-        let x = slot_x(i);
-        if !theme::draw_skin("hotbar_slot", x, y, size, size) {
-            draw_rectangle(x, y, size, size, Color::new(0.30, 0.20, 0.18, 0.55));
-            draw_rectangle_lines(x, y, size, size, 1.0, Color::new(0.75, 0.50, 0.32, 0.55));
-        }
-        draw_stack_icon(inventory.slots[i], x, y, size);
-        if hover == Some(i) {
-            draw_slot_hover(x, y, size);
-        }
-        if selected == Some(i)
-            && !theme::draw_skin("hotbar_selected", x - 3.0, y - 3.0, size + 6.0, size + 6.0)
-        {
-            draw_rectangle_lines(x - 3.0, y - 3.0, size + 6.0, size + 6.0, 4.0, theme::GOLD);
-            draw_rectangle_lines(x - 1.0, y - 1.0, size + 2.0, size + 2.0, 1.0, WHITE);
-        }
-        let n = if i == 9 {
-            "0".to_string()
-        } else if i == 10 {
-            "-".to_string()
-        } else {
-            (i + 1).to_string()
+    let slots: Vec<(f32, f32, Option<Stack>)> =
+        (0..HOTBAR_SLOTS).map(|i| (slot_x(i), y, inventory.slots[i])).collect();
+    draw_slots_layered(
+        &slots,
+        size,
+        |_, x, y| {
+            if !theme::draw_skin("hotbar_slot", x, y, size, size) {
+                draw_rectangle(x, y, size, size, Color::new(0.30, 0.20, 0.18, 0.55));
+                draw_rectangle_lines(x, y, size, size, 1.0, Color::new(0.75, 0.50, 0.32, 0.55));
+            }
+        },
+        |i, x, y| {
+            if hover == Some(i) {
+                draw_slot_hover(x, y, size);
+            }
+            if selected == Some(i)
+                && !theme::draw_skin("hotbar_selected", x - 3.0, y - 3.0, size + 6.0, size + 6.0)
+            {
+                draw_rectangle_lines(x - 3.0, y - 3.0, size + 6.0, size + 6.0, 4.0, theme::GOLD);
+                draw_rectangle_lines(x - 1.0, y - 1.0, size + 2.0, size + 2.0, 1.0, WHITE);
+            }
+        },
+    );
+    // Yuva numaralari en ustte (hepsi tek font cizimi)
+    for (i, &(x, y, _)) in slots.iter().enumerate() {
+        let n = match i {
+            9 => "0".to_string(),
+            10 => "-".to_string(),
+            _ => (i + 1).to_string(),
         };
         theme::text(&n, x + 4.0, y + 13.0, 14.0, Color::new(1.0, 1.0, 1.0, 0.55));
+    }
+}
+
+/// Yuvalari katman katman cizer: once butun zeminler (`bg`), sonra butun
+/// simgeler, sonra butun adetler, en son ustteki isaretler (`over`: uzerine
+/// gelme / secili cerceve). Yuvalar ust uste binmedigi icin goruntu yuva yuva
+/// cizmekle birebir ayni; ama doku (arayuz atlasi / sekil / font) yuva basina
+/// degil katman basina degisir. macroquad her doku degisiminde ayri bir cizim
+/// cagrisi ve hic geri vermedigi bir GPU tamponu acar (bkz. main.rs).
+pub(super) fn draw_slots_layered(
+    slots: &[(f32, f32, Option<Stack>)],
+    size: f32,
+    bg: impl Fn(usize, f32, f32),
+    over: impl Fn(usize, f32, f32),
+) {
+    for (i, &(x, y, _)) in slots.iter().enumerate() {
+        bg(i, x, y);
+    }
+    for &(x, y, stack) in slots {
+        if let Some(s) = stack {
+            draw_item_glyph(s.id, x, y, size);
+        }
+    }
+    for &(x, y, stack) in slots {
+        draw_stack_count(stack, x, y, size);
+    }
+    for (i, &(x, y, _)) in slots.iter().enumerate() {
+        over(i, x, y);
     }
 }
 

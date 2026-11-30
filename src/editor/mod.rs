@@ -107,6 +107,65 @@ fn nearest_texture(w: u32, h: u32, bytes: &[u8]) -> Texture2D {
     t
 }
 
+/// Blok listesinin simgeleri tek dokuda: liste satirlari simge basina ayri
+/// cizim (ve macroquad'in hic geri vermedigi bir GPU tamponu) acmasin.
+#[derive(Default)]
+struct IconAtlas {
+    /// Blok sirasiyla (kenar, RGBA on yuz)
+    pixels: Vec<(u32, Vec<u8>)>,
+    /// (doku, hucre boyu, satirdaki hucre)
+    tex: Option<(Texture2D, u32, u32)>,
+}
+
+impl IconAtlas {
+    /// Dokuyu simgelerden yeniden kurar (paket acilinca / blok kaydedilince)
+    fn rebuild(&mut self) {
+        self.tex = None;
+        let cell = self.pixels.iter().map(|p| p.0).max().unwrap_or(0);
+        if cell == 0 || self.pixels.is_empty() {
+            return;
+        }
+        let cols = (4096 / cell).clamp(1, 32).min(self.pixels.len() as u32);
+        let rows = (self.pixels.len() as u32).div_ceil(cols);
+        let (w, h) = (cols * cell, rows * cell);
+        if w > 16384 || h > 16384 {
+            return;
+        }
+        let mut bytes = vec![0u8; (w * h * 4) as usize];
+        for (k, (n, px)) in self.pixels.iter().enumerate() {
+            let (cx, cy) = ((k as u32 % cols) * cell, (k as u32 / cols) * cell);
+            let row = (*n * 4) as usize;
+            for y in 0..*n as usize {
+                if px.len() < (y + 1) * row {
+                    break;
+                }
+                let start = (((cy as usize + y) * w as usize) + cx as usize) * 4;
+                bytes[start..start + row].copy_from_slice(&px[y * row..(y + 1) * row]);
+            }
+        }
+        self.tex = Some((nearest_texture(w, h, &bytes), cell, cols));
+    }
+
+    /// `i`. blogun simgesi (x, y)'ye `s` boyunda
+    fn draw(&self, i: usize, x: f32, y: f32, s: f32) {
+        let (Some((tex, cell, cols)), Some((n, _))) = (&self.tex, self.pixels.get(i)) else {
+            return;
+        };
+        let (cx, cy) = ((i as u32 % cols) * cell, (i as u32 / cols) * cell);
+        draw_texture_ex(
+            tex,
+            x,
+            y,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(s, s)),
+                source: Some(Rect::new(cx as f32, cy as f32, *n as f32, *n as f32)),
+                ..Default::default()
+            },
+        );
+    }
+}
+
 /// Ekran bolgeleri
 struct Layout {
     top: Rect,
@@ -231,7 +290,8 @@ pub struct TexEditor {
     blocks: Vec<BlockRef>,
     /// Blogun bu pakette kendi dosyasi var mi
     own: Vec<bool>,
-    icons: Vec<Option<Texture2D>>,
+    /// Blok simgeleri (hucre boyu, on yuz pikselleri) ve hepsinin tek dokusu
+    icons: IconAtlas,
     block: usize,
     block_scroll: usize,
     canvas: NetCanvas,
@@ -275,7 +335,7 @@ impl Default for TexEditor {
             pack_n: 16,
             blocks: Vec::new(),
             own: Vec::new(),
-            icons: Vec::new(),
+            icons: IconAtlas::default(),
             block: 0,
             block_scroll: 0,
             canvas: NetCanvas::new(16),
@@ -352,16 +412,17 @@ impl TexEditor {
         let folder = self.pack_entry().folder.clone();
         self.pack_n = packs::pack_cell_size(&root, &folder).unwrap_or(n_default);
         self.own.clear();
-        self.icons.clear();
+        self.icons.pixels.clear();
         for b in &self.blocks {
             let lb = packs::load_block(&root, &folder, b, self.pack_n);
             self.own.push(lb.own);
-            self.icons.push(Some(Self::icon_of(&lb.canvas)));
+            self.icons.pixels.push(Self::icon_of(&lb.canvas));
         }
+        self.icons.rebuild();
     }
 
-    fn icon_of(c: &NetCanvas) -> Texture2D {
-        nearest_texture(c.n, c.n, &c.face_pixels(NetFace::Front))
+    fn icon_of(c: &NetCanvas) -> (u32, Vec<u8>) {
+        (c.n, c.face_pixels(NetFace::Front))
     }
 
     fn load_current_block(&mut self) {
@@ -442,8 +503,9 @@ impl TexEditor {
                 if let Some(o) = self.own.get_mut(self.block) {
                     *o = true;
                 }
-                if let Some(slot) = self.icons.get_mut(self.block) {
-                    *slot = Some(Self::icon_of(&self.canvas));
+                if let Some(slot) = self.icons.pixels.get_mut(self.block) {
+                    *slot = Self::icon_of(&self.canvas);
+                    self.icons.rebuild();
                 }
                 self.pack_n = self.canvas.n;
                 self.say(format!("Kaydedildi: {}", block.name), false);
@@ -817,6 +879,9 @@ impl TexEditor {
         }
         self.block_scroll = self.block_scroll.min(max_scroll);
         let mut pick = None;
+        // Simgeler satirlarin sekillerinden sonra, hepsi tek dokudan (tek cizim);
+        // satirlar ust uste binmez, goruntu ayni
+        let mut icon_spots: Vec<(usize, f32, f32, f32)> = Vec::new();
         for (row, i) in (self.block_scroll..self.blocks.len()).take(visible).enumerate() {
             let ry = list.y + 4.0 + row as f32 * row_h;
             let (rx, rw) = (list.x + 4.0, list.w - 8.0);
@@ -830,9 +895,7 @@ impl TexEditor {
             let s = 28.0;
             let (ix, iy) = (rx + 5.0, ry + (row_h - 2.0 - s) / 2.0);
             draw_rectangle(ix - 1.0, iy - 1.0, s + 2.0, s + 2.0, theme::MAROON);
-            if let Some(Some(t)) = self.icons.get(i) {
-                draw_texture_ex(t, ix, iy, WHITE, DrawTextureParams { dest_size: Some(vec2(s, s)), ..Default::default() });
-            }
+            icon_spots.push((i, ix, iy, s));
             let b = &self.blocks[i];
             let own = self.own.get(i).copied().unwrap_or(false);
             let name = theme::fit_text(&b.name, rw - s - 30.0, 20.0);
@@ -851,6 +914,9 @@ impl TexEditor {
                     pick = Some(i);
                 }
             }
+        }
+        for (i, ix, iy, s) in icon_spots {
+            self.icons.draw(i, ix, iy, s);
         }
         if self.blocks.len() > visible {
             // Kaydirma cubugu

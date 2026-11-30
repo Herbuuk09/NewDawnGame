@@ -1,10 +1,10 @@
 //! Envanter ekrani: karakter, tecrube, can / zirh, yetenek agaci, uretim
 //! (ya da firin / yaratici palet), canta ve hizli erisim seridi.
-use super::hud::{draw_heart_box, draw_slot_group, draw_slot_hover};
-use super::icons::{draw_globe_icon, draw_item_glyph, draw_stack_icon, HEART_SIZE};
+use super::hud::{draw_heart_box, draw_slot_group, draw_slot_hover, draw_slots_layered};
+use super::icons::{draw_globe_icon, draw_item_glyph, draw_stack_count, draw_stack_icon, HEART_SIZE};
 use super::widgets::UI_MUTED;
 use crate::survival::{
-    slot_accepts, xp_level, Furnace, Inventory, Stack, HOTBAR_SLOTS, INVENTORY_SLOTS, MAX_HEALTH,
+    slot_accepts, xp_level, Furnace, Inventory, Recipe, Stack, HOTBAR_SLOTS, INVENTORY_SLOTS, MAX_HEALTH,
     recipes, SMELT_TIME,
 };
 use crate::character::{draw_character, draw_held_item, head_yaw_for, Look, Pose};
@@ -458,23 +458,45 @@ pub fn draw_inventory(
         InventoryPanel::Creative => {
             theme::shadow_text("Yaratıcı bloklar", px, py - 10.0, 20.0, theme::GOLD);
             scroll_panel(mouse, palette().len(), PALETTE_COLS, PALETTE_ROWS);
-            for (i, id) in visible(palette(), PALETTE_COLS, PALETTE_ROWS) {
-                let (sx, sy) = palette_slot_pos(i);
-                let hovered = matches!(hover, Some(InventoryTarget::Palette(h)) if h == *id);
-                draw_slot_box(sx, sy, false);
-                draw_stack_icon(Some(Stack { id: *id, count: 1 }), sx, sy, INV_SLOT);
-                if hovered {
-                    draw_slot_hover(sx, sy, INV_SLOT);
-                }
-            }
+            let slots: Vec<(f32, f32, Option<Stack>)> = visible(palette(), PALETTE_COLS, PALETTE_ROWS)
+                .map(|(i, id)| {
+                    let (sx, sy) = palette_slot_pos(i);
+                    (sx, sy, Some(Stack { id: *id, count: 1 }))
+                })
+                .collect();
+            draw_slots_layered(
+                &slots,
+                INV_SLOT,
+                |_, sx, sy| draw_slot_box(sx, sy, false),
+                |k, sx, sy| {
+                    let id = slots[k].2.map(|s| s.id);
+                    if matches!(hover, Some(InventoryTarget::Palette(h)) if Some(h) == id) {
+                        draw_slot_hover(sx, sy, INV_SLOT);
+                    }
+                },
+            );
         }
         InventoryPanel::Crafting => {
             theme::shadow_text("Üretim", px, py - 10.0, 20.0, theme::GOLD);
             scroll_panel(mouse, recipes().len(), RECIPE_COLS, RECIPE_ROWS);
-            for (i, r) in visible(recipes(), RECIPE_COLS, RECIPE_ROWS) {
-                let (rx, ry) = recipe_pos(i);
-                let ok = inventory.can_craft(r);
-                let hovered = matches!(hover, Some(InventoryTarget::Recipe(h)) if h == i);
+            // Katman katman (zeminler, simgeler, yazilar, soluk ortu): tarifler
+            // ust uste binmez, goruntu ayni; cizim cagrisi tarif basina degil
+            // katman basina (bkz. draw_slots_layered)
+            let shown: Vec<(f32, f32, bool, bool, &Recipe)> = visible(recipes(), RECIPE_COLS, RECIPE_ROWS)
+                .map(|(i, r)| {
+                    let (rx, ry) = recipe_pos(i);
+                    let hovered = matches!(hover, Some(InventoryTarget::Recipe(h)) if h == i);
+                    (rx, ry, inventory.can_craft(r), hovered, r)
+                })
+                .collect();
+            let icon = RECIPE_H;
+            let stacks = |r: &Recipe, rx: f32, ry: f32| {
+                [
+                    (Stack { id: r.input.0, count: r.input.1 }, rx + 4.0, ry),
+                    (Stack { id: r.output.0, count: r.output.1 }, rx + RECIPE_W - icon - 30.0, ry),
+                ]
+            };
+            for &(rx, ry, ok, hovered, _) in &shown {
                 let key = match (ok, hovered) {
                     (false, _) => "recipe_disabled",
                     (true, true) => "recipe_hover",
@@ -496,16 +518,15 @@ pub fn draw_inventory(
                         if ok { theme::GOLD } else { theme::MAROON },
                     );
                 }
-                let icon = RECIPE_H;
-                draw_stack_icon(
-                    Some(Stack {
-                        id: r.input.0,
-                        count: r.input.1,
-                    }),
-                    rx + 4.0,
-                    ry,
-                    icon,
-                );
+            }
+            for &(rx, ry, _, _, r) in &shown {
+                for (st, sx, sy) in stacks(r, rx, ry) {
+                    draw_item_glyph(st.id, sx, sy, icon);
+                }
+            }
+            for &(rx, ry, ok, _, r) in &shown {
+                let [(a, ax, ay), (b, bx2, by2)] = stacks(r, rx, ry);
+                draw_stack_count(Some(a), ax, ay, icon);
                 theme::text(
                     "->",
                     rx + 68.0,
@@ -513,15 +534,9 @@ pub fn draw_inventory(
                     24.0,
                     if ok { WHITE } else { GRAY },
                 );
-                draw_stack_icon(
-                    Some(Stack {
-                        id: r.output.0,
-                        count: r.output.1,
-                    }),
-                    rx + RECIPE_W - icon - 30.0,
-                    ry,
-                    icon,
-                );
+                draw_stack_count(Some(b), bx2, by2, icon);
+            }
+            for &(rx, ry, ok, _, _) in &shown {
                 if !ok {
                     draw_rectangle(rx, ry, RECIPE_W, RECIPE_H, Color::new(0.0, 0.0, 0.0, 0.45));
                 }
@@ -530,15 +545,24 @@ pub fn draw_inventory(
         InventoryPanel::Furnace => {
             theme::shadow_text("Fırın", px, py - 10.0, 22.0, theme::GOLD);
             let f = furnace.cloned().unwrap_or_default();
-            for (k, stack) in [(0u8, f.input), (1, f.fuel), (2, f.output)] {
-                let (sx, sy) = furnace_slot_pos(k);
-                let hovered = matches!(hover, Some(InventoryTarget::Furnace(h)) if h == k);
-                draw_slot_box(sx, sy, false);
-                draw_stack_icon(stack, sx, sy, INV_SLOT);
-                if hovered {
-                    draw_slot_hover(sx, sy, INV_SLOT);
-                }
-            }
+            let slots: Vec<(f32, f32, Option<Stack>)> = [f.input, f.fuel, f.output]
+                .into_iter()
+                .enumerate()
+                .map(|(k, stack)| {
+                    let (sx, sy) = furnace_slot_pos(k as u8);
+                    (sx, sy, stack)
+                })
+                .collect();
+            draw_slots_layered(
+                &slots,
+                INV_SLOT,
+                |_, sx, sy| draw_slot_box(sx, sy, false),
+                |k, sx, sy| {
+                    if matches!(hover, Some(InventoryTarget::Furnace(h)) if h as usize == k) {
+                        draw_slot_hover(sx, sy, INV_SLOT);
+                    }
+                },
+            );
             let (ix, iy) = furnace_slot_pos(0);
             theme::shadow_text("Pişecek", ix - 80.0, iy + 32.0, 18.0, UI_MUTED);
             let (fx, fy) = furnace_slot_pos(1);
@@ -629,11 +653,18 @@ pub fn draw_inventory(
         Some(InventoryTarget::Slot(h)) => Some(h),
         _ => None,
     };
-    for slot in HOTBAR_SLOTS..INVENTORY_SLOTS {
-        let (sx, sy) = inventory_slot_pos(slot);
-        draw_slot_box(sx, sy, hovered_slot == Some(slot));
-        draw_stack_icon(inventory.slots[slot], sx, sy, INV_SLOT);
-    }
+    let bag: Vec<(f32, f32, Option<Stack>)> = (HOTBAR_SLOTS..INVENTORY_SLOTS)
+        .map(|slot| {
+            let (sx, sy) = inventory_slot_pos(slot);
+            (sx, sy, inventory.slots[slot])
+        })
+        .collect();
+    draw_slots_layered(
+        &bag,
+        INV_SLOT,
+        |k, sx, sy| draw_slot_box(sx, sy, hovered_slot == Some(HOTBAR_SLOTS + k)),
+        |_, _, _| {},
+    );
     // Hizli erisim cubugu: oyundaki gibi alet / blok / diger gruplari
     let (_, hy) = inventory_slot_pos(0);
     draw_slot_group(

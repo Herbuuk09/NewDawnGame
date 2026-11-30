@@ -294,6 +294,14 @@ pub fn draw_stack_icon(stack: Option<Stack>, x: f32, y: f32, size: f32) {
         return;
     };
     draw_item_glyph(s.id, x, y, size);
+    draw_stack_count(stack, x, y, size);
+}
+
+/// Yuvadaki yiginin adedi (1'den fazlaysa; simgenin sag altinda)
+pub fn draw_stack_count(stack: Option<Stack>, x: f32, y: f32, size: f32) {
+    let Some(s) = stack else {
+        return;
+    };
     if s.count > 1 {
         let count = s.count.to_string();
         let fs = (size * 0.42).max(14.0);

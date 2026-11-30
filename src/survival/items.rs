@@ -239,45 +239,39 @@ impl DroppedItems {
     }
 
     pub fn draw(&self, textures: &HashMap<(u8, u8), Texture2D>, time: f32) {
+        // Butun esyalar tek biriktiricide: doku basina tek cizim (bkz. CubeBatch)
+        let mut batch = crate::character::CubeBatch::new();
         for (i, item) in self.items.iter().enumerate() {
             let tex = crate::character::block_cube_textures(textures, item.id);
             let bob = ((time * 2.5 + i as f32 * 0.7).sin() * 0.5 + 0.5) * 0.12;
             let angle = time * 1.6 + i as f32 * 1.3;
             let center = item.pos + vec3(0.0, bob, 0.0);
             let copies = if item.count > 16 { 3 } else if item.count > 1 { 2 } else { 1 };
-            unsafe {
-                get_internal_gl().quad_gl.push_model_matrix(Mat4::from_rotation_translation(
-                    Quat::from_rotation_y(angle),
-                    center,
-                ));
-            }
+            let m = Mat4::from_rotation_translation(Quat::from_rotation_y(angle), center);
             for k in 0..copies {
                 let off = vec3(k as f32 * 0.07, k as f32 * 0.06, k as f32 * -0.05);
                 if is_tool_or_item(item.id) {
                     // Esyalar ince, yassi bir parca olarak cizilir
                     let color = crate::world::face_color(item.id, 1, 1.0, 1.0);
                     if item.id == WOODEN_PICKAXE {
-                        draw_cube(off, vec3(0.05, 0.34, 0.03), None, color);
-                        draw_cube(
+                        batch.color_cube(&m, off, vec3(0.05, 0.34, 0.03), color);
+                        batch.color_cube(
+                            &m,
                             off + vec3(0.0, 0.15, 0.0),
                             vec3(0.30, 0.07, 0.035),
-                            None,
                             Color::new(0.72, 0.53, 0.28, 1.0),
                         );
                     } else {
-                        draw_cube(off, vec3(0.22, 0.18, 0.05), None, color);
+                        batch.color_cube(&m, off, vec3(0.22, 0.18, 0.05), color);
                     }
                     continue;
                 }
                 let size = Vec3::splat(ITEM_HALF * 2.0);
                 match tex {
                     // Her yuz kendi dokusuyla, dunyadaki gibi (bkz. draw_block_cube_faces)
-                    Some(t) => crate::character::draw_block_cube_faces(off, size, t, WHITE),
-                    None => draw_cube(off, size, None, crate::world::face_color(item.id, 1, 1.0, 1.0)),
+                    Some(t) => batch.block_cube(&m, off, size, t, WHITE),
+                    None => batch.color_cube(&m, off, size, crate::world::face_color(item.id, 1, 1.0, 1.0)),
                 }
-            }
-            unsafe {
-                get_internal_gl().quad_gl.pop_model_matrix();
             }
         }
     }
