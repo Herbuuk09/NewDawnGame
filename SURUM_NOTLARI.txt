@@ -2,6 +2,17 @@ NEW DAWN - SURUM NOTLARI
 (en yeni surum en ustte)
 
 
+=== Pre-Alpha v0.4.8 ===
+
+Yeni
+- Fare tusu basili tutulunca blok koymaya devam eder (0.25 saniyede bir). Tanri modunda kirma da ayni sekilde basili tutunca devam eder.
+- Launcher: surum listesinde her surumun yaninda "Sil" dugmesi (onay sorar; dunyalar ve ayarlar silinmez).
+- Launcher'in kendi surumu var: Launcher v0.1 (oyun surumunden ayri).
+
+Degisen
+- Launcher'in sol altindaki oyun dizini yazisi kaldirildi (Oyun Dizini Klasoru dugmesi duruyor).
+
+
 === Pre-Alpha v0.4.7 ===
 
 Yeni

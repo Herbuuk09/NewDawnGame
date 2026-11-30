@@ -142,6 +142,8 @@ pub struct Game {
     /// (kirilan blok, gecen sure)
     pub breaking: Option<(Cell, f32)>,
     pub break_cooldown: f32,
+    /// Sag tus basili tutulurken iki blok koyma arasi kalan sure
+    pub place_cooldown: f32,
     /// Yukleme ekrani: kurulacak dunya ve kare kare hazirlanan alan
     pub pending_load: Option<PendingLoad>,
     pub area_loader: Option<AreaLoader>,
@@ -184,6 +186,7 @@ impl Game {
             particles: Particles::new(),
             breaking: None,
             break_cooldown: 0.0,
+            place_cooldown: 0.0,
             pending_load: None,
             area_loader: None,
             loading_new: true,

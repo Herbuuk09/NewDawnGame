@@ -17,6 +17,9 @@ const FEET_TOLERANCE: f32 = 0.06;
 const ATTACK_REACH: f32 = 3.5;
 /// Comelen oyuncunun carpisma kutusu boyu
 const CROUCH_HEIGHT: f32 = 1.5;
+/// Fare tusu basili tutulunca iki blok koyma (ve tanri modunda iki kirma)
+/// arasindaki sure, saniye. Tiklama her zaman hemen calisir.
+const HOLD_REPEAT: f32 = 0.25;
 
 /// Isin (`origin`, birim `dir`) ile eksenlere hizali kutunun kesisimi: kutuya
 /// giris uzakligi (isin kutunun icinden basliyorsa 0). Kesmiyorsa None.
@@ -108,6 +111,7 @@ impl App {
             && !self.game.health.dead;
         let g = &mut self.game;
         g.break_cooldown = (g.break_cooldown - f.dt).max(0.0);
+        g.place_cooldown = (g.place_cooldown - f.dt).max(0.0);
         g.attack_cooldown = (g.attack_cooldown - f.dt).max(0.0);
         // PvP: bakilan oyuncu (bloktan yakinsa) sol tikla vurulur; o sirada
         // arkasindaki blok kazilmaz. Vurusu host dogrular (NetEvent::Hurt).
@@ -157,10 +161,13 @@ impl App {
                 // Oyuncuya bakarken sol tus blok kirmaz (vurus)
                 let left_down = is_mouse_button_down(MouseButton::Left) && aimed.is_none();
                 if g.god_mode {
-                    // Tanri modu: aninda kirar, esya dusmez
+                    // Tanri modu: aninda kirar, esya dusmez. Tiklayinca hemen,
+                    // basili tutulunca HOLD_REPEAT araliklarla kirmaya devam eder.
                     g.breaking = None;
-                    if is_mouse_button_pressed(MouseButton::Left) && aimed.is_none() && hit.1 > 0 {
+                    let left_pressed = is_mouse_button_pressed(MouseButton::Left) && aimed.is_none();
+                    if (left_pressed || (left_down && g.break_cooldown <= 0.0)) && hit.1 > 0 {
                         broke_block = Some((hit, g.world.get(hit.0, hit.1, hit.2)));
+                        g.break_cooldown = HOLD_REPEAT;
                     }
                 } else if left_down && hit.1 > 0 && g.break_cooldown <= 0.0 {
                     // Hayatta kalma: basili tutarak kirilir
@@ -181,6 +188,8 @@ impl App {
                 }
 
                 let right_pressed = is_mouse_button_pressed(MouseButton::Right);
+                // Basili tutulunca HOLD_REPEAT araliklarla koymaya devam eder
+                let right_held = is_mouse_button_down(MouseButton::Right) && g.place_cooldown <= 0.0;
                 let hit_id = g.world.get(hit.0, hit.1, hit.2);
                 if broke_block.is_none() && right_pressed && hit_id == FURNACE && !g.player.crouching {
                     // Firini ac (egilirken sag tik ise yanina blok koyar)
@@ -191,7 +200,9 @@ impl App {
                     set_cursor_grab(false);
                     show_mouse(true);
                     self.skip_look = true;
-                } else if broke_block.is_none() && right_pressed {
+                } else if broke_block.is_none() && (right_pressed || (right_held && hit_id != FURNACE)) {
+                    // Konamasa da (oyuncunun icine vb.) her karede tekrar denenmesin
+                    g.place_cooldown = HOLD_REPEAT;
                     let old = g.world.get(prev.0, prev.1, prev.2);
                     // Tanri modunda envantere paletten blok alinir; koyunca azalmaz.
                     // Komur ve kazma gibi esyalar yere konamaz.
@@ -224,6 +235,11 @@ impl App {
                 }
             }
             _ => g.breaking = None,
+        }
+        // Basili tutarak tekrarlanan koyma / tanri modu kirma da kolu sallar
+        let fresh_click = is_mouse_button_pressed(MouseButton::Left) || is_mouse_button_pressed(MouseButton::Right);
+        if !fresh_click && (placed_block.is_some() || (g.god_mode && broke_block.is_some())) && g.player_anim.swing() {
+            g.swing_seq = g.swing_seq.wrapping_add(1);
         }
 
         // Mod betikleri: blok koyma olayi

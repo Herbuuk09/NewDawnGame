@@ -17,6 +17,10 @@ use macroquad::prelude::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Launcher'in kendi surumu (oyun surumunden ayri). Launcher degisince
+/// yukseltilir; Release'e NewDawnLauncher-v<surum>.exe olarak yuklenir.
+const LAUNCHER_VERSION: &str = "0.1.0";
+
 const MIN_RAM_MB: u32 = 512;
 const RAM_STEP_MB: u32 = 256;
 const RESOLUTIONS: [(u32, u32); 12] = [
@@ -109,7 +113,8 @@ mod update {
 
     pub const REPO: &str = "Herbuuk09/NewDawnGame";
     const ASSET: &str = "NewDawn.exe";
-    const LAUNCHER_ASSET: &str = "NewDawnLauncher.exe";
+    /// Release'teki launcher: NewDawnLauncher-v<launcher surumu>.exe
+    const LAUNCHER_PREFIX: &str = "NewDawnLauncher-v";
 
     #[derive(Clone, PartialEq, Debug)]
     pub struct Asset {
@@ -249,9 +254,19 @@ mod update {
                 None => return State::Failed(format!("{} sürümünde {} yok", id, ASSET)),
             }
         };
-        // Sadece daha yeni launcher indirilir (gelistirirken yerel launcher
-        // Release'ten yeni olabilir: geri indirilmez)
-        let launcher = if numeric(&id) > numeric(own) { find(LAUNCHER_ASSET) } else { None };
+        // Launcher kendi surumunu tasir (NewDawnLauncher-v0.1.0.exe). Sadece
+        // daha yenisi indirilir: gelistirirken yerel launcher yeni olabilir.
+        let launcher = v["assets"].as_array().and_then(|list| {
+            list.iter().find_map(|a| {
+                let name = a["name"].as_str()?;
+                let ver = name.strip_prefix(LAUNCHER_PREFIX)?.strip_suffix(".exe")?;
+                (numeric(ver) > numeric(own)).then(|| Asset {
+                    url: a["url"].as_str().unwrap_or("").to_string(),
+                    size: a["size"].as_u64().unwrap_or(0),
+                })
+            })
+            .filter(|a| !a.url.is_empty())
+        });
         if game.is_none() && launcher.is_none() {
             State::UpToDate
         } else {
@@ -273,7 +288,7 @@ mod update {
             } else {
                 "Güncellemeye ulaşılamadı (internet bağlantısı?)".into()
             }),
-            Ok(o) => parse(&o.stdout, installed, env!("CARGO_PKG_VERSION")),
+            Ok(o) => parse(&o.stdout, installed, super::LAUNCHER_VERSION),
         }
     }
 
@@ -369,7 +384,8 @@ mod update {
 
         const JSON: &str = r#"{"tag_name":"0.4.7-pre-alpha","assets":[
             {"name":"notes.txt","url":"https://x/1","size":5},
-            {"name":"NewDawnLauncher.exe","url":"https://x/3","size":77},
+            {"name":"NewDawnLauncher.exe","url":"https://x/old","size":1},
+            {"name":"NewDawnLauncher-v0.2.0.exe","url":"https://x/3","size":77},
             {"name":"NewDawn.exe","url":"https://api.github.com/repos/a/b/releases/assets/2","size":123}]}"#;
 
         fn game() -> Option<Asset> {
@@ -381,31 +397,31 @@ mod update {
 
         #[test]
         fn new_release_updates_game_and_launcher() {
-            let s = parse(JSON.as_bytes(), &["0.4.6-pre-alpha".into()], "0.4.6-pre-alpha");
+            let s = parse(JSON.as_bytes(), &["0.4.6-pre-alpha".into()], "0.1.0");
             assert_eq!(s, State::Available { id: "0.4.7-pre-alpha".into(), game: game(), launcher: launcher() });
         }
 
         #[test]
         fn same_launcher_version_only_updates_game() {
-            let s = parse(JSON.as_bytes(), &[], "0.4.7-pre-alpha");
+            let s = parse(JSON.as_bytes(), &[], "0.2.0");
             assert_eq!(s, State::Available { id: "0.4.7-pre-alpha".into(), game: game(), launcher: None });
         }
 
         #[test]
         fn old_launcher_with_installed_game_updates_launcher_only() {
-            let s = parse(JSON.as_bytes(), &["0.4.7-pre-alpha".into()], "0.4.6-pre-alpha");
+            let s = parse(JSON.as_bytes(), &["0.4.7-pre-alpha".into()], "0.1.0");
             assert_eq!(s, State::Available { id: "0.4.7-pre-alpha".into(), game: None, launcher: launcher() });
         }
 
         #[test]
         fn newer_local_launcher_is_not_downgraded() {
-            let s = parse(JSON.as_bytes(), &["0.4.7-pre-alpha".into()], "0.4.8-pre-alpha");
+            let s = parse(JSON.as_bytes(), &["0.4.7-pre-alpha".into()], "0.3.0");
             assert_eq!(s, State::UpToDate);
         }
 
         #[test]
         fn installed_release_is_up_to_date() {
-            let s = parse(JSON.as_bytes(), &["0.4.7-pre-alpha".into()], "0.4.7-pre-alpha");
+            let s = parse(JSON.as_bytes(), &["0.4.7-pre-alpha".into()], "0.2.0");
             assert_eq!(s, State::UpToDate);
         }
 
@@ -503,6 +519,22 @@ fn scan_versions(root: &Path) -> Vec<Version> {
     };
     list.sort_by(|a, b| built(b).cmp(&built(a)).then(b.id.cmp(&a.id)));
     list
+}
+
+/// Surumu siler: exe kaldirilir, klasor bossa (ya da sadece indirme
+/// artigi varsa) o da silinir. Klasorde kayit / ayar gibi baska bir sey
+/// varsa klasor korunur (surum yine de listeden cikar). Ok(true) = korundu.
+fn delete_version(v: &Version) -> Result<bool, String> {
+    std::fs::remove_file(&v.exe).map_err(|e| format!("Silinemedi (oyun açık olabilir): {e}"))?;
+    let Some(dir) = v.exe.parent() else { return Ok(false) };
+    let _ = std::fs::remove_file(dir.join("NewDawn.exe.part"));
+    let empty = std::fs::read_dir(dir).map(|mut d| d.next().is_none()).unwrap_or(false);
+    if empty {
+        let _ = std::fs::remove_dir(dir);
+        Ok(false)
+    } else {
+        Ok(true)
+    }
 }
 
 struct Config {
@@ -690,6 +722,8 @@ async fn main() {
     let mut dragging_ram = false;
     let mut launched_at: Option<f64> = None;
 
+    // Silme onayi bekleyen surum (versions listesindeki sira)
+    let mut pending_delete: Option<usize> = None;
     update::cleanup_old_launcher();
     let update_state: update::Shared = std::sync::Arc::new(std::sync::Mutex::new(update::State::Checking));
     update::check(versions.iter().map(|v| v.id.clone()).collect(), update_state.clone());
@@ -727,6 +761,11 @@ async fn main() {
             mouse,
             clicked: is_mouse_button_pressed(MouseButton::Left),
         };
+        // Onay penceresi acikken alttaki dugmeler tiklanmaz
+        let modal_click = ui.clicked;
+        if pending_delete.is_some() {
+            ui.clicked = false;
+        }
         theme::draw_backdrop(now as f32);
 
         let (w, h) = (screen_width(), screen_height());
@@ -855,7 +894,7 @@ async fn main() {
                 } else {
                     ui.button("OYNA", play_rect, true, false);
                 }
-                if can_play && !dropdown_open && is_key_pressed(KeyCode::Enter) {
+                if can_play && !dropdown_open && pending_delete.is_none() && is_key_pressed(KeyCode::Enter) {
                     play = true;
                 }
                 y += 80.0;
@@ -875,9 +914,13 @@ async fn main() {
                     draw_rectangle(px, dropdown_y, panel_w, list_h, Color::new(0.17, 0.11, 0.12, 0.98));
                     draw_rectangle_lines(px, dropdown_y, panel_w, list_h, 2.0, theme::MAROON);
                     let mut picked = None;
+                    let busy = matches!(upd, update::State::Downloading { .. });
                     for (i, v) in versions.iter().enumerate() {
                         let r = Rect::new(px, dropdown_y + i as f32 * item_h, panel_w, item_h);
-                        if ui.hover(r) {
+                        // Sagdaki "Sil" dugmesi (satirin secilmesinden once bakilir)
+                        let del = Rect::new(r.x + r.w - 58.0, r.y + 4.0, 52.0, item_h - 8.0);
+                        let on_del = ui.hover(del);
+                        if ui.hover(r) && !on_del {
                             draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.93, 0.50, 0.18, 0.6));
                             if ui.clicked {
                                 picked = Some(i);
@@ -887,6 +930,11 @@ async fn main() {
                         }
                         let tag = if i == 0 { "  (en yeni)" } else { "" };
                         ui.text(&format!("New Dawn {}{}", theme::version_label(&v.id), tag), r.x + 12.0, r.y + 25.0, 20, WHITE);
+                        if ui.hover(r) || on_del {
+                            if ui.button("Sil", del, false, !busy) {
+                                pending_delete = Some(i);
+                            }
+                        }
                     }
                     if versions.is_empty() {
                         ui.text("versions/<sürüm>/NewDawn.exe bulunamadı", px + 12.0, dropdown_y + 25.0, 18, GRAY);
@@ -951,6 +999,50 @@ async fn main() {
                 if open_settings {
                     screen = Screen::Settings;
                     name_focused = false;
+                }
+
+                // ---- Surum silme onayi ----
+                if let Some(i) = pending_delete {
+                    match versions.get(i) {
+                        None => pending_delete = None,
+                        Some(v) => {
+                            draw_rectangle(0.0, 0.0, w, h, Color::new(0.0, 0.0, 0.0, 0.55));
+                            let (mw, mh) = (panel_w + 48.0, 170.0);
+                            let (mx, my) = (cx - mw / 2.0, h / 2.0 - mh / 2.0);
+                            theme::draw_panel(mx, my, mw, mh);
+                            let modal = Ui { mouse, clicked: modal_click };
+                            modal.centered(&format!("New Dawn {} silinsin mi?", theme::version_label(&v.id)), cx, my + 44.0, 24, WHITE);
+                            modal.centered("Dünyalar ve ayarlar silinmez.", cx, my + 74.0, 18, Color::new(1.0, 0.92, 0.80, 0.9));
+                            let bw = (mw - 72.0) / 2.0;
+                            let yes = modal.button("Sil", Rect::new(mx + 24.0, my + mh - 70.0, bw, 48.0), true, true);
+                            let no = modal.button("Vazgeç", Rect::new(mx + 48.0 + bw, my + mh - 70.0, bw, 48.0), false, true)
+                                || is_key_pressed(KeyCode::Escape);
+                            if yes {
+                                let id = v.id.clone();
+                                match delete_version(v) {
+                                    Ok(kept) => {
+                                        let note = if kept { " (klasördeki dosyalar korundu)" } else { "" };
+                                        message = Some((format!("New Dawn {} silindi{}", theme::version_label(&id), note), false, now));
+                                        let current = versions.get(selected_version).map(|v| v.id.clone());
+                                        versions = scan_versions(&root);
+                                        selected_version = current
+                                            .and_then(|c| versions.iter().position(|v| v.id == c))
+                                            .unwrap_or(0);
+                                        config.version = versions.get(selected_version).map(|v| v.id.clone()).unwrap_or_default();
+                                        config.save(&root);
+                                        // Silinen surum GitHub'daki son surumse tekrar "Indir" cikar
+                                        if !matches!(upd, update::State::Downloading { .. }) {
+                                            update::check(versions.iter().map(|v| v.id.clone()).collect(), update_state.clone());
+                                        }
+                                    }
+                                    Err(e) => message = Some((e, true, now)),
+                                }
+                                pending_delete = None;
+                            } else if no {
+                                pending_delete = None;
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1055,14 +1147,6 @@ async fn main() {
             }
         }
 
-        // Alt bilgi
-        ui.text(
-            &format!("Oyun dizini: {}", root.display()),
-            12.0,
-            h - 12.0,
-            14,
-            Color::new(1.0, 1.0, 1.0, 0.6),
-        );
         // Guncelleme durumu (sag altta, launcher surumunun ustunde)
         let (status, scolor) = match &upd {
             update::State::Checking => ("Güncellemeler denetleniyor...".to_string(), Color::new(1.0, 1.0, 1.0, 0.6)),
@@ -1074,7 +1158,7 @@ async fn main() {
             let sw = ui.width(&status, 14);
             ui.text(&status, w - sw - 12.0, h - 32.0, 14, scolor);
         }
-        let lv = format!("Launcher {}", theme::game_version());
+        let lv = format!("Launcher v{}", LAUNCHER_VERSION.strip_suffix(".0").unwrap_or(LAUNCHER_VERSION));
         let lw = ui.width(&lv, 14);
         ui.text(&lv, w - lw - 12.0, h - 12.0, 14, Color::new(1.0, 1.0, 1.0, 0.6));
 
