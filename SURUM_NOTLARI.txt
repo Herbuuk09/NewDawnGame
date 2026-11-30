@@ -2,6 +2,12 @@ NEW DAWN - SURUM NOTLARI
 (en yeni surum en ustte)
 
 
+=== Launcher v0.2 ===
+
+Yeni
+- Istedigin surumu indir: surum listesinin altindaki "+ Baska surum indir..." GitHub'daki tum surumleri gosterir; "Indir" ile kurulur ve hemen secilir.
+
+
 === Pre-Alpha v0.4.8 ===
 
 Yeni
