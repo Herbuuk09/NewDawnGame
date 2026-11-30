@@ -14,7 +14,7 @@ pub use mob_proto::*;
 /// Protokol degisince artir: eski surumle yeni surum birbirine baglanmaz
 /// (yanlis yorumlanan mesajlar yerine temiz bir "baglanamadi" olur).
 /// (Herkes araziyi kendi uretir: dunya uretimi degisince de artirilmali.)
-pub const PROTOCOL_ID: u64 = 0x4D43_4441_5759; // + ortak oyun saati (Time)
+pub const PROTOCOL_ID: u64 = 0x4D43_4441_5760; // + blok yonleri (Facing)
 pub const DEFAULT_PORT: u16 = 5000;
 pub const MAX_CLIENTS: usize = 16;
 pub const MAX_NAME_CHARS: usize = 16;
@@ -171,7 +171,8 @@ pub fn validate_attack(
     }
     let (att, tgt) = (attacker?, target?);
     let (a, t) = (att.p, tgt.p);
-    if att.dead || tgt.dead || att.god || tgt.god || !valid_position(a) || !valid_position(t) {
+    // God modundaki oyuncu vurabilir ama vurulamaz
+    if att.dead || tgt.dead || tgt.god || !valid_position(a) || !valid_position(t) {
         return None;
     }
     let d = [t[0] - a[0], t[1] - a[1], t[2] - a[2]];
@@ -444,6 +445,15 @@ pub enum Msg {
     /// sunucununkine esitlenir (baglaninca + saniyede bir, guvenilmez kanal).
     /// Istemciden gelirse yok sayilir.
     Time { hour: f32, day: u32 },
+    /// Blok yonleri (x, y, z, donme 1..3; 0 = donmemis). Iki yone de gider:
+    /// koyan gonderir, sunucu erimi dogrulayip digerlerine dagitir. Host yeni
+    /// gelene dunyadaki butun yonleri de bununla yollar.
+    Facing(Vec<(i32, i32, i32, u8)>),
+}
+
+/// Gecerli blok yonu girdileri (donme 0..4, dunya yuksekligi icinde)
+pub fn sanitize_facings(list: Vec<(i32, i32, i32, u8)>) -> Vec<(i32, i32, i32, u8)> {
+    list.into_iter().filter(|&(_, y, _, r)| r < 4 && valid_block_y(y)).take(4096).collect()
 }
 
 /// Bir oyun gunu kac saat (oyundaki daytime::HOURS_PER_DAY ile ayni)
@@ -1127,9 +1137,9 @@ mod tests {
         let god = |p| Some(Fighter { p, dead: false, god: true });
         assert!(v(true, dead([3.0, 20.0, 0.0]), None).is_none(), "olu hedef");
         assert!(validate_attack(true, 1, 2, dead([0.0, 20.0, 0.0]), near, None, now).is_none(), "olu saldiran");
-        // God modu: ne vurur ne vurulur
+        // God modu: vurur ama vurulmaz
         assert!(v(true, god([3.0, 20.0, 0.0]), None).is_none(), "god modundaki hedef");
-        assert!(validate_attack(true, 1, 2, god([0.0, 20.0, 0.0]), near, None, now).is_none(), "god modundaki saldiran");
+        assert!(validate_attack(true, 1, 2, god([0.0, 20.0, 0.0]), near, None, now).is_some(), "god modundaki saldiran");
         assert!(v(true, None, None).is_none(), "bilinmeyen hedef");
         assert!(validate_attack(true, 1, 2, None, near, None, now).is_none(), "konumu bilinmeyen saldiran");
         let just = now - Duration::from_millis(100);

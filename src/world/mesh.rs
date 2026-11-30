@@ -188,8 +188,37 @@ impl Volume<'_> {
 /// Tam detay (LOD 0) mesh: greedy birlestirilmis kati yuzeyler + su.
 /// Sadece y = 0..=max_y (ve hacmin yuksekligi) taranir: 512'lik dunyada da
 /// normal arazi ~64 katman isler.
+#[cfg(test)]
 pub fn build_full_mesh(vol: &[u8], cx: i32, cz: i32, max_y: i32) -> MeshOutput {
+    build_full_mesh_facing(vol, cx, cz, max_y, &Facings::default())
+}
+
+/// Yonlu bloklar: chunk icindeki (x, y, z) -> donme (0..4, bkz. facing_tex_dir).
+/// Burada olmayan blok donmemistir (ON yuz +Z).
+pub type Facings = FastMap<(i32, i32, i32), u8>;
+
+/// Yan yonlerin donme sirasi: +Z, +X, -Z, -X (Y ekseni etrafinda 90 derece)
+const SIDE_CYCLE: [usize; 4] = [4, 2, 5, 3];
+
+/// `rot` kadar donmus blogun `dir` yonundeki dunya yuzunde acinimin hangi
+/// (donmemis) yonunun dokusu gorunur. Ust / alt yon degismez.
+pub fn facing_tex_dir(dir: usize, rot: u8) -> usize {
+    match SIDE_CYCLE.iter().position(|&d| d == dir) {
+        Some(i) => SIDE_CYCLE[(i + 4 - (rot as usize % 4)) % 4],
+        None => dir,
+    }
+}
+
+/// ON yuzu `front` dunya yonune (2..6) bakan blogun donmesi
+pub fn rot_for_front(front: usize) -> u8 {
+    SIDE_CYCLE.iter().position(|&d| d == front).unwrap_or(0) as u8
+}
+
+/// Tam detay mesh'i; yonlu bloklar (`facing`) birlestirilmeden, donmus
+/// dokuyla tek tek cizilir.
+pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: &Facings) -> MeshOutput {
     let v = Volume(vol);
+    let rotated = |x: i32, y: i32, z: i32| !facing.is_empty() && facing.contains_key(&(x, y, z));
     let max_y = max_y.min(v.height() - 1).clamp(0, CH - 1);
     // Yan yuz maskesi: (max_y + 1) satir, butun dilimlerde tekrar kullanilir
     // (greedy_mask her seferinde bosaltir)
@@ -207,7 +236,7 @@ pub fn build_full_mesh(vol: &[u8], cx: i32, cz: i32, max_y: i32) -> MeshOutput {
             for z in 0..16 {
                 for x in 0..16 {
                     let b = v.get(x, y, z);
-                    if visible(b, v.get(x, y + normal_y, z)) {
+                    if visible(b, v.get(x, y + normal_y, z)) && !rotated(x, y, z) {
                         mask[z as usize][x as usize] = Some(b);
                     }
                 }
@@ -240,7 +269,7 @@ pub fn build_full_mesh(vol: &[u8], cx: i32, cz: i32, max_y: i32) -> MeshOutput {
             for y in 0..=max_y {
                 for z in 0..16 {
                     let b = v.get(bx, y, z);
-                    if visible(b, v.get(bx + normal_x, y, z)) {
+                    if visible(b, v.get(bx + normal_x, y, z)) && !rotated(bx, y, z) {
                         mask[y as usize][z as usize] = Some(b);
                     }
                 }
@@ -276,7 +305,7 @@ pub fn build_full_mesh(vol: &[u8], cx: i32, cz: i32, max_y: i32) -> MeshOutput {
             for y in 0..=max_y {
                 for x in 0..16 {
                     let b = v.get(x, y, bz);
-                    if visible(b, v.get(x, y, bz + normal_z)) {
+                    if visible(b, v.get(x, y, bz + normal_z)) && !rotated(x, y, bz) {
                         mask[y as usize][x as usize] = Some(b);
                     }
                 }
@@ -332,8 +361,60 @@ pub fn build_full_mesh(vol: &[u8], cx: i32, cz: i32, max_y: i32) -> MeshOutput {
         });
     }
 
+    // Yonlu bloklar: her yuz tek dortgen; yan yuzlere donmus acinim hucresi,
+    // ust / alt dokusu da ON kenari one gelecek sekilde dondurulur.
+    let mut rot_builders: FastMap<(u8, u8, u8), MeshBuilder> = FastMap::default();
+    for (&(x, y, z), &rot) in facing {
+        if !(0..16).contains(&x) || !(0..16).contains(&z) || y < 0 || y > max_y {
+            continue;
+        }
+        let b = v.get(x, y, z);
+        let x0 = (base_x + x) as f32 - 0.5;
+        let z0 = (base_z + z) as f32 - 0.5;
+        let y0 = y as f32 - 0.5;
+        let (x1, y1, z1) = (x0 + 1.0, y0 + 1.0, z0 + 1.0);
+        for face in 0..6usize {
+            let n = match face {
+                0 => (0, 1, 0),
+                1 => (0, -1, 0),
+                2 => (1, 0, 0),
+                3 => (-1, 0, 0),
+                4 => (0, 0, 1),
+                _ => (0, 0, -1),
+            };
+            if !visible(b, v.get(x + n.0, y + n.1, z + n.2)) {
+                continue;
+            }
+            let (quad, uv) = match face {
+                0 | 1 => {
+                    let yv = if face == 0 { y1 } else { y0 };
+                    let c = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
+                    let r = rot as usize % 4;
+                    let uv = [c[(4 - r) % 4], c[(5 - r) % 4], c[(6 - r) % 4], c[(7 - r) % 4]];
+                    ([[x0, yv, z0], [x0, yv, z1], [x1, yv, z1], [x1, yv, z0]], uv)
+                }
+                2 => ([[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]], side_uv(1, 1)),
+                3 => ([[x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [x0, y0, z0]], side_uv(1, 1)),
+                4 => ([[x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [x0, y0, z1]], side_uv(1, 1)),
+                _ => ([[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]], side_uv(1, 1)),
+            };
+            let tex = facing_tex_dir(face, rot) as u8;
+            rot_builders
+                .entry((b, face as u8, tex))
+                .or_insert_with(MeshBuilder::new)
+                .quad_uv(quad, uv, Color::new(shade[face], shade[face], shade[face], 1.0));
+        }
+    }
+    let mut opaque = finish_builders(builders, true);
+    for ((block, face, tex), builder) in rot_builders {
+        let vertices = builder.finish();
+        if !vertices.is_empty() {
+            opaque.push(RawMesh { tex: (block, tex), dir: face, vertices });
+        }
+    }
+
     MeshOutput {
-        opaque: finish_builders(builders, true),
+        opaque,
         water: water_mesh(water_builder),
     }
 }

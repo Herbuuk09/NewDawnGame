@@ -230,7 +230,14 @@ impl Game {
         }
         let flags = WorldFlags { god_mode: self.god_mode, pvp: self.pvp };
         let animals = self.mobs.save_bytes();
-        save_world(&self.world, self.spawn, &self.player_save(), player_name, &self.world_info, flags, animals, background)
+        let path = save_world(&self.world, self.spawn, &self.player_save(), player_name, &self.world_info, flags, animals, background)?;
+        // Yerdeki esyalar (Q ile atilip hemen cikilsa da kaybolmasin)
+        let _ = std::fs::create_dir_all(&path);
+        let _ = std::fs::write(path.join(DROPPED_ITEMS_FILE), self.dropped.save_bytes());
+        // Yonlu bloklar (x, y, z, donme)
+        let facings: Vec<(i32, i32, i32, u8)> = self.world.facing.iter().map(|(&(x, y, z), &r)| (x, y, z, r)).collect();
+        let _ = std::fs::write(path.join(FACING_FILE), serde_json::to_vec(&facings).unwrap_or_default());
+        Ok(path)
     }
 
     /// Kayittaki oyuncu durumunu uygular (dunyaya giris). None: yeni oyuncu
@@ -315,6 +322,8 @@ pub struct Net {
     pub remotes: HashMap<u64, RemotePlayer>,
     /// Agdan gelen, dunyaya uygulanacak blok degisiklikleri
     pub pending_blocks: Vec<(i32, i32, i32, u8)>,
+    /// Agdan gelen blok yonleri (bloklardan sonra uygulanir)
+    pub pending_facings: Vec<(i32, i32, i32, u8)>,
     pub position_timer: f32,
     /// Host: yerdeki esyalarin konumunu bildirme zamanlayicisi
     pub item_report_timer: f32,
@@ -332,6 +341,7 @@ impl Net {
             host_lan_address: None,
             remotes: HashMap::new(),
             pending_blocks: Vec::new(),
+            pending_facings: Vec::new(),
             position_timer: 0.0,
             item_report_timer: 0.0,
         }
@@ -421,6 +431,11 @@ pub struct Frame {
     pub chunk: (i32, i32),
     pub show_world: bool,
 }
+
+/// Dunya klasorunde yerdeki esyalarin dosyasi
+pub const DROPPED_ITEMS_FILE: &str = "yerdeki_esyalar.json";
+/// Dunya klasorunde yonlu bloklarin dosyasi
+pub const FACING_FILE: &str = "blok_yonleri.json";
 
 impl App {
     pub async fn new() -> Self {
@@ -609,6 +624,7 @@ impl App {
             r.state = None;
         }
         self.net.pending_blocks.clear();
+        self.net.pending_facings.clear();
     }
 
     /// Haritayi ac / kapat (kapaninca dokulari birakilir)

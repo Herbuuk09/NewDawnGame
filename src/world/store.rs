@@ -181,6 +181,9 @@ pub struct World {
     region_uploads: Vec<RegionKey>,
     /// Oyuncunun kesfettigi yerler (M haritasi); dunyayla birlikte kaydedilir
     pub map: crate::map::ExploredMap,
+    /// Yonlu bloklar: konum -> donme (1..4; 0 = donmemis, kaydedilmez).
+    /// Blok degisince silinir (bkz. set).
+    pub facing: FastMap<Cell, u8>,
 }
 
 impl World {
@@ -258,7 +261,37 @@ impl World {
             regions: FastMap::default(),
             region_uploads: Vec::new(),
             map: crate::map::ExploredMap::default(),
+            facing: FastMap::default(),
         }
+    }
+
+    /// Blogun yonunu ayarlar (0: donmemis). Chunk yeniden mesh'lenir.
+    pub fn set_facing(&mut self, x: i32, y: i32, z: i32, rot: u8) {
+        let rot = rot % 4;
+        let old = self.facing.get(&(x, y, z)).copied().unwrap_or(0);
+        if old == rot {
+            return;
+        }
+        if rot == 0 {
+            self.facing.remove(&(x, y, z));
+        } else {
+            self.facing.insert((x, y, z), rot);
+        }
+        if let Some(c) = self.chunks.get_mut(&(x.div_euclid(16), z.div_euclid(16))) {
+            c.dirty = true;
+            c.version = c.version.wrapping_add(1);
+        }
+        self.unsaved_changes = true;
+        self.changed = true;
+    }
+
+    /// Bir chunk'taki yonlu bloklar (chunk ici koordinatla), mesh icin
+    pub fn chunk_facings(&self, cx: i32, cz: i32) -> super::mesh::Facings {
+        self.facing
+            .iter()
+            .filter(|((x, _, z), _)| x.div_euclid(16) == cx && z.div_euclid(16) == cz)
+            .map(|(&(x, y, z), &r)| ((x.rem_euclid(16), y, z.rem_euclid(16)), r))
+            .collect()
     }
 
     /// Oyuncunun cevresini haritaya isle (bkz. map.rs)
@@ -301,6 +334,10 @@ impl World {
     pub fn set(&mut self, x: i32, y: i32, z: i32, b: u8) {
         if y < 0 || y >= CH {
             return;
+        }
+        // Yeni blok donmemis baslar (yonu koyan sonra set_facing ile verir)
+        if !self.facing.is_empty() {
+            self.facing.remove(&(x, y, z));
         }
         let key = (x.div_euclid(16), z.div_euclid(16));
         let (lx, lz) = (x.rem_euclid(16), z.rem_euclid(16));

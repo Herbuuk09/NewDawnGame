@@ -440,6 +440,7 @@ impl App {
         net.port_mapper = None; // modemdeki port kaydini sil
         net.clear_remotes();
         net.pending_blocks.clear();
+        net.pending_facings.clear();
         net.status.clear();
         self.game.in_game = false;
         self.game.dropped.clear();

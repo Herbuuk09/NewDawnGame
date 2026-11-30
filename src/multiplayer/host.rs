@@ -281,6 +281,19 @@ impl HostState {
                     self.broadcast_reliable(Some(sender), &Msg::Block { x, y, z, id });
                 }
             }
+            Msg::Facing(list) => {
+                let Some(p) = self.positions.get(&sender).copied() else {
+                    return;
+                };
+                let ok: Vec<_> = sanitize_facings(list)
+                    .into_iter()
+                    .filter(|&(x, y, z, _)| within_reach(p, x, y, z))
+                    .collect();
+                if !ok.is_empty() {
+                    self.local_events.push(NetEvent::Facing(ok.clone()));
+                    self.broadcast_reliable(Some(sender), &Msg::Facing(ok));
+                }
+            }
             Msg::Chat { text } => {
                 let text = sanitize_chat(&text);
                 if text.is_empty() {

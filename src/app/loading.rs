@@ -102,6 +102,8 @@ impl App {
         // Onceki dunyanin basarisiz otomatik kaydi yeni dunyayi "kaydedilmedi" yapmasin
         let _ = crate::saves::take_save_failed();
         let mut start_player: Option<PlayerState> = None;
+        // Kayittaki yerdeki esyalar (asagida temizlikten sonra konur)
+        let mut saved_items: Option<Vec<u8>> = None;
         let g = &mut self.game;
         match load {
             PendingLoad::New { name, seed, god_mode } => {
@@ -136,6 +138,18 @@ impl App {
                         start_player = loaded.player;
                         // Hayvanlar yeni World'e baglanir: bind_world silmez
                         g.mobs.load_saved(g.world.id, loaded.animals);
+                        let dir = crate::saves::saves_dir().join(&save.folder);
+                        saved_items = std::fs::read(dir.join(DROPPED_ITEMS_FILE)).ok();
+                        // Yonlu bloklar (dosya yok / bozuk: hepsi donmemis)
+                        let facings: Vec<(i32, i32, i32, u8)> = std::fs::read(dir.join(FACING_FILE))
+                            .ok()
+                            .and_then(|b| serde_json::from_slice(&b).ok())
+                            .unwrap_or_default();
+                        for (x, y, z, r) in crate::protocol::sanitize_facings(facings) {
+                            if r != 0 {
+                                g.world.facing.insert((x, y, z), r);
+                            }
+                        }
                         g.world_info = SaveInfo {
                             folder: save.folder.clone(),
                             name: save.name.clone(),
@@ -161,6 +175,9 @@ impl App {
         g.open_furnace = None;
         g.map_open = false;
         g.dropped.clear();
+        if let Some(b) = saved_items {
+            g.dropped.load_saved(&b);
+        }
         g.particles.clear();
         g.drop_repeat = None;
         // Bu ADIN kaydi: ciktigi yer, bakis, can, envanter, secili yuva. Bu

@@ -1,4 +1,7 @@
-//! Doku Paketi Editoru: bir paketin blok dokularini oyunun icinde boyar.
+//! Doku Paketi Editoru: bir paketin blok dokularini, esya simgelerini,
+//! arayuz parcalarini (nisangah dahil) oyunun icinde boyar ve paket
+//! bilgisini (ad, yapimci, aciklama, surum) duzenler. Simge ve arayuz
+//! parcalari duz resimdir: ayni tuval `NetCanvas::new_flat` ile acilir.
 //!
 //! Ekran oyunun kalibina uyar: `TexEditor::draw` cizer ve bir `EditorAction`
 //! dondurur; app/screens.rs eylemi uygular (paket listesini tazeler, kayittan
@@ -28,7 +31,7 @@ use crate::ui::{hit, panel, tooltip, UI_ACCENT, UI_DANGER, UI_MUTED};
 use canvas::{face_key_color, face_label, NetCanvas, Rgba, CELL_SIZES, CLEAR, FACES};
 use history::History;
 use macroquad::prelude::*;
-use packs::{BlockRef, PackEntry};
+use packs::{BlockRef, FlatRef, PackEntry, PackInfo};
 use preview::Orbit;
 
 /// Ekranin ana uygulamaya bildirdigi is
@@ -75,11 +78,75 @@ const TOOLS: [(Tool, &str, &str, KeyCode); 5] = [
     (Tool::Line, "Çizgi", "Çizgi (L): basılı tutup sürükle, bırakınca düz çizgi çizilir.", KeyCode::L),
 ];
 
+/// Editorun bolumu
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Blocks,
+    Icons,
+    Ui,
+    Info,
+}
+
+/// (bolum, ad, ipucu)
+const MODES: [(Mode, &str, &str); 4] = [
+    (Mode::Blocks, "Bloklar", "Blok dokuları: her blok 3 x 4 açınımlı tek resim."),
+    (
+        Mode::Icons,
+        "İkonlar",
+        "Envanterde ve hızlı erişimde görünen eşya ve blok simgeleri (items/). Düz resim olarak boyanır.",
+    ),
+    (
+        Mode::Ui,
+        "Arayüz",
+        "Düğmeler, paneller, yuvalar, kalpler, nişangah ve diğer arayüz parçaları (ui/). Kenar bilgileri korunur.",
+    ),
+    (Mode::Info, "Paket Bilgisi", "Paketin adı, yapımcısı, açıklaması ve sürümü (pack.json)."),
+];
+
+impl Mode {
+    /// Duz resim listesinin sirasi
+    fn flat_index(self) -> Option<usize> {
+        match self {
+            Mode::Icons => Some(0),
+            Mode::Ui => Some(1),
+            _ => None,
+        }
+    }
+}
+
+/// Duz resim listesi (simgeler ya da arayuz parcalari)
+#[derive(Default)]
+struct FlatList {
+    refs: Vec<FlatRef>,
+    own: Vec<bool>,
+    icons: IconAtlas,
+    sel: usize,
+    scroll: usize,
+}
+
+/// Paket bilgisi alanlari: (ad, ipucu, en fazla karakter)
+const INFO_FIELDS: [(&str, &str, usize); 4] = [
+    ("Paket adı", "Paket listesinde görünen ad. Klasör adı değişmez.", 32),
+    ("Yapımcı", "Paketi hazırlayanın adı.", 32),
+    ("Açıklama", "Paket listesinde adın altında görünen kısa açıklama.", 120),
+    ("Sürüm", "Paketin sürümü, ör. 1.0", 16),
+];
+
+/// Onizleme zemini: (ad, ipucu)
+const PREVIEW_BGS: [(&str, &str); 3] = [
+    ("Dama", "Önizleme zemini: saydam yerler damalı görünür."),
+    ("Koyu", "Önizleme zemini: koyu (gece, mağara)."),
+    ("Açık", "Önizleme zemini: açık (gökyüzü, kar)."),
+];
+
 /// Kaydedilmemis degisiklik varken istenen gecis
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Nav {
     Back,
+    /// Listede (acik bolumde) bir girdi
     Block(usize),
+    /// Tuvalin bolumu degisir (Bloklar / Ikonlar / Arayuz)
+    Mode(Mode),
     Pack(usize),
     /// "Yeni Paket" penceresi (yeni pakete gecince acik blok yeniden okunur)
     NewPack,
@@ -94,11 +161,13 @@ enum Modal {
     Unsaved(Nav),
 }
 
-/// GPU'daki dokular: acinimin tamami ve dunya yonlerindeki yuzler
+/// GPU'daki dokular: acinimin (duz resmin) tamami ve dunya yonlerindeki
+/// yuzler (sadece acinimda)
 struct Gpu {
-    n: u32,
+    w: u32,
+    h: u32,
     net: Texture2D,
-    tiles: [Texture2D; DIR_COUNT],
+    tiles: Option<[Texture2D; DIR_COUNT]>,
 }
 
 fn nearest_texture(w: u32, h: u32, bytes: &[u8]) -> Texture2D {
@@ -111,31 +180,32 @@ fn nearest_texture(w: u32, h: u32, bytes: &[u8]) -> Texture2D {
 /// cizim (ve macroquad'in hic geri vermedigi bir GPU tamponu) acmasin.
 #[derive(Default)]
 struct IconAtlas {
-    /// Blok sirasiyla (kenar, RGBA on yuz)
-    pixels: Vec<(u32, Vec<u8>)>,
-    /// (doku, hucre boyu, satirdaki hucre)
-    tex: Option<(Texture2D, u32, u32)>,
+    /// Liste sirasiyla (genislik, yukseklik, RGBA)
+    pixels: Vec<(u32, u32, Vec<u8>)>,
+    /// (doku, hucre genisligi, hucre yuksekligi, satirdaki hucre)
+    tex: Option<(Texture2D, u32, u32, u32)>,
 }
 
 impl IconAtlas {
     /// Dokuyu simgelerden yeniden kurar (paket acilinca / blok kaydedilince)
     fn rebuild(&mut self) {
         self.tex = None;
-        let cell = self.pixels.iter().map(|p| p.0).max().unwrap_or(0);
-        if cell == 0 || self.pixels.is_empty() {
+        let cw = self.pixels.iter().map(|p| p.0).max().unwrap_or(0);
+        let ch = self.pixels.iter().map(|p| p.1).max().unwrap_or(0);
+        if cw == 0 || ch == 0 || self.pixels.is_empty() {
             return;
         }
-        let cols = (4096 / cell).clamp(1, 32).min(self.pixels.len() as u32);
+        let cols = (4096 / cw).clamp(1, 32).min(self.pixels.len() as u32);
         let rows = (self.pixels.len() as u32).div_ceil(cols);
-        let (w, h) = (cols * cell, rows * cell);
+        let (w, h) = (cols * cw, rows * ch);
         if w > 16384 || h > 16384 {
             return;
         }
         let mut bytes = vec![0u8; (w * h * 4) as usize];
-        for (k, (n, px)) in self.pixels.iter().enumerate() {
-            let (cx, cy) = ((k as u32 % cols) * cell, (k as u32 / cols) * cell);
-            let row = (*n * 4) as usize;
-            for y in 0..*n as usize {
+        for (k, (pw, ph, px)) in self.pixels.iter().enumerate() {
+            let (cx, cy) = ((k as u32 % cols) * cw, (k as u32 / cols) * ch);
+            let row = (*pw * 4) as usize;
+            for y in 0..*ph as usize {
                 if px.len() < (y + 1) * row {
                     break;
                 }
@@ -143,23 +213,25 @@ impl IconAtlas {
                 bytes[start..start + row].copy_from_slice(&px[y * row..(y + 1) * row]);
             }
         }
-        self.tex = Some((nearest_texture(w, h, &bytes), cell, cols));
+        self.tex = Some((nearest_texture(w, h, &bytes), cw, ch, cols));
     }
 
-    /// `i`. blogun simgesi (x, y)'ye `s` boyunda
+    /// `i`. girdinin simgesi (x, y)'deki `s` boyundaki kareye, orani korunarak
     fn draw(&self, i: usize, x: f32, y: f32, s: f32) {
-        let (Some((tex, cell, cols)), Some((n, _))) = (&self.tex, self.pixels.get(i)) else {
+        let (Some((tex, cw, ch, cols)), Some((pw, ph, _))) = (&self.tex, self.pixels.get(i)) else {
             return;
         };
-        let (cx, cy) = ((i as u32 % cols) * cell, (i as u32 / cols) * cell);
+        let (cx, cy) = ((i as u32 % cols) * cw, (i as u32 / cols) * ch);
+        let k = s / (*pw).max(*ph) as f32;
+        let (dw, dh) = (*pw as f32 * k, *ph as f32 * k);
         draw_texture_ex(
             tex,
-            x,
-            y,
+            x + (s - dw) / 2.0,
+            y + (s - dh) / 2.0,
             WHITE,
             DrawTextureParams {
-                dest_size: Some(vec2(s, s)),
-                source: Some(Rect::new(cx as f32, cy as f32, *n as f32, *n as f32)),
+                dest_size: Some(vec2(dw, dh)),
+                source: Some(Rect::new(cx as f32, cy as f32, *pw as f32, *ph as f32)),
                 ..Default::default()
             },
         );
@@ -294,6 +366,21 @@ pub struct TexEditor {
     icons: IconAtlas,
     block: usize,
     block_scroll: usize,
+    /// Gorunen bolum
+    mode: Mode,
+    /// Tuvaldeki resmin bolumu (Paket Bilgisi'nde tuval acik kalir)
+    canvas_mode: Mode,
+    /// Simgeler ve arayuz parcalari
+    flats: [FlatList; 2],
+    /// Acik arayuz parcasinin 9 dilim kenarlari (onizleme icin)
+    flat_border: Option<[f32; 4]>,
+    /// Duz resim onizlemesinin zemini (PREVIEW_BGS)
+    preview_bg: usize,
+    /// Paket bilgisi: duzenlenen ve diskteki hali
+    info: PackInfo,
+    info_saved: PackInfo,
+    /// Yazilan bilgi alani
+    info_focus: Option<usize>,
     canvas: NetCanvas,
     /// Diskteki hali (kaydedilmemis degisiklik = canvas != saved)
     saved: NetCanvas,
@@ -315,7 +402,8 @@ pub struct TexEditor {
     orbit_drag: Option<Vec2>,
     /// Kopyala / yapistir / tumune uygula bu yuzde calisir
     face: NetFace,
-    clipboard: Option<(u32, Vec<u8>)>,
+    /// (genislik, yukseklik, RGBA)
+    clipboard: Option<(u32, u32, Vec<u8>)>,
     modal: Modal,
     /// Durum satiri: (yazi, kalan sure, hata mi)
     message: (String, f32, bool),
@@ -338,6 +426,14 @@ impl Default for TexEditor {
             icons: IconAtlas::default(),
             block: 0,
             block_scroll: 0,
+            mode: Mode::Blocks,
+            canvas_mode: Mode::Blocks,
+            flats: Default::default(),
+            flat_border: None,
+            preview_bg: 0,
+            info: PackInfo::default(),
+            info_saved: PackInfo::default(),
+            info_focus: None,
             canvas: NetCanvas::new(16),
             saved: NetCanvas::new(16),
             history: History::default(),
@@ -377,6 +473,7 @@ impl TexEditor {
     pub fn open(&mut self, active_pack: &str) {
         self.opened = true;
         self.modal = Modal::None;
+        self.info_focus = None;
         self.packs = packs::list_packs();
         if self.packs.is_empty() {
             self.packs.push(PackEntry { folder: packs::DEFAULT_PACK.into(), name: packs::DEFAULT_PACK.into() });
@@ -389,6 +486,11 @@ impl TexEditor {
             .unwrap_or(0);
         self.blocks = packs::block_list();
         self.block = self.block.min(self.blocks.len().saturating_sub(1));
+        self.flats[0].refs = packs::item_list();
+        self.flats[1].refs = packs::ui_list();
+        for f in &mut self.flats {
+            f.sel = f.sel.min(f.refs.len().saturating_sub(1));
+        }
         self.load_pack_meta(16);
         self.load_current_block();
         self.orbit = Orbit::default();
@@ -402,11 +504,33 @@ impl TexEditor {
         self.pack_entry().read_only()
     }
 
-    fn dirty(&self) -> bool {
+    fn canvas_dirty(&self) -> bool {
         self.canvas != self.saved
     }
 
-    /// Paketin hucre boyu, her blogun "kendi dokusu var mi" bilgisi ve simgeleri
+    fn info_dirty(&self) -> bool {
+        self.info != self.info_saved
+    }
+
+    fn dirty(&self) -> bool {
+        self.canvas_dirty() || self.info_dirty()
+    }
+
+    /// Acik tuvalin duz resim listesi (Bloklar'da None)
+    fn flat_list(&self) -> Option<&FlatList> {
+        self.canvas_mode.flat_index().map(|i| &self.flats[i])
+    }
+
+    /// Acik tuvaldeki girdinin adi
+    fn entry_name(&self) -> &str {
+        match self.flat_list() {
+            Some(f) => f.refs.get(f.sel).map_or("", |r| r.name.as_str()),
+            None => self.blocks.get(self.block).map_or("", |b| b.name.as_str()),
+        }
+    }
+
+    /// Paketin hucre boyu, her girdinin "kendi dosyasi var mi" bilgisi,
+    /// simgeleri ve paket bilgisi
     fn load_pack_meta(&mut self, n_default: u32) {
         let root = root();
         let folder = self.pack_entry().folder.clone();
@@ -419,20 +543,46 @@ impl TexEditor {
             self.icons.pixels.push(Self::icon_of(&lb.canvas));
         }
         self.icons.rebuild();
+        for list in &mut self.flats {
+            list.own.clear();
+            list.icons.pixels.clear();
+            for r in &list.refs {
+                let lf = packs::load_flat(&root, &folder, r);
+                list.own.push(lf.own);
+                list.icons.pixels.push(Self::icon_of(&lf.canvas));
+            }
+            list.icons.rebuild();
+        }
+        self.info = packs::read_info(&root, &folder);
+        self.info_saved = self.info.clone();
+        self.info_focus = None;
     }
 
-    fn icon_of(c: &NetCanvas) -> (u32, Vec<u8>) {
-        (c.n, c.face_pixels(NetFace::Front))
+    /// Listedeki simge: blokta on yuz, duz resimde butun resim
+    fn icon_of(c: &NetCanvas) -> (u32, u32, Vec<u8>) {
+        let (w, h) = c.face_size();
+        (w, h, c.face_pixels(NetFace::Front))
+    }
+
+    /// Acik girdinin bu paketteki (eksikse Default'taki) hali
+    fn load_entry(&self, root: &std::path::Path, folder: &str, n: u32) -> Option<(NetCanvas, Option<[f32; 4]>)> {
+        match self.flat_list() {
+            Some(f) => {
+                let lf = packs::load_flat(root, folder, f.refs.get(f.sel)?);
+                Some((lf.canvas, lf.border))
+            }
+            None => Some((packs::load_block(root, folder, self.blocks.get(self.block)?, n).canvas, None)),
+        }
     }
 
     fn load_current_block(&mut self) {
-        let Some(block) = self.blocks.get(self.block) else {
-            self.canvas = NetCanvas::new(self.pack_n);
-            self.saved = self.canvas.clone();
-            return;
-        };
-        let lb = packs::load_block(&root(), &self.pack_entry().folder, block, self.pack_n);
-        self.canvas = lb.canvas;
+        let folder = self.pack_entry().folder.clone();
+        let (canvas, border) = self.load_entry(&root(), &folder, self.pack_n).unwrap_or_else(|| {
+            let c = if self.canvas_mode == Mode::Blocks { NetCanvas::new(self.pack_n) } else { NetCanvas::new_flat(16, 16) };
+            (c, None)
+        });
+        self.canvas = canvas;
+        self.flat_border = border;
         self.saved = self.canvas.clone();
         self.history.clear();
         self.stroke = None;
@@ -441,9 +591,11 @@ impl TexEditor {
         self.fit = true;
     }
 
-    /// Istenen gecis; kaydedilmemis degisiklik varsa once sorulur
+    /// Istenen gecis; kaydedilmemis degisiklik varsa once sorulur. Girdi /
+    /// bolum degisince sadece tuval sorulur (paket bilgisi yerinde kalir).
     fn request(&mut self, nav: Nav) -> EditorAction {
-        if self.dirty() {
+        let canvas_only = matches!(nav, Nav::Block(_) | Nav::Mode(_));
+        if if canvas_only { self.canvas_dirty() } else { self.dirty() } {
             self.modal = Modal::Unsaved(nav);
             return EditorAction::None;
         }
@@ -457,8 +609,18 @@ impl TexEditor {
                 return EditorAction::Back;
             }
             Nav::Block(i) => {
-                self.block = i.min(self.blocks.len().saturating_sub(1));
+                match self.canvas_mode.flat_index() {
+                    Some(k) => self.flats[k].sel = i.min(self.flats[k].refs.len().saturating_sub(1)),
+                    None => self.block = i.min(self.blocks.len().saturating_sub(1)),
+                }
                 self.load_current_block();
+            }
+            Nav::Mode(m) => {
+                self.mode = m;
+                if m != Mode::Info && m != self.canvas_mode {
+                    self.canvas_mode = m;
+                    self.load_current_block();
+                }
             }
             Nav::Pack(i) => {
                 self.pack = i.min(self.packs.len().saturating_sub(1));
@@ -466,11 +628,21 @@ impl TexEditor {
                 self.load_current_block();
             }
             Nav::NewPack => {
-                self.modal = Modal::NewPack { name: "Yeni Paket".into(), n: self.canvas.n, copy: false, error: String::new() };
+                self.modal = Modal::NewPack { name: "Yeni Paket".into(), n: self.modal_n(), copy: false, error: String::new() };
             }
             Nav::Quit => return EditorAction::Quit,
         }
         EditorAction::None
+    }
+
+    /// Bolum secimi: Paket Bilgisi ve tuvalin kendi bolumu sorusuz acilir
+    fn select_mode(&mut self, m: Mode) -> EditorAction {
+        if m == Mode::Info || m == self.canvas_mode {
+            self.mode = m;
+            self.info_focus = None;
+            return EditorAction::None;
+        }
+        self.request(Nav::Mode(m))
     }
 
     /// Pencere kapatilmak istendi: kaydedilmemis degisiklik varsa sorar ve
@@ -487,34 +659,104 @@ impl TexEditor {
         self.message = (text.into(), if error { 5.0 } else { 3.0 }, error);
     }
 
-    /// Blogu pakete yazar
+    /// Kaydeder: tuval bolumunde acik girdiyi (ve degistiyse paket
+    /// bilgisini), Paket Bilgisi'nde bilgiyi (ve degistiyse tuvali)
     fn save(&mut self) -> EditorAction {
         if self.read_only() {
-            self.open_copy_modal(self.canvas.n);
+            self.open_copy_modal(self.modal_n());
             return EditorAction::None;
         }
-        let Some(block) = self.blocks.get(self.block).cloned() else {
-            return EditorAction::None;
-        };
         let folder = self.pack_entry().folder.clone();
-        match packs::save_block(&root(), &folder, &block, &self.canvas) {
+        let mut wrote = false;
+        if self.mode != Mode::Info || self.canvas_dirty() {
+            wrote |= self.save_canvas(&folder);
+        }
+        if self.mode == Mode::Info || self.info_dirty() {
+            wrote |= self.save_info(&folder);
+        }
+        if wrote {
+            EditorAction::Saved { folder, leave: false }
+        } else {
+            EditorAction::None
+        }
+    }
+
+    /// Acik girdiyi pakete yazar
+    fn save_canvas(&mut self, folder: &str) -> bool {
+        let root = root();
+        let (result, name) = match self.canvas_mode.flat_index() {
+            Some(k) => {
+                let Some(r) = self.flats[k].refs.get(self.flats[k].sel).cloned() else {
+                    return false;
+                };
+                (packs::save_flat(&root, folder, &r, &self.canvas), r.name)
+            }
+            None => {
+                let Some(block) = self.blocks.get(self.block).cloned() else {
+                    return false;
+                };
+                (packs::save_block(&root, folder, &block, &self.canvas), block.name)
+            }
+        };
+        match result {
             Ok(_) => {
                 self.saved = self.canvas.clone();
-                if let Some(o) = self.own.get_mut(self.block) {
+                let icon = Self::icon_of(&self.canvas);
+                let (own, icons, i) = match self.canvas_mode.flat_index() {
+                    Some(k) => {
+                        let f = &mut self.flats[k];
+                        (&mut f.own, &mut f.icons, f.sel)
+                    }
+                    None => {
+                        self.pack_n = self.canvas.n;
+                        (&mut self.own, &mut self.icons, self.block)
+                    }
+                };
+                if let Some(o) = own.get_mut(i) {
                     *o = true;
                 }
-                if let Some(slot) = self.icons.pixels.get_mut(self.block) {
-                    *slot = Self::icon_of(&self.canvas);
-                    self.icons.rebuild();
+                if let Some(slot) = icons.pixels.get_mut(i) {
+                    *slot = icon;
+                    icons.rebuild();
                 }
-                self.pack_n = self.canvas.n;
-                self.say(format!("Kaydedildi: {}", block.name), false);
-                EditorAction::Saved { folder, leave: false }
+                self.say(format!("Kaydedildi: {name}"), false);
+                true
             }
             Err(e) => {
                 self.say(format!("Kaydedilemedi: {e}"), true);
-                EditorAction::None
+                false
             }
+        }
+    }
+
+    /// Paket bilgisini pack.json'a yazar; paket listesi yeni adla tazelenir
+    fn save_info(&mut self, folder: &str) -> bool {
+        match packs::save_info(&root(), folder, &self.info) {
+            Ok(()) => {
+                self.info.name = self.info.name.trim().to_string();
+                self.info_saved = self.info.clone();
+                self.packs = packs::list_packs();
+                if let Some(i) = self.packs.iter().position(|p| p.folder == folder) {
+                    self.pack = i;
+                }
+                if self.mode == Mode::Info {
+                    self.say(format!("Kaydedildi: {}", self.info.name), false);
+                }
+                true
+            }
+            Err(e) => {
+                self.say(format!("Kaydedilemedi: {e}"), true);
+                false
+            }
+        }
+    }
+
+    /// Yeni paket / kopya penceresinde onerilen hucre boyu
+    fn modal_n(&self) -> u32 {
+        if self.canvas_mode == Mode::Blocks {
+            self.canvas.n
+        } else {
+            self.pack_n
         }
     }
 
@@ -526,7 +768,7 @@ impl TexEditor {
     /// Duzenlenebilir mi; Default'ta kopya penceresini acar
     fn editable(&mut self) -> bool {
         if self.read_only() {
-            self.open_copy_modal(self.canvas.n);
+            self.open_copy_modal(self.modal_n());
             return false;
         }
         true
@@ -559,23 +801,29 @@ impl TexEditor {
     }
 
     fn copy_face(&mut self) {
-        self.clipboard = Some((self.canvas.n, self.canvas.face_pixels(self.face)));
-        self.say(format!("Kopyalandı: {}", face_label(self.face)), false);
+        let (w, h) = self.canvas.face_size();
+        self.clipboard = Some((w, h, self.canvas.face_pixels(self.face)));
+        if self.canvas.is_flat() {
+            self.say(format!("Kopyalandı: {}", self.entry_name()), false);
+        } else {
+            self.say(format!("Kopyalandı: {}", face_label(self.face)), false);
+        }
     }
 
     fn paste_face(&mut self) {
-        let Some((n, px)) = self.clipboard.clone() else {
+        let Some((w, h, px)) = self.clipboard.clone() else {
             return;
         };
         let face = self.face;
         self.edit(|c| {
-            let px = if n == c.n { px } else { canvas::resample(&px, n, n, c.n, c.n) };
+            let (fw, fh) = c.face_size();
+            let px = if (w, h) == (fw, fh) { px } else { canvas::resample(&px, w, h, fw, fh) };
             c.set_face_pixels(face, &px)
         });
     }
 
     fn set_cell_size(&mut self, n: u32) {
-        if n == self.canvas.n {
+        if n == self.canvas.n && self.canvas.face_size() == (n, n) {
             return;
         }
         if self.read_only() {
@@ -584,7 +832,7 @@ impl TexEditor {
         }
         // pack_n kayitta degisir (kaydedilmezse sonraki blok eski boyda acilir)
         let before = self.canvas.clone();
-        self.canvas = self.canvas.resampled(n);
+        self.canvas = if self.canvas.is_flat() { self.canvas.resized(n, n) } else { self.canvas.resampled(n) };
         self.history.push(before);
         self.gpu_dirty = true;
     }
@@ -606,30 +854,32 @@ impl TexEditor {
     /// GPU dokularini tuvale esitler
     fn sync_gpu(&mut self) {
         let n = self.canvas.n;
-        let fresh = self.gpu.as_ref().map_or(true, |g| g.n != n);
+        let (w, h, flat) = (self.canvas.width(), self.canvas.height(), self.canvas.is_flat());
+        let fresh = self.gpu.as_ref().map_or(true, |g| g.w != w || g.h != h || g.tiles.is_some() == flat);
         if fresh {
-            // Hucre boyu degisti (geri al / olcekle): yeniden sigdir
+            // Boy degisti (geri al / olcekle / baska girdi): yeniden sigdir
             if self.gpu.is_some() {
                 self.fit = true;
             }
-            let tiles = self.canvas.dir_tiles();
-            self.gpu = Some(Gpu {
-                n,
-                net: nearest_texture(self.canvas.width(), self.canvas.height(), &self.canvas.px),
-                tiles: std::array::from_fn(|d| nearest_texture(n, n, &tiles[d].bytes)),
+            let tiles = (!flat).then(|| {
+                let t = self.canvas.dir_tiles();
+                std::array::from_fn(|d| nearest_texture(n, n, &t[d].bytes))
             });
+            self.gpu = Some(Gpu { w, h, net: nearest_texture(w, h, &self.canvas.px), tiles });
         } else if self.gpu_dirty {
             if let Some(g) = &self.gpu {
                 g.net.update(&self.canvas.to_image());
-                for (t, img) in g.tiles.iter().zip(self.canvas.dir_tiles()) {
-                    t.update(&img);
+                if let Some(tiles) = &g.tiles {
+                    for (t, img) in tiles.iter().zip(self.canvas.dir_tiles()) {
+                        t.update(&img);
+                    }
                 }
             }
         }
         self.gpu_dirty = false;
     }
 
-    /// Ad kutusuna yazi (app/input.rs'ten)
+    /// Ad kutusuna / paket bilgisi alanina yazi (app/input.rs'ten)
     pub fn handle_typing(&mut self, typed: &[char], dt: f32) {
         if let Modal::NewPack { name, error, .. } = &mut self.modal {
             let before = name.clone();
@@ -637,7 +887,36 @@ impl TexEditor {
             if *name != before {
                 error.clear();
             }
+            return;
         }
+        if !matches!(self.modal, Modal::None) || self.mode != Mode::Info {
+            return;
+        }
+        let Some(i) = self.info_focus else {
+            return;
+        };
+        if self.read_only() {
+            if !typed.is_empty() {
+                self.info_focus = None;
+                self.open_copy_modal(self.modal_n());
+            }
+            return;
+        }
+        let max = INFO_FIELDS[i].2;
+        let field = match i {
+            0 => &mut self.info.name,
+            1 => &mut self.info.author,
+            2 => &mut self.info.description,
+            _ => &mut self.info.version,
+        };
+        // Aciklamada noktalama da yazilabilir
+        for &c in typed {
+            let ok = crate::screens::name_char_allowed(c) || (i == 2 && ",:;?/+&%".contains(c));
+            if ok && field.chars().count() < max {
+                field.push(c);
+            }
+        }
+        crate::screens::edit_text(field, &[], max, &mut self.backspace, dt);
     }
 
     // ---------------------------------------------------------------- cizim
@@ -676,9 +955,15 @@ impl TexEditor {
         let a = self.draw_left(&l, m, click, &mut tip);
         action = merge(action, a);
         theme::flush_text_batch();
-        self.draw_center(&l, m, click, modal, &mut tip);
-        theme::flush_text_batch();
-        self.draw_right(&l, m, click, &mut tip);
+        if self.mode == Mode::Info {
+            self.draw_info(&l, m, click, &mut tip);
+            theme::flush_text_batch();
+            self.draw_info_card(&l);
+        } else {
+            self.draw_center(&l, m, click, modal, &mut tip);
+            theme::flush_text_batch();
+            self.draw_right(&l, m, click, &mut tip);
+        }
         theme::end_text_batch();
         if !matches!(self.modal, Modal::None) {
             theme::begin_text_batch();
@@ -694,11 +979,32 @@ impl TexEditor {
     }
 
     fn shortcuts(&mut self) -> EditorAction {
+        let ctrl = ctrl_down();
+        let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+        if self.mode == Mode::Info {
+            // Yazi alanlari: Esc alandan cikar, Tab / Enter sonraki alana gecer
+            if let Some(i) = self.info_focus {
+                if is_key_pressed(KeyCode::Escape) {
+                    self.info_focus = None;
+                } else if is_key_pressed(KeyCode::Tab) || is_key_pressed(KeyCode::Enter) {
+                    let k = INFO_FIELDS.len();
+                    self.info_focus = Some(if shift { (i + k - 1) % k } else { (i + 1) % k });
+                } else if ctrl && is_key_pressed(KeyCode::S) {
+                    return self.save();
+                }
+                return EditorAction::None;
+            }
+            if is_key_pressed(KeyCode::Escape) {
+                return self.request(Nav::Back);
+            }
+            if ctrl && is_key_pressed(KeyCode::S) {
+                return self.save();
+            }
+            return EditorAction::None;
+        }
         if is_key_pressed(KeyCode::Escape) {
             return self.request(Nav::Back);
         }
-        let ctrl = ctrl_down();
-        let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
         if ctrl {
             if is_key_pressed(KeyCode::Z) {
                 if shift {
@@ -731,9 +1037,9 @@ impl TexEditor {
         let base = r.y + r.h / 2.0 + 10.0;
         theme::shadow_text("Doku Paketi Editörü", r.x + 18.0, base, 30.0, theme::GOLD);
         let title_w = theme::text_width("Doku Paketi Editörü", 30.0);
-        let block_name = self.blocks.get(self.block).map_or("", |b| b.name.as_str());
+        let entry = if self.mode == Mode::Info { "Paket Bilgisi" } else { self.entry_name() };
         let star = if self.dirty() { " *" } else { "" };
-        let info = format!("{}  /  {}{}", self.pack_entry().name, block_name, star);
+        let info = format!("{}  /  {}{}", self.pack_entry().name, entry, star);
 
         let mut action = EditorAction::None;
         let bh = 40.0;
@@ -753,7 +1059,12 @@ impl TexEditor {
         }
         if hit(m, bx, by, 130.0, bh) {
             *tip = Some(if can_save {
-                "Bloğu pakete kaydeder (Ctrl+S); oyun yeni dokuyu hemen kullanır.".into()
+                match self.mode {
+                    Mode::Blocks => "Bloğu pakete kaydeder (Ctrl+S); oyun yeni dokuyu hemen kullanır.".into(),
+                    Mode::Icons => "Simgeyi pakete kaydeder (Ctrl+S); envanter yeni simgeyi hemen kullanır.".into(),
+                    Mode::Ui => "Arayüz parçasını pakete kaydeder (Ctrl+S); oyun yeni görünümü hemen kullanır.".into(),
+                    Mode::Info => "Paket bilgisini pack.json dosyasına kaydeder (Ctrl+S).".into(),
+                }
             } else {
                 "Default paketi salt okunurdur: değiştirmek için kopyasını oluştur.".into()
             });
@@ -836,57 +1147,104 @@ impl TexEditor {
         y += bh + 6.0;
         let copy_style = if self.read_only() { Style::Primary } else { Style::Normal };
         if theme::draw_button("Kopya Oluştur", x, y, w, bh, m, click, copy_style, true) {
-            self.open_copy_modal(self.canvas.n);
+            self.open_copy_modal(self.modal_n());
         }
         if hit(m, x, y, w, bh) {
-            *tip = Some("Bu paketin kopyasını yeni bir adla oluşturur; açık blok kopyada düzenlenir.".into());
+            *tip = Some("Bu paketin kopyasını yeni bir adla oluşturur; açık resim kopyada düzenlenir.".into());
         }
         y += bh + 12.0;
-        // Hucre boyu
-        theme::shadow_text("Hücre", x, y + 22.0, 18.0, UI_MUTED);
-        let lw = theme::text_width("Hücre", 18.0) + 10.0;
-        let sw = (w - lw - 12.0) / 3.0;
-        for (i, n) in CELL_SIZES.into_iter().enumerate() {
-            let bx = x + lw + i as f32 * (sw + 6.0);
-            if theme::draw_tab_button(&n.to_string(), bx, y, sw, bh, m, click, self.canvas.n == n) {
-                self.set_cell_size(n);
+        // Bolumler: 2 x 2 sekme
+        let tw = (w - 6.0) / 2.0;
+        for (i, (mode, label, help)) in MODES.iter().enumerate() {
+            let bx = x + (i % 2) as f32 * (tw + 6.0);
+            let by = y + (i / 2) as f32 * (bh + 6.0);
+            if theme::draw_tab_button(label, bx, by, tw, bh, m, click, self.mode == *mode) && self.mode != *mode {
+                action = self.select_mode(*mode);
             }
-            if hit(m, bx, y, sw, bh) {
-                *tip = Some(format!(
-                    "Hücre boyu {n} piksel: bloğun her yüzü {n} x {n}, resim {} x {} olur. Değiştirmek bloğu piksel bozmadan ölçekler.",
-                    3 * n,
-                    4 * n
-                ));
+            if hit(m, bx, by, tw, bh) {
+                *tip = Some((*help).into());
+            }
+        }
+        y += 2.0 * bh + 6.0 + 12.0;
+        if self.mode == Mode::Info {
+            return action;
+        }
+        // Hucre boyu (blok) / simge boyu; arayuz parcasinin boyu sadece yazilir
+        if self.mode == Mode::Ui {
+            let (cw, ch) = self.canvas.face_size();
+            theme::shadow_text(&format!("Boyut  {cw} x {ch}"), x, y + 22.0, 18.0, UI_MUTED);
+            if hit(m, x, y, w, bh) {
+                *tip = Some("Arayüz parçasının boyu Default paketindekiyle aynı kalır; kenar bilgileri bu boya göredir.".into());
+            }
+        } else {
+            let label = if self.mode == Mode::Blocks { "Hücre" } else { "Boyut" };
+            theme::shadow_text(label, x, y + 22.0, 18.0, UI_MUTED);
+            let lw = theme::text_width("Hücre", 18.0).max(theme::text_width("Boyut", 18.0)) + 10.0;
+            let sw = (w - lw - 12.0) / 3.0;
+            let size = self.canvas.face_size();
+            for (i, n) in CELL_SIZES.into_iter().enumerate() {
+                let bx = x + lw + i as f32 * (sw + 6.0);
+                if theme::draw_tab_button(&n.to_string(), bx, y, sw, bh, m, click, size == (n, n)) {
+                    self.set_cell_size(n);
+                }
+                if hit(m, bx, y, sw, bh) {
+                    *tip = Some(if self.mode == Mode::Blocks {
+                        format!(
+                            "Hücre boyu {n} piksel: bloğun her yüzü {n} x {n}, resim {} x {} olur. Değiştirmek bloğu piksel bozmadan ölçekler.",
+                            3 * n,
+                            4 * n
+                        )
+                    } else {
+                        format!("Simge {n} x {n} piksel olur. Değiştirmek simgeyi piksel bozmadan ölçekler.")
+                    });
+                }
             }
         }
         y += bh + 18.0;
 
-        // Blok listesi
-        section_label("Bloklar", x, y + 6.0);
+        // Liste: bloklar, simgeler ya da arayuz parcalari
+        let title = match self.mode {
+            Mode::Icons => "İkonlar",
+            Mode::Ui => "Arayüz",
+            _ => "Bloklar",
+        };
+        section_label(title, x, y + 6.0);
         y += 16.0;
         let list = Rect::new(x - 4.0, y, w + 8.0, r.y + r.h - 12.0 - y);
         inner_box(list);
         let row_h = 38.0;
         let visible = ((list.h - 8.0) / row_h).floor().max(1.0) as usize;
-        let max_scroll = self.blocks.len().saturating_sub(visible);
+        let len = match self.mode.flat_index() {
+            Some(k) => self.flats[k].refs.len(),
+            None => self.blocks.len(),
+        };
+        let (sel, mut scroll) = match self.mode.flat_index() {
+            Some(k) => (self.flats[k].sel, self.flats[k].scroll),
+            None => (self.block, self.block_scroll),
+        };
+        let max_scroll = len.saturating_sub(visible);
         if hit(m, list.x, list.y, list.w, list.h) {
             let wheel = mouse_wheel().1;
             if wheel < 0.0 {
-                self.block_scroll = (self.block_scroll + 1).min(max_scroll);
+                scroll = (scroll + 1).min(max_scroll);
             } else if wheel > 0.0 {
-                self.block_scroll = self.block_scroll.saturating_sub(1);
+                scroll = scroll.saturating_sub(1);
             }
         }
-        self.block_scroll = self.block_scroll.min(max_scroll);
+        scroll = scroll.min(max_scroll);
+        match self.mode.flat_index() {
+            Some(k) => self.flats[k].scroll = scroll,
+            None => self.block_scroll = scroll,
+        }
         let mut pick = None;
         // Simgeler satirlarin sekillerinden sonra, hepsi tek dokudan (tek cizim);
         // satirlar ust uste binmez, goruntu ayni
         let mut icon_spots: Vec<(usize, f32, f32, f32)> = Vec::new();
-        for (row, i) in (self.block_scroll..self.blocks.len()).take(visible).enumerate() {
+        for (row, i) in (scroll..len).take(visible).enumerate() {
             let ry = list.y + 4.0 + row as f32 * row_h;
             let (rx, rw) = (list.x + 4.0, list.w - 8.0);
             let hover = hit(m, rx, ry, rw, row_h - 2.0);
-            if i == self.block {
+            if i == sel {
                 draw_rectangle(rx, ry, rw, row_h - 2.0, Color::new(0.85, 0.55, 0.30, 0.35));
                 draw_rectangle_lines(rx, ry, rw, row_h - 2.0, 2.0, theme::GOLD);
             } else if hover {
@@ -896,33 +1254,52 @@ impl TexEditor {
             let (ix, iy) = (rx + 5.0, ry + (row_h - 2.0 - s) / 2.0);
             draw_rectangle(ix - 1.0, iy - 1.0, s + 2.0, s + 2.0, theme::MAROON);
             icon_spots.push((i, ix, iy, s));
-            let b = &self.blocks[i];
-            let own = self.own.get(i).copied().unwrap_or(false);
-            let name = theme::fit_text(&b.name, rw - s - 30.0, 20.0);
-            theme::text(&name, ix + s + 10.0, ry + 25.0, 20.0, if i == self.block { WHITE } else { theme::CREAM });
+            let (name, own) = match self.mode.flat_index() {
+                Some(k) => (self.flats[k].refs[i].name.as_str(), self.flats[k].own.get(i).copied().unwrap_or(false)),
+                None => (self.blocks[i].name.as_str(), self.own.get(i).copied().unwrap_or(false)),
+            };
+            let fitted = theme::fit_text(name, rw - s - 30.0, 20.0);
+            theme::text(&fitted, ix + s + 10.0, ry + 25.0, 20.0, if i == sel { WHITE } else { theme::CREAM });
             if own {
                 draw_rectangle(rx + rw - 12.0, ry + (row_h - 2.0) / 2.0 - 3.0, 6.0, 6.0, theme::GOLD);
             }
             if hover {
-                let from = if b.is_vanilla() { "Default paketinden" } else { "modun kendi dokusundan" };
-                *tip = Some(if own {
-                    format!("{}: bu pakette kendi dokusu var.", b.name)
-                } else {
-                    format!("{}: bu pakette dokusu yok, oyunda {} geliyor.", b.name, from)
+                *tip = Some(match self.mode.flat_index() {
+                    Some(k) => {
+                        let f = &self.flats[k].refs[i];
+                        let from = if f.mod_id.is_some() { "modun kendi dokusundan" } else { "Default paketinden" };
+                        if own {
+                            format!("{name}: bu pakette kendi resmi var ({}).", f.rel_path())
+                        } else {
+                            format!("{name}: bu pakette resmi yok, oyunda {from} geliyor ({}).", f.rel_path())
+                        }
+                    }
+                    None => {
+                        let from = if self.blocks[i].is_vanilla() { "Default paketinden" } else { "modun kendi dokusundan" };
+                        if own {
+                            format!("{name}: bu pakette kendi dokusu var.")
+                        } else {
+                            format!("{name}: bu pakette dokusu yok, oyunda {from} geliyor.")
+                        }
+                    }
                 });
-                if click && i != self.block {
+                if click && i != sel {
                     pick = Some(i);
                 }
             }
         }
+        let atlas = match self.mode.flat_index() {
+            Some(k) => &self.flats[k].icons,
+            None => &self.icons,
+        };
         for (i, ix, iy, s) in icon_spots {
-            self.icons.draw(i, ix, iy, s);
+            atlas.draw(i, ix, iy, s);
         }
-        if self.blocks.len() > visible {
+        if len > visible {
             // Kaydirma cubugu
             let th = list.h - 8.0;
-            let bar_h = (th * visible as f32 / self.blocks.len() as f32).max(20.0);
-            let t = self.block_scroll as f32 / max_scroll.max(1) as f32;
+            let bar_h = (th * visible as f32 / len as f32).max(20.0);
+            let t = scroll as f32 / max_scroll.max(1) as f32;
             draw_rectangle(list.x + list.w - 6.0, list.y + 4.0 + (th - bar_h) * t, 3.0, bar_h, Color::new(1.0, 0.85, 0.6, 0.5));
         }
         if let Some(i) = pick {
@@ -975,11 +1352,32 @@ impl TexEditor {
         }
         y += bh + 8.0;
 
-        // ---- 2. satir: yuz secimi ve yuz islemleri
+        // ---- 2. satir: yuz secimi ve yuz islemleri (duz resimde kopyala / yapistir)
+        let flat = self.canvas.is_flat();
+        if flat {
+            let pos = flow(x, w, &[("Kopyala", false), ("Yapıştır", false)]);
+            let (bx, bw) = pos[0];
+            if theme::draw_button("Kopyala", bx, y, bw, bh, m, click, Style::Normal, true) {
+                self.copy_face();
+            }
+            if hit(m, bx, y, bw, bh) {
+                *tip = Some("Resmin tamamını kopyala (Ctrl+C).".into());
+            }
+            let (bx, bw) = pos[1];
+            if theme::draw_button("Yapıştır", bx, y, bw, bh, m, click, Style::Normal, self.clipboard.is_some()) {
+                self.paste_face();
+            }
+            if hit(m, bx, y, bw, bh) {
+                *tip = Some("Kopyalananı bu resme yapıştır; boyu farklıysa ölçeklenir (Ctrl+V).".into());
+            }
+        }
         let mut labels: Vec<(&str, bool)> = FACES.iter().map(|f| (face_label(*f), false)).collect();
         labels.extend([("Kopyala", true), ("Yapıştır", false), ("Tümüne Uygula", false)]);
         let pos = flow(x, w, &labels);
         for (i, face) in FACES.iter().enumerate() {
+            if flat {
+                break;
+            }
             let (bx, bw) = pos[i];
             if theme::draw_tab_button(face_label(*face), bx, y, bw, bh, m, click, self.face == *face) {
                 self.face = *face;
@@ -993,27 +1391,29 @@ impl TexEditor {
                 ));
             }
         }
-        let (bx, bw) = pos[6];
-        if theme::draw_button("Kopyala", bx, y, bw, bh, m, click, Style::Normal, true) {
-            self.copy_face();
-        }
-        if hit(m, bx, y, bw, bh) {
-            *tip = Some("Seçili yüzü kopyala (Ctrl+C).".into());
-        }
-        let (bx, bw) = pos[7];
-        if theme::draw_button("Yapıştır", bx, y, bw, bh, m, click, Style::Normal, self.clipboard.is_some()) {
-            self.paste_face();
-        }
-        if hit(m, bx, y, bw, bh) {
-            *tip = Some("Kopyalanan yüzü seçili yüze yapıştır (Ctrl+V).".into());
-        }
-        let (bx, bw) = pos[8];
-        if theme::draw_button("Tümüne Uygula", bx, y, bw, bh, m, click, Style::Normal, true) {
-            let face = self.face;
-            self.edit(|c| c.apply_to_all(face));
-        }
-        if hit(m, bx, y, bw, bh) {
-            *tip = Some("Seçili yüzü bloğun altı yüzüne de uygula.".into());
+        if !flat {
+            let (bx, bw) = pos[6];
+            if theme::draw_button("Kopyala", bx, y, bw, bh, m, click, Style::Normal, true) {
+                self.copy_face();
+            }
+            if hit(m, bx, y, bw, bh) {
+                *tip = Some("Seçili yüzü kopyala (Ctrl+C).".into());
+            }
+            let (bx, bw) = pos[7];
+            if theme::draw_button("Yapıştır", bx, y, bw, bh, m, click, Style::Normal, self.clipboard.is_some()) {
+                self.paste_face();
+            }
+            if hit(m, bx, y, bw, bh) {
+                *tip = Some("Kopyalanan yüzü seçili yüze yapıştır (Ctrl+V).".into());
+            }
+            let (bx, bw) = pos[8];
+            if theme::draw_button("Tümüne Uygula", bx, y, bw, bh, m, click, Style::Normal, true) {
+                let face = self.face;
+                self.edit(|c| c.apply_to_all(face));
+            }
+            if hit(m, bx, y, bw, bh) {
+                *tip = Some("Seçili yüzü bloğun altı yüzüne de uygula.".into());
+            }
         }
         y += bh + 10.0;
 
@@ -1122,7 +1522,13 @@ impl TexEditor {
         clip(Some(area));
         draw_rectangle(area.x, area.y, area.w, area.h, Color::new(0.05, 0.04, 0.05, 1.0));
         let cell = n as f32 * z;
-        for row in 0..4u32 {
+        if flat {
+            let rect = Rect::new(o.x, o.y, nw as f32 * z, nh as f32 * z);
+            if let Some(vis) = intersect(rect, area) {
+                checker(vis, vec2(rect.x, rect.y), 8.0, Color::new(0.80, 0.80, 0.82, 1.0), Color::new(0.64, 0.64, 0.67, 1.0));
+            }
+        }
+        for row in 0..if flat { 0 } else { 4u32 } {
             for col in 0..3u32 {
                 let rect = Rect::new(o.x + col as f32 * cell, o.y + row as f32 * cell, cell, cell);
                 let Some(vis) = intersect(rect, area) else {
@@ -1147,8 +1553,27 @@ impl TexEditor {
         if let Some(g) = &self.gpu {
             draw_texture_ex(&g.net, o.x, o.y, WHITE, DrawTextureParams { dest_size: Some(vec2(nw as f32 * z, nh as f32 * z)), ..Default::default() });
         }
+        // Piksel izgarasi (duz resimde butun resim)
+        if flat && self.grid && z >= 5.0 {
+            let c = Color::new(0.55, 0.55, 0.58, 0.35);
+            let (rx, ry) = (o.x.round(), o.y.round());
+            let (fw, fh) = (nw as f32 * z, nh as f32 * z);
+            for i in 1..nw {
+                let d = i as f32 * z + 0.5;
+                let c = if i % 4 == 0 { Color::new(0.85, 0.8, 0.7, 0.5) } else { c };
+                draw_line(rx + d, ry, rx + d, ry + fh, 1.0, c);
+            }
+            for i in 1..nh {
+                let d = i as f32 * z + 0.5;
+                let c = if i % 4 == 0 { Color::new(0.85, 0.8, 0.7, 0.5) } else { c };
+                draw_line(rx, ry + d, rx + fw, ry + d, 1.0, c);
+            }
+        }
+        if flat {
+            draw_rectangle_lines(o.x - 1.0, o.y - 1.0, nw as f32 * z + 2.0, nh as f32 * z + 2.0, 2.0, theme::GOLD);
+        }
         // Piksel izgarasi (sadece yuz hucrelerinde)
-        if self.grid && z >= 5.0 {
+        if !flat && self.grid && z >= 5.0 {
             // Orta gri: hem acik hem koyu piksellerde gorunur
             let c = Color::new(0.55, 0.55, 0.58, 0.35);
             for face in FACES {
@@ -1165,16 +1590,16 @@ impl TexEditor {
         }
         // Acinim cizgileri (sablondaki gibi butun hucre sinirlari)
         let edge = Color::new(1.0, 0.92, 0.75, 0.22);
-        for col in 0..=3 {
+        for col in 0..if flat { 0 } else { 4 } {
             let lx = o.x + col as f32 * cell;
             draw_line(lx, o.y, lx, o.y + 4.0 * cell, 1.0, edge);
         }
-        for row in 0..=4 {
+        for row in 0..if flat { 0 } else { 5 } {
             let ly = o.y + row as f32 * cell;
             draw_line(o.x, ly, o.x + 3.0 * cell, ly, 1.0, edge);
         }
         // Yuz cerceveleri (kullanicinin renk anahtari) ve etiketler
-        for face in FACES {
+        for face in if flat { [].as_slice() } else { FACES.as_slice() }.iter().copied() {
             let (fx, fy) = self.canvas.face_origin(face);
             let (rx, ry) = (o.x + fx as f32 * z, o.y + fy as f32 * z);
             let k = rgba_color(face_key_color(face));
@@ -1214,21 +1639,42 @@ impl TexEditor {
         let left = Rect::new(cx, area.y, RULER, area.h);
         let mx = over.then_some(m.x);
         let my = over.then_some(m.y);
-        draw_ruler(top, true, o.x, z, nw, n, mx);
-        draw_ruler(left, false, o.y, z, nh, n, my);
+        // Duz resimde numarali cizgiler 8 / 16 / 64 pikselde (yazilar sigsin)
+        let ruler_cell = if !flat {
+            n
+        } else if nw.max(nh) <= 32 {
+            8
+        } else if nw.max(nh) <= 128 {
+            16
+        } else {
+            64
+        };
+        draw_ruler(top, true, o.x, z, nw, ruler_cell, mx);
+        draw_ruler(left, false, o.y, z, nh, ruler_cell, my);
         // Kose: cetvellerin sifir noktasi
         draw_rectangle(cx, cy, RULER, RULER, Color::new(0.20, 0.13, 0.12, 1.0));
         draw_rectangle_lines(cx, cy, RULER, RULER, 1.0, Color::new(1.0, 0.9, 0.6, 0.35));
         if (hit(m, top.x, top.y, top.w, top.h) || hit(m, left.x, left.y, left.w, left.h)) && !modal {
-            *tip = Some(format!(
-                "Cetvel: doku pikseli ölçeği. Kısa çizgi her piksel, uzunlar 4 ve 8 piksel, en uzunlar hücre sınırları ({n} piksel). Açınım cetvelin sıfırına dayalıdır."
-            ));
+            *tip = Some(if flat {
+                format!("Cetvel: doku pikseli ölçeği. Kısa çizgi her piksel, uzunlar 4 ve 8 piksel, numaralılar {ruler_cell} pikselde. Resim cetvelin sıfırına dayalıdır.")
+            } else {
+                format!(
+                    "Cetvel: doku pikseli ölçeği. Kısa çizgi her piksel, uzunlar 4 ve 8 piksel, en uzunlar hücre sınırları ({n} piksel). Açınım cetvelin sıfırına dayalıdır."
+                )
+            });
         }
 
         // -- durum satiri
         let sy = box_r.y + box_r.h + 20.0;
-        let mut status = format!("{} x {}   Hücre {}   x{}", nw, nh, n, z as u32);
-        if let Some(face) = hover_face {
+        let mut status = if flat {
+            format!("{} x {}   x{}", nw, nh, z as u32)
+        } else {
+            format!("{} x {}   Hücre {}   x{}", nw, nh, n, z as u32)
+        };
+        if flat && hover_face.is_some() {
+            let p = self.canvas.get(tx as u32, ty as u32);
+            status = format!("{status}      x {}  y {}   {}", tx, ty, color::hex(p));
+        } else if let Some(face) = hover_face {
             let (fx, fy) = self.canvas.face_origin(face);
             let p = self.canvas.get(tx as u32, ty as u32);
             status = format!(
@@ -1248,7 +1694,14 @@ impl TexEditor {
             self.fit = true;
         }
         if hit(m, fx, sy - 20.0, fit_w, 26.0) {
-            *tip = Some("Açınımı cetvelin sıfırına dayayıp ekrana sığdır. Tekerlek: yakınlaştır, sağ / orta tuşla sürükle: kaydır.".into());
+            *tip = Some(
+                if flat {
+                    "Resmi cetvelin sıfırına dayayıp ekrana sığdır. Tekerlek: yakınlaştır, sağ / orta tuşla sürükle: kaydır."
+                } else {
+                    "Açınımı cetvelin sıfırına dayayıp ekrana sığdır. Tekerlek: yakınlaştır, sağ / orta tuşla sürükle: kaydır."
+                }
+                .into(),
+            );
         }
     }
 
@@ -1266,75 +1719,92 @@ impl TexEditor {
         let prev_top = r.y + 30.0;
         let tools_h = 64.0;
         let size = (r.h - 30.0 - color_h - tools_h - 18.0).min(w).max(80.0);
-        section_label("3B Önizleme", x, r.y + 28.0);
+        let flat = self.canvas.is_flat();
+        section_label(if flat { "Önizleme" } else { "3B Önizleme" }, x, r.y + 28.0);
         let pr = Rect::new(x + (w - size) / 2.0, prev_top + 8.0, size, size);
         inner_box(pr);
-        // Dondurme: sol tusla surukle; tekerlek yakinlastirir
-        let over = hit(m, pr.x, pr.y, pr.w, pr.h);
-        if over {
-            if click {
-                self.orbit_drag = Some(m);
-            }
-            let wheel = mouse_wheel().1;
-            if wheel != 0.0 {
-                self.orbit.zoom(wheel);
-            }
-            if self.orbit_drag.is_none() {
-                *tip = Some("Sürükleyerek her yöne döndür, tekerlekle yakınlaştır.".into());
-            }
-        }
-        if let Some(last) = self.orbit_drag {
-            if is_mouse_button_down(MouseButton::Left) {
-                self.orbit.drag(m - last);
-                self.orbit_drag = Some(m);
-            } else {
-                self.orbit_drag = None;
-            }
-        }
-        if let Some(g) = &self.gpu {
-            preview::draw_block(pr.x + 2.0, pr.y + 2.0, pr.w - 4.0, pr.h - 4.0, &self.orbit, &g.tiles, true);
-        }
-
-        // Sifirla + 2x2 doseme
         let ty = pr.y + pr.h + 8.0;
         let tile = tools_h - 8.0;
-        let tile_x = x + w - tile;
-        if theme::draw_button("Sıfırla", x, ty + (tile - 34.0) / 2.0, 110.0, 34.0, m, click, Style::Normal, true) {
-            self.orbit = Orbit::default();
-        }
-        if hit(m, x, ty, 110.0, tile) {
-            *tip = Some("3B görünümü başa döndür.".into());
-        }
-        inner_box(Rect::new(tile_x - 2.0, ty - 2.0, tile + 4.0, tile + 4.0));
-        if let Some(g) = &self.gpu {
-            let (fx, fy) = self.canvas.face_origin(self.face);
-            let n = self.canvas.n as f32;
-            let h = tile / 2.0;
-            for (i, j) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-                draw_texture_ex(
-                    &g.net,
-                    tile_x + i * h,
-                    ty + j * h,
-                    WHITE,
-                    DrawTextureParams {
-                        dest_size: Some(vec2(h, h)),
-                        source: Some(Rect::new(fx as f32, fy as f32, n, n)),
-                        ..Default::default()
-                    },
-                );
+        if flat {
+            self.draw_flat_preview(pr, m, tip);
+            // Onizleme zemini
+            let bw = (w - 12.0) / 3.0;
+            let by = ty + (tile - 34.0) / 2.0;
+            for (i, (label, help)) in PREVIEW_BGS.iter().enumerate() {
+                let bx = x + i as f32 * (bw + 6.0);
+                if theme::draw_tab_button(label, bx, by, bw, 34.0, m, click, self.preview_bg == i) {
+                    self.preview_bg = i;
+                }
+                if hit(m, bx, by, bw, 34.0) {
+                    *tip = Some((*help).into());
+                }
             }
-        }
-        if hit(m, tile_x, ty, tile, tile) {
-            *tip = Some(format!(
-                "{} yüzü 2 x 2 döşenmiş: yan yana konan blokların kenarları nasıl birleşiyor.",
-                face_label(self.face)
-            ));
-        }
-        let lx = x + 118.0;
-        let lw = tile_x - 8.0 - lx;
-        if lw > 40.0 {
-            let s = theme::fit_text(&format!("{} x 2", face_label(self.face)), lw, 18.0);
-            theme::text(&s, lx, ty + tile / 2.0 + 6.0, 18.0, UI_MUTED);
+        } else {
+            // Dondurme: sol tusla surukle; tekerlek yakinlastirir
+            let over = hit(m, pr.x, pr.y, pr.w, pr.h);
+            if over {
+                if click {
+                    self.orbit_drag = Some(m);
+                }
+                let wheel = mouse_wheel().1;
+                if wheel != 0.0 {
+                    self.orbit.zoom(wheel);
+                }
+                if self.orbit_drag.is_none() {
+                    *tip = Some("Sürükleyerek her yöne döndür, tekerlekle yakınlaştır.".into());
+                }
+            }
+            if let Some(last) = self.orbit_drag {
+                if is_mouse_button_down(MouseButton::Left) {
+                    self.orbit.drag(m - last);
+                    self.orbit_drag = Some(m);
+                } else {
+                    self.orbit_drag = None;
+                }
+            }
+            if let Some(tiles) = self.gpu.as_ref().and_then(|g| g.tiles.as_ref()) {
+                preview::draw_block(pr.x + 2.0, pr.y + 2.0, pr.w - 4.0, pr.h - 4.0, &self.orbit, tiles, true);
+            }
+
+            // Sifirla + 2x2 doseme
+            let tile_x = x + w - tile;
+            if theme::draw_button("Sıfırla", x, ty + (tile - 34.0) / 2.0, 110.0, 34.0, m, click, Style::Normal, true) {
+                self.orbit = Orbit::default();
+            }
+            if hit(m, x, ty, 110.0, tile) {
+                *tip = Some("3B görünümü başa döndür.".into());
+            }
+            inner_box(Rect::new(tile_x - 2.0, ty - 2.0, tile + 4.0, tile + 4.0));
+            if let Some(g) = &self.gpu {
+                let (fx, fy) = self.canvas.face_origin(self.face);
+                let n = self.canvas.n as f32;
+                let h = tile / 2.0;
+                for (i, j) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                    draw_texture_ex(
+                        &g.net,
+                        tile_x + i * h,
+                        ty + j * h,
+                        WHITE,
+                        DrawTextureParams {
+                            dest_size: Some(vec2(h, h)),
+                            source: Some(Rect::new(fx as f32, fy as f32, n, n)),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            if hit(m, tile_x, ty, tile, tile) {
+                *tip = Some(format!(
+                    "{} yüzü 2 x 2 döşenmiş: yan yana konan blokların kenarları nasıl birleşiyor.",
+                    face_label(self.face)
+                ));
+            }
+            let lx = x + 118.0;
+            let lw = tile_x - 8.0 - lx;
+            if lw > 40.0 {
+                let s = theme::fit_text(&format!("{} x 2", face_label(self.face)), lw, 18.0);
+                theme::text(&s, lx, ty + tile / 2.0 + 6.0, 18.0, UI_MUTED);
+            }
         }
 
         // ---- Renk
@@ -1442,6 +1912,136 @@ impl TexEditor {
         }
     }
 
+    /// Duz resim onizlemesi: ustte resmin tamami, altta oyundaki hali (9
+    /// dilimli parca gerilmis, digerleri gercek boyunda 1x / 2x / 3x)
+    fn draw_flat_preview(&self, pr: Rect, m: Vec2, tip: &mut Option<String>) {
+        let Some(g) = &self.gpu else {
+            return;
+        };
+        let inner = Rect::new(pr.x + 3.0, pr.y + 3.0, pr.w - 6.0, pr.h - 6.0);
+        match self.preview_bg {
+            0 => checker(inner, vec2(inner.x, inner.y), 10.0, Color::new(0.80, 0.80, 0.82, 1.0), Color::new(0.64, 0.64, 0.67, 1.0)),
+            1 => draw_rectangle(inner.x, inner.y, inner.w, inner.h, Color::new(0.10, 0.12, 0.16, 1.0)),
+            _ => draw_rectangle(inner.x, inner.y, inner.w, inner.h, Color::new(0.62, 0.78, 0.92, 1.0)),
+        }
+        let (w, h) = (g.w as f32, g.h as f32);
+        let half = inner.h * 0.5;
+        let top = Rect::new(inner.x, inner.y, inner.w, half);
+        let bottom = Rect::new(inner.x, inner.y + half, inner.w, inner.h - half);
+        // Ust: tamami, mumkunse tam sayi buyutmeyle
+        let k = ((top.w - 16.0) / w).min((top.h - 16.0) / h);
+        let k = if k >= 1.0 { k.floor() } else { k.max(0.05) };
+        let (dw, dh) = (w * k, h * k);
+        draw_texture_ex(
+            &g.net,
+            (top.x + (top.w - dw) / 2.0).round(),
+            (top.y + (top.h - dh) / 2.0).round(),
+            WHITE,
+            DrawTextureParams { dest_size: Some(vec2(dw, dh)), ..Default::default() },
+        );
+        draw_line(inner.x + 8.0, bottom.y, inner.x + inner.w - 8.0, bottom.y, 1.0, Color::new(0.5, 0.5, 0.5, 0.5));
+        let border = self.flat_border.filter(|b| theme::valid_border(w, h, *b));
+        let help;
+        if let Some(b) = border {
+            // 9 dilim: kenarlar korunur, orta uzar
+            let (dw, dh) = (bottom.w * 0.8, bottom.h * 0.6);
+            let s = if (b[0] + b[2]) * 2.0 < dw && (b[1] + b[3]) * 2.0 < dh { 2.0 } else { 1.0 };
+            let part = theme::SkinPart { tex: g.net.clone(), src: Rect::new(0.0, 0.0, w, h), border: Some(b), pad: [0.0; 4], scale: s };
+            theme::draw_part(&part, (bottom.x + (bottom.w - dw) / 2.0).round(), (bottom.y + (bottom.h - dh) / 2.0).round(), dw, dh, WHITE);
+            help = "Üstte resmin kendisi, altta oyundaki gibi gerilmiş hali: kenarlar korunur, orta uzar.";
+        } else {
+            // Gercek boyda 1x, 2x, 3x (sigmayanlar cizilmez)
+            let gap = 12.0;
+            let mut scales: Vec<f32> = vec![1.0, 2.0, 3.0];
+            while scales.len() > 1 && scales.iter().map(|k| w * k).sum::<f32>() + gap * (scales.len() - 1) as f32 > bottom.w - 12.0 {
+                scales.pop();
+            }
+            let total = scales.iter().map(|k| w * k).sum::<f32>() + gap * (scales.len() - 1) as f32;
+            let mut bx = (bottom.x + (bottom.w - total) / 2.0).round();
+            for k in scales {
+                let (dw, dh) = (w * k, h * k);
+                let by = (bottom.y + (bottom.h - dh) / 2.0).round();
+                draw_texture_ex(&g.net, bx, by, WHITE, DrawTextureParams { dest_size: Some(vec2(dw, dh)), ..Default::default() });
+                bx += dw + gap;
+            }
+            help = "Üstte resmin kendisi, altta oyundaki gerçek boyunda 1x, 2x ve 3x büyütmeyle.";
+        }
+        if hit(m, pr.x, pr.y, pr.w, pr.h) {
+            *tip = Some(help.into());
+        }
+    }
+
+    /// Paket Bilgisi: ad, yapimci, aciklama, surum alanlari
+    fn draw_info(&mut self, l: &Layout, m: Vec2, click: bool, tip: &mut Option<String>) {
+        let r = l.center;
+        panel(r.x, r.y, r.w, r.h);
+        let x = r.x + 24.0;
+        let w = (r.w - 48.0).min(720.0);
+        let mut y = r.y + 40.0;
+        section_label("Paket Bilgisi", x, y);
+        y += 54.0;
+        let folder = self.pack_entry().folder.clone();
+        let values = [&self.info.name, &self.info.author, &self.info.description, &self.info.version].map(|v| v.clone());
+        let mut picked = None;
+        for (i, (label, help, max)) in INFO_FIELDS.iter().enumerate() {
+            let focused = self.info_focus == Some(i);
+            // Sigmayan uzun yazinin sonu gorunur (yazilan yer)
+            let room = w - 44.0;
+            let mut shown = values[i].clone();
+            while !shown.is_empty() && theme::text_width(&shown, 24.0) > room {
+                shown.remove(0);
+            }
+            crate::ui::text_field(label, &shown, "", x, y, w, focused, m, click);
+            if hit(m, x, y, w, 46.0) {
+                picked = Some(i);
+                let n = values[i].chars().count();
+                *tip = Some(if i == 0 {
+                    format!("{help} Klasör: ResourcePack/{folder}  ({n} / {max})")
+                } else {
+                    format!("{help}  ({n} / {max})")
+                });
+            }
+            y += 46.0 + 44.0;
+        }
+        if click {
+            self.info_focus = picked;
+            if picked.is_some() && self.read_only() {
+                self.info_focus = None;
+                self.open_copy_modal(self.modal_n());
+            }
+        }
+    }
+
+    /// Paket Bilgisi'nde sag panel: paket listesindeki gibi kart
+    fn draw_info_card(&self, l: &Layout) {
+        let r = l.right;
+        panel(r.x, r.y, r.w, r.h);
+        let x = r.x + 14.0;
+        let w = r.w - 28.0;
+        section_label("Önizleme", x, r.y + 28.0);
+        let info = &self.info;
+        let tw = w - 24.0;
+        let desc = crate::ui::wrap_text(&info.description, tw, |s| theme::text_width(s, 18.0));
+        let lines = desc.len().min(6);
+        let card = Rect::new(x, r.y + 44.0, w, 96.0 + lines as f32 * 22.0);
+        inner_box(card);
+        let tx = card.x + 12.0;
+        let name = theme::fit_text(info.name.trim(), tw, 24.0);
+        theme::shadow_text(&name, tx, card.y + 34.0, 24.0, theme::GOLD);
+        let mut meta = Vec::new();
+        if !info.author.trim().is_empty() {
+            meta.push(info.author.trim().to_string());
+        }
+        if !info.version.trim().is_empty() {
+            meta.push(format!("Sürüm {}", info.version.trim()));
+        }
+        let meta = theme::fit_text(&meta.join("  /  "), tw, 18.0);
+        theme::text(&meta, tx, card.y + 60.0, 18.0, UI_MUTED);
+        for (i, line) in desc.iter().take(lines).enumerate() {
+            theme::text(line, tx, card.y + 88.0 + i as f32 * 22.0, 18.0, theme::CREAM);
+        }
+    }
+
     /// Ince renk surgusu. Suruklenince yeni deger (0..1).
     #[allow(clippy::too_many_arguments)]
     fn color_slider(
@@ -1523,6 +2123,10 @@ impl TexEditor {
                     self.modal = Modal::None;
                     self.canvas = self.saved.clone();
                     self.gpu_dirty = true;
+                    if !matches!(nav, Nav::Block(_) | Nav::Mode(_)) {
+                        self.info = self.info_saved.clone();
+                        self.info_focus = None;
+                    }
                     return self.perform(nav);
                 }
                 if theme::draw_button("Vazgeç", px + 48.0 + 2.0 * bw, by, bw, 44.0, mouse, clicked, Style::Normal, true) {
@@ -1621,11 +2225,12 @@ impl TexEditor {
             let keep = self.canvas.clone();
             self.load_pack_meta(n);
             self.pack_n = n;
-            if let Some(block) = self.blocks.get(self.block) {
-                self.saved = packs::load_block(&root, &folder, block, n).canvas;
+            if let Some((saved, _)) = self.load_entry(&root, &folder, n) {
+                self.saved = saved;
             }
-            self.canvas = keep.resampled(n);
-            if self.canvas.n != keep.n {
+            // Blok yeni hucre boyuna olceklenir; duz resim oldugu gibi kalir
+            self.canvas = if keep.is_flat() { keep.clone() } else { keep.resampled(n) };
+            if self.canvas != keep {
                 self.history.push(keep);
             }
             self.gpu_dirty = true;
@@ -1634,7 +2239,7 @@ impl TexEditor {
             self.pack_n = n;
             self.load_current_block();
             // Bos pakette blok Default'tan gelir: secilen boya olcekle
-            if self.canvas.n != n {
+            if !self.canvas.is_flat() && self.canvas.n != n {
                 self.canvas = self.canvas.resampled(n);
                 self.saved = self.canvas.clone();
             }
@@ -1659,6 +2264,8 @@ impl TexEditor {
             return if variant == "editor_zoom" { self.bench_mouse() } else { away };
         }
         let key_colors = variant == "editor_key";
+        self.mode = Mode::Blocks;
+        self.canvas_mode = Mode::Blocks;
         self.open(packs::DEFAULT_PACK);
         if let Some(i) = self.blocks.iter().position(|b| b.id == crate::FURNACE) {
             self.block = i;
@@ -1687,7 +2294,7 @@ impl TexEditor {
         }
         self.set_color([245, 140, 40, 255]);
         match variant {
-            "editor_copy" => self.open_copy_modal(self.canvas.n),
+            "editor_copy" => self.open_copy_modal(self.modal_n()),
             "editor_zoom" => {
                 // Sifirdan biraz kaymis, 16 kat: her piksel cizgisi gorunur
                 self.fit = false;

@@ -71,6 +71,8 @@ pub enum NetEvent {
     /// Host: bir istemci hayvana vurdu (bekleme suresi dogrulandi). Erimi ve
     /// hasari oyun kendi hayvan tablosuyla uygular (app/mobs.rs).
     MobAttacked { attacker: u64, id: u64 },
+    /// Blok yonleri (dogrulanmis): dunyaya uygulanir
+    Facing(Vec<(i32, i32, i32, u8)>),
     /// Istemci: sunucunun oyun saati (dogrulanmis). Yerel saat buna esitlenir.
     Time { hour: f32, day: u32 },
 }
@@ -505,6 +507,25 @@ impl MultiplayerSession {
             state.send_reliable(&msg);
         } else if let Some(host) = self.host.as_mut() {
             host.broadcast_reliable(None, &msg);
+        }
+    }
+
+    /// Koydugun yonlu blogun yonu (herkese)
+    pub fn send_facing(&mut self, x: i32, y: i32, z: i32, rot: u8) {
+        let msg = Msg::Facing(vec![(x, y, z, rot)]);
+        if let Some(state) = self.client.as_mut() {
+            state.send_reliable(&msg);
+        } else if let Some(host) = self.host.as_mut() {
+            host.broadcast_reliable(None, &msg);
+        }
+    }
+
+    /// Host: yeni gelen oyuncuya dunyadaki butun blok yonleri
+    pub fn send_facings_to(&mut self, id: u64, list: &[(i32, i32, i32, u8)]) {
+        if let Some(host) = self.host.as_mut() {
+            for part in list.chunks(500) {
+                host.send_reliable(id, encode(&Msg::Facing(part.to_vec())));
+            }
         }
     }
 

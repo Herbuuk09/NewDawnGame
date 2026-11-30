@@ -185,7 +185,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut death_drop_limits: HashMap<u64, RateLimiter> = HashMap::new();
     // PvP (oyundaki host ile ayni kurallar: protocol.rs validate_attack)
     let mut dead: HashMap<u64, bool> = HashMap::new();
-    // God modundaki oyuncu vuramaz ve vurulamaz (PlayerState.god)
+    // God modundaki oyuncu vurulamaz (PlayerState.god); kendisi vurabilir
     let mut gods: HashMap<u64, bool> = HashMap::new();
     // Sesli sohbet: sunucu sesi sadece dagitir (oynatmaz); sel sinirli
     let mut voice_limits: HashMap<u64, RateLimiter> = HashMap::new();
@@ -312,6 +312,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             DefaultChannel::ReliableOrdered,
                             encode(&Msg::Block { x, y, z, id }),
                         );
+                    }
+                }
+                // Blok yonleri: erim dogrulanip digerlerine dagitilir (sunucu saklamaz)
+                Some(Msg::Facing(list)) => {
+                    let ok: Vec<_> = sanitize_facings(list)
+                        .into_iter()
+                        .filter(|&(x, y, z, _)| positions.get(&sender).map_or(false, |p| within_reach(*p, x, y, z)))
+                        .collect();
+                    if !ok.is_empty() {
+                        server.broadcast_message_except(sender, DefaultChannel::ReliableOrdered, encode(&Msg::Facing(ok)));
                     }
                 }
                 Some(Msg::Chat { text }) => {

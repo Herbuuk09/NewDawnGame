@@ -93,6 +93,28 @@ impl DroppedItems {
         });
     }
 
+    /// Kayit icin yerdeki butun esyalar (konum, id, adet; JSON). Oyundan
+    /// cikinca yerdeki esyalar kaybolmasin.
+    pub fn save_bytes(&self) -> Vec<u8> {
+        let list: Vec<([f32; 3], u8, u32)> = self
+            .items
+            .iter()
+            .filter(|i| i.count > 0)
+            .map(|i| (i.pos.to_array(), i.id, i.count))
+            .collect();
+        serde_json::to_vec(&list).unwrap_or_default()
+    }
+
+    /// Kayittan yerdeki esyalari geri koyar (bozuk / gecersiz kayit atlanir)
+    pub fn load_saved(&mut self, bytes: &[u8]) {
+        let list: Vec<([f32; 3], u8, u32)> = serde_json::from_slice(bytes).unwrap_or_default();
+        for (p, id, count) in list {
+            if count > 0 && p.iter().all(|v| v.is_finite()) {
+                self.insert_local(Vec3::from(p), Vec3::ZERO, id, count, 0.0);
+            }
+        }
+    }
+
     /// Ag esyasi (NetEvent::ItemSpawn). Ayni eid zaten varsa yok sayilir.
     /// `delay`: toplanamama suresi (host'un kirptigi, MIN..MAX_PICKUP_DELAY).
     pub fn insert_networked(&mut self, eid: u64, at: Vec3, vel: Vec3, id: u8, count: u32, delay: f32) {
@@ -321,6 +343,13 @@ mod tests {
         dropped.insert_local(vec3(1.0, 2.0, 3.0), Vec3::ZERO, STONE, 4, 0.0);
         dropped.insert_networked(9, Vec3::ZERO, Vec3::ZERO, WOOD, 1, 0.5);
         assert_eq!(dropped.take_local(), vec![(vec3(1.0, 2.0, 3.0), STONE, 4)]);
+        // Kayit: yerdeki esyalar geri gelir
+        let mut a = DroppedItems::new();
+        a.insert_local(vec3(1.0, 2.0, 3.0), Vec3::ZERO, STONE, 7, 1.0);
+        let mut b = DroppedItems::new();
+        b.load_saved(&a.save_bytes());
+        b.load_saved(b"bozuk");
+        assert_eq!(b.take_local(), vec![(vec3(1.0, 2.0, 3.0), STONE, 7)]);
         assert_eq!(dropped.items.len(), 1);
         assert_eq!(dropped.networked_positions().count(), 1);
         dropped.forget_network_ids();

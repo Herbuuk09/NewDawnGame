@@ -3,6 +3,9 @@
 //! oldugu gibi yazilir, oyun onu block_net::split_faces ile yuzlere ayirir.
 //! Bos (kose) hucreler her zaman saydam kalir; boyama sadece alti yuz
 //! hucresinde olur.
+//!
+//! Duz resim (esya simgesi, arayuz parcasi): `flat` doluysa tuval tek parca
+//! W x H resimdir; butun resim tek "yuz" (ON) sayilir, ayni araclar calisir.
 use crate::resource_packs::block_net::{face_for_dir, NetFace, DIR_COUNT};
 use macroquad::prelude::Image;
 
@@ -48,34 +51,67 @@ pub fn face_key_color(face: NetFace) -> Rgba {
 pub const CELL_SIZES: [u32; 3] = [16, 32, 64];
 /// Okunan dosyanin hucre boyu bundan buyukse kucultulur (dosya siniri 3N <= 1024)
 pub const MAX_CELL: u32 = 256;
+/// Duz resmin en buyuk kenari (arayuz parcalarinin yukleyici siniri)
+pub const MAX_FLAT: u32 = 512;
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct NetCanvas {
     /// Hucre boyu (N)
     pub n: u32,
-    /// 3N x 4N RGBA, satir satir (ust satir once)
+    /// 3N x 4N RGBA, satir satir (ust satir once); duz resimde W x H
     pub px: Vec<u8>,
+    /// Duz resim: (W, H). None: blok acinimi
+    pub flat: Option<(u32, u32)>,
 }
 
 impl NetCanvas {
     /// Tamamen saydam tuval
     pub fn new(n: u32) -> NetCanvas {
         let n = n.clamp(1, MAX_CELL);
-        NetCanvas { n, px: vec![0; (3 * n * 4 * n * 4) as usize] }
+        NetCanvas { n, px: vec![0; (3 * n * 4 * n * 4) as usize], flat: None }
+    }
+
+    /// Tamamen saydam duz resim (W x H)
+    pub fn new_flat(w: u32, h: u32) -> NetCanvas {
+        let (w, h) = (w.clamp(1, MAX_FLAT), h.clamp(1, MAX_FLAT));
+        NetCanvas { n: w.max(h), px: vec![0; (w * h * 4) as usize], flat: Some((w, h)) }
+    }
+
+    /// RGBA baytlardan duz resim; boyu sinirdan buyukse kucultulur
+    pub fn flat_from(w: u32, h: u32, bytes: &[u8]) -> NetCanvas {
+        if w == 0 || h == 0 || bytes.len() != (w * h * 4) as usize {
+            return NetCanvas::new_flat(16, 16);
+        }
+        let mut out = NetCanvas::new_flat(w, h);
+        let (nw, nh) = out.flat.unwrap_or((w, h));
+        out.px = if (nw, nh) == (w, h) { bytes.to_vec() } else { resample(bytes, w, h, nw, nh) };
+        out
+    }
+
+    pub fn is_flat(&self) -> bool {
+        self.flat.is_some()
     }
 
     pub fn width(&self) -> u32 {
-        3 * self.n
+        self.flat.map_or(3 * self.n, |f| f.0)
     }
 
     pub fn height(&self) -> u32 {
-        4 * self.n
+        self.flat.map_or(4 * self.n, |f| f.1)
     }
 
-    /// Pikselin yuzu; bos hucre ya da tuval disi None
+    /// Bir yuzun boyu: acinimda N x N, duz resimde butun resim
+    pub fn face_size(&self) -> (u32, u32) {
+        self.flat.unwrap_or((self.n, self.n))
+    }
+
+    /// Pikselin yuzu; bos hucre ya da tuval disi None (duz resimde hep ON)
     pub fn face_at(&self, x: i32, y: i32) -> Option<NetFace> {
         if x < 0 || y < 0 || x as u32 >= self.width() || y as u32 >= self.height() {
             return None;
+        }
+        if self.is_flat() {
+            return Some(NetFace::Front);
         }
         let cell = (x as u32 / self.n, y as u32 / self.n);
         FACES.into_iter().find(|f| f.cell() == cell)
@@ -83,6 +119,9 @@ impl NetCanvas {
 
     /// Yuzun tuvaldeki sol ust kosesi (piksel)
     pub fn face_origin(&self, face: NetFace) -> (u32, u32) {
+        if self.is_flat() {
+            return (0, 0);
+        }
         let (c, r) = face.cell();
         (c * self.n, r * self.n)
     }
@@ -129,7 +168,7 @@ impl NetCanvas {
             return false;
         }
         let (x0, y0) = self.face_origin(face);
-        let n = self.n;
+        let (fw, fh) = self.face_size();
         let mut stack = vec![(x as u32, y as u32)];
         while let Some((px, py)) = stack.pop() {
             if self.get(px, py) != target {
@@ -140,25 +179,26 @@ impl NetCanvas {
             if px > x0 {
                 stack.push((px - 1, py));
             }
-            if px + 1 < x0 + n {
+            if px + 1 < x0 + fw {
                 stack.push((px + 1, py));
             }
             if py > y0 {
                 stack.push((px, py - 1));
             }
-            if py + 1 < y0 + n {
+            if py + 1 < y0 + fh {
                 stack.push((px, py + 1));
             }
         }
         true
     }
 
-    /// Yuzun pikselleri (N x N RGBA, acinimdaki haliyle)
+    /// Yuzun pikselleri (N x N RGBA, acinimdaki haliyle; duz resimde hepsi)
     pub fn face_pixels(&self, face: NetFace) -> Vec<u8> {
         let (x0, y0) = self.face_origin(face);
-        let row = (self.n * 4) as usize;
-        let mut out = Vec::with_capacity(row * self.n as usize);
-        for y in y0..y0 + self.n {
+        let (fw, fh) = self.face_size();
+        let row = (fw * 4) as usize;
+        let mut out = Vec::with_capacity(row * fh as usize);
+        for y in y0..y0 + fh {
             let i = self.index(x0, y);
             out.extend_from_slice(&self.px[i..i + row]);
         }
@@ -167,13 +207,14 @@ impl NetCanvas {
 
     /// Yuze N x N piksel yazar (boyu tutmazsa hicbir sey yapmaz)
     pub fn set_face_pixels(&mut self, face: NetFace, pixels: &[u8]) -> bool {
-        let row = (self.n * 4) as usize;
-        if pixels.len() != row * self.n as usize {
+        let (fw, fh) = self.face_size();
+        let row = (fw * 4) as usize;
+        if pixels.len() != row * fh as usize {
             return false;
         }
         let (x0, y0) = self.face_origin(face);
         let mut changed = false;
-        for (k, y) in (y0..y0 + self.n).enumerate() {
+        for (k, y) in (y0..y0 + fh).enumerate() {
             let i = self.index(x0, y);
             let src = &pixels[k * row..(k + 1) * row];
             if &self.px[i..i + row] != src {
@@ -186,6 +227,9 @@ impl NetCanvas {
 
     /// Bir yuzu oldugu gibi diger bes yuze kopyalar
     pub fn apply_to_all(&mut self, face: NetFace) -> bool {
+        if self.is_flat() {
+            return false;
+        }
         let src = self.face_pixels(face);
         let mut changed = false;
         for f in FACES {
@@ -243,6 +287,10 @@ impl NetCanvas {
 
     /// Ayni resim baska hucre boyunda (en yakin komsu; piksel bozulmaz)
     pub fn resampled(&self, n: u32) -> NetCanvas {
+        if let Some((w, h)) = self.flat {
+            // Duz resim: genislik n olur, oran korunur
+            return self.resized(n, (h * n / w.max(1)).max(1));
+        }
         let n = n.clamp(1, MAX_CELL);
         if n == self.n {
             return self.clone();
@@ -252,6 +300,22 @@ impl NetCanvas {
             let src = self.face_pixels(face);
             out.set_face_pixels(face, &resample(&src, self.n, self.n, n, n));
         }
+        out
+    }
+}
+
+impl NetCanvas {
+    /// Duz resmin baska boyda hali (en yakin komsu). Acinima dokunmaz.
+    pub fn resized(&self, w: u32, h: u32) -> NetCanvas {
+        let Some((ow, oh)) = self.flat else {
+            return self.clone();
+        };
+        let mut out = NetCanvas::new_flat(w, h);
+        let (nw, nh) = out.face_size();
+        if (nw, nh) == (ow, oh) {
+            return self.clone();
+        }
+        out.px = resample(&self.px, ow, oh, nw, nh);
         out
     }
 }
@@ -456,6 +520,32 @@ mod tests {
             }
         }
         assert_eq!(big.resampled(4), c);
+    }
+
+    /// Duz resim: her piksel boyanir, kova butun resimde calisir, yuz
+    /// islemleri butun resmi tasir, olcekleme pikselleri bozmaz
+    #[test]
+    fn flat_canvas_paints_everywhere() {
+        let mut c = NetCanvas::new_flat(22, 10);
+        assert_eq!((c.width(), c.height(), c.face_size()), (22, 10, (22, 10)));
+        assert!(c.set(0, 0, [1, 2, 3, 255]));
+        assert!(c.set(21, 9, [1, 2, 3, 255]));
+        assert!(!c.set(22, 0, [1, 2, 3, 255]));
+        assert_eq!(c.face_at(5, 5), Some(NetFace::Front));
+        assert!(c.fill(10, 5, [9, 9, 9, 255]));
+        assert_eq!(c.get(20, 0), [9, 9, 9, 255]);
+        assert_eq!(c.get(0, 0), [1, 2, 3, 255]);
+        assert_eq!(c.face_pixels(NetFace::Front), c.px);
+        assert!(!c.apply_to_all(NetFace::Front));
+        let img = c.to_image();
+        assert_eq!((img.width, img.height), (22, 10));
+        let back = NetCanvas::flat_from(22, 10, &img.bytes);
+        assert_eq!(back, c);
+        let big = c.resized(44, 20);
+        assert_eq!(big.get(43, 19), [1, 2, 3, 255]);
+        assert_eq!(big.resized(22, 10), c);
+        assert_eq!(NetCanvas::new_flat(16, 16).resampled(32).face_size(), (32, 32));
+        assert_ne!(NetCanvas::new_flat(4, 4), NetCanvas::new(4));
     }
 
     #[test]

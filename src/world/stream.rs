@@ -638,7 +638,8 @@ impl ChunkWorker {
                 if desired == 0 {
                     // Tam detay icin chunk ve 4 komsusunun blok verisi lazim.
                     if let Some(vol) = world.padded_volume(key.0, key.1) {
-                        self.dispatch_mesh(world, key, 0, p.leaf_quality, MeshSource::Padded(vol));
+                        let facing = world.chunk_facings(key.0, key.1);
+                        self.dispatch_mesh(world, key, 0, p.leaf_quality, MeshSource::Padded(vol, facing));
                         free -= 1;
                     } else {
                         // Eksik komsulari uret (uzakta verisi birakilmis olabilir)

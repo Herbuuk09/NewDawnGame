@@ -5,6 +5,23 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.10.0 ===
+
+Yeni
+- Blok yonu: on / yan yuzleri farkli olan bloklar (ornek firin) koyulunca on yuzu sana bakar. Yonler kaydedilir ve cok oyunculuda herkeste ayni gorunur.
+- Kaynak paketi editoru: Bloklar / Ikonlar / Arayuz / Paket Bilgisi bolumleri.
+  - Ikonlar: envanter ve hizli erisim simgelerini boya (bloklar, komur, kazma, etler, mod esyalari).
+  - Arayuz: nisangah, butonlar, paneller, yuvalar, kalpler, hizli erisim, XP cubugu, firin parcalari; koyu / acik arka planda onizleme.
+  - Paket Bilgisi: paket adi, yapimci, aciklama, surum.
+- God modunda baska oyunculara vurabilirsin; god modundaki oyuncuya yine vurulamaz.
+- F5 gorunumlerinde nisangah gizlenir.
+
+Duzeltme
+- Su: suyun yanindaki blok kirilinca su, baglantili ve ayni seviyedeki ya da asagidaki tum bosluklari doldurur (yukari cikmaz).
+- Yere atilan esyalar dunyayla birlikte kaydedilir; Q ile atip hemen cikinca kaybolmuyor.
+
+Not: cok oyunculu protokol degisti; herkes 0.10.0 kullanmali. Dedicated sunucu blok yonlerini aktarir ama saklamaz.
+
 === Pre-Alpha v0.9.0 ===
 
 Yeni

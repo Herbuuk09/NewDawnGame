@@ -148,6 +148,7 @@ impl ClientState {
                 self.close(reason, events);
             }
             Msg::Heartbeat => {}
+            Msg::Facing(list) => events.push(NetEvent::Facing(sanitize_facings(list))),
             Msg::Time { hour, day } => {
                 if valid_clock(hour) {
                     events.push(NetEvent::Time { hour, day });

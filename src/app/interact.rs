@@ -23,6 +23,51 @@ const HOLD_REPEAT: f32 = 0.25;
 
 /// Isin (`origin`, birim `dir`) ile eksenlere hizali kutunun kesisimi: kutuya
 /// giris uzakligi (isin kutunun icinden basliyorsa 0). Kesmiyorsa None.
+/// Bakis yonu `front` olan oyuncunun koydugu blogun donmesi: ON yuz bakisin
+/// tersine (oyuncuya) en yakin yatay yone doner.
+fn facing_rot_toward_viewer(front: Vec3) -> u8 {
+    let dir = if front.x.abs() > front.z.abs() {
+        if front.x > 0.0 { 3 } else { 2 }
+    } else if front.z > 0.0 {
+        5
+    } else {
+        4
+    };
+    crate::world::rot_for_front(dir)
+}
+
+/// Bir kirimda suyun dolabilecegi en fazla hucre (dev bosluklarda takilmasin)
+const WATER_FILL_MAX: usize = 4096;
+
+/// Kirilan hucreye su girdi: su, oradan baglantili butun bos (hava) hucrelere
+/// yayilir. Su asagi ve yanlara akar, yukari cikmaz (`start` seviyesinin
+/// ustune dolmaz). Doldurulacak hucreler (start dahil), en fazla WATER_FILL_MAX.
+pub(super) fn water_fill(start: Cell, get: impl Fn(i32, i32, i32) -> u8) -> Vec<Cell> {
+    let max_y = start.1;
+    let mut seen: std::collections::HashSet<Cell> = std::collections::HashSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    let mut out = Vec::new();
+    seen.insert(start);
+    queue.push_back(start);
+    while let Some(c) = queue.pop_front() {
+        out.push(c);
+        if out.len() >= WATER_FILL_MAX {
+            break;
+        }
+        for (dx, dy, dz) in [(0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)] {
+            let n = (c.0 + dx, c.1 + dy, c.2 + dz);
+            if n.1 < 0 || n.1 > max_y || seen.contains(&n) {
+                continue;
+            }
+            if get(n.0, n.1, n.2) == AIR {
+                seen.insert(n);
+                queue.push_back(n);
+            }
+        }
+    }
+    out
+}
+
 fn ray_box(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
     let (mut t0, mut t1) = (0.0f32, f32::INFINITY);
     for a in 0..3 {
@@ -137,7 +182,7 @@ impl App {
             let c = vec3(hit.0 as f32, hit.1 as f32, hit.2 as f32);
             ray_box(f.eye, f.front.normalize_or_zero(), c - Vec3::splat(0.5), c + Vec3::splat(0.5))
         });
-        let aimed = if can_interact && g.pvp && !g.god_mode && self.net.session.is_some() {
+        let aimed = if can_interact && g.pvp && self.net.session.is_some() {
             let players = self.net.remotes.iter().filter_map(|(id, r)| {
                 r.state.filter(|s| !s.dead && !s.god).map(|s| (*id, vec3(s.p[0], s.p[1], s.p[2]), s.crouch))
             });
@@ -261,8 +306,19 @@ impl App {
                                     g.inventory.consume(g.selected);
                                 }
                                 placed_block = Some((prev, place_id));
+                                // Yonlu blok (firin gibi): ON yuzu koyana baksin
+                                let rot = if crate::resource_packs::is_oriented(place_id) {
+                                    let rot = facing_rot_toward_viewer(f.front);
+                                    g.world.set_facing(prev.0, prev.1, prev.2, rot);
+                                    rot
+                                } else {
+                                    0
+                                };
                                 if let Some(session) = self.net.session.as_mut() {
                                     session.send_block(prev.0, prev.1, prev.2, place_id);
+                                    if rot != 0 {
+                                        session.send_facing(prev.0, prev.1, prev.2, rot);
+                                    }
                                 }
                             }
                         }
@@ -299,13 +355,18 @@ impl App {
         let water_near = [(0, 1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)]
             .iter()
             .any(|(dx, dy, dz)| g.world.get(hit.0 + dx, hit.1 + dy, hit.2 + dz) == WATER);
-        let mut final_id = AIR;
-        if water_near {
-            final_id = WATER;
-            g.world.set(hit.0, hit.1, hit.2, WATER);
+        let filled = if water_near {
+            water_fill(hit, |x, y, z| g.world.get(x, y, z))
+        } else {
+            Vec::new()
+        };
+        for &c in &filled {
+            g.world.set(c.0, c.1, c.2, WATER);
         }
+        // Aga sadece kirilan hucre gider (su ise digerleri de suyu kendileri
+        // yayar: bkz. net.rs; uzak hucreler host'un erim sinirina takilmaz)
         if let Some(session) = self.net.session.as_mut() {
-            session.send_block(hit.0, hit.1, hit.2, final_id);
+            session.send_block(hit.0, hit.1, hit.2, if filled.is_empty() { AIR } else { WATER });
         }
         let center = vec3(hit.0 as f32, hit.1 as f32, hit.2 as f32);
         // Kirilan firinin icindekiler (her modda) yere sacilir. Firin icerigi
@@ -425,5 +486,45 @@ mod tests {
         let feet = vec3(0.0, 0.8, 0.0);
         assert!(!cell_hits_player((0, 0, 0), feet));
         assert!(cell_hits_player((0, 1, 0), feet));
+    }
+}
+
+#[cfg(test)]
+mod water_tests {
+    use super::*;
+
+    #[test]
+    fn water_fills_connected_space_but_not_upward() {
+        // 3x3x3 oyuk (0..3), ustunde hava; disi tas. Kirilan hucre (1, 2, 1).
+        let get = |x: i32, y: i32, z: i32| {
+            if (0..3).contains(&x) && (0..3).contains(&z) && (0..4).contains(&y) {
+                AIR
+            } else {
+                STONE
+            }
+        };
+        let cells = water_fill((1, 2, 1), get);
+        assert_eq!(cells.len(), 27, "oyugun tamami dolar, ustundeki kat dolmaz");
+        assert!(cells.iter().all(|c| c.1 <= 2));
+        // Sinir: dev boslukta takilmaz
+        let open = water_fill((0, 100, 0), |_, y, _| if y >= 0 { AIR } else { STONE });
+        assert_eq!(open.len(), WATER_FILL_MAX);
+    }
+
+    #[test]
+    fn placed_block_front_faces_the_viewer() {
+        use crate::world::facing_tex_dir;
+        // (bakis, ON dokusunun gorunmesi gereken dunya yonu)
+        for (front, dir) in [(Vec3::Z, 5), (-Vec3::Z, 4), (Vec3::X, 3), (-Vec3::X, 2)] {
+            let rot = facing_rot_toward_viewer(front);
+            assert_eq!(facing_tex_dir(dir, rot), 4, "ON (+Z dokusu) {dir} yonunde");
+            // Ust / alt degismez, arka ON'un karsisinda
+            assert_eq!(facing_tex_dir(0, rot), 0);
+            let back = match dir { 2 => 3, 3 => 2, 4 => 5, _ => 4 };
+            assert_eq!(facing_tex_dir(back, rot), 5);
+        }
+        // Sag / sol: ON'a bakanin sagi acinimin SAG hucresi (+X dokusu, dir 2)
+        let rot = facing_rot_toward_viewer(Vec3::Z); // ON -Z'de; bakan +Z'ye bakar, sagi -X
+        assert_eq!(facing_tex_dir(3, rot), 2);
     }
 }

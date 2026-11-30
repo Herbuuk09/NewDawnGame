@@ -1,16 +1,25 @@
 //! Editorun paket islemleri: paket listesi, yeni paket / kopya, blok
 //! dokusunu okuma (oyunun yukleyicisiyle ayni sira) ve kaydetme.
 //!
-//! Yazma kurallari: sadece ResourcePack/<paket>/ icine yazilir (pack.json ve
-//! blocks/<blok>.png); Default paketi salt okunurdur; dosyalar once gecici
-//! adla yazilip sonra yerine konur (yarim dosya kalmaz).
+//! Duz resimler (esya simgeleri items/<ad>.png, arayuz parcalari
+//! ui/<anahtar>.png) ve paket bilgisi (pack.json name / author / ...) de
+//! burada okunur ve yazilir.
+//!
+//! Yazma kurallari: sadece ResourcePack/<paket>/ icine yazilir (pack.json,
+//! blocks/, items/, ui/); Default paketi salt okunurdur; dosyalar once gecici
+//! adla yazilip sonra yerine konur (yarim dosya kalmaz). pack.json'daki
+//! bilinmeyen alanlar ve arayuz girdilerinin 9 dilim bilgisi (border / pad /
+//! scale) korunur.
 use super::canvas::{NetCanvas, MAX_CELL};
 use super::png;
 use crate::resource_packs::{
-    block_key, block_net, generated_block_image, load_block_faces, load_image_capped, safe_join, BlockFiles,
-    PackManifest, DIR_COUNT,
+    block_key, block_net, generated_block_image, load_block_faces, load_image_capped, mod_block_face, parse_ui_entry,
+    safe_join, BlockFiles, PackManifest, UiEntry, DIR_COUNT,
 };
-use crate::{COAL_BLOCK, COAL_ORE, DIRT, FURNACE, GRASS, LEAVES, PLANKS, SAND, SNOW, STONE, WATER, WOOD};
+use crate::{
+    COAL, COAL_BLOCK, COAL_ORE, COOKED_MEAT, DIRT, FURNACE, GRASS, LEAVES, PLANKS, RAW_MEAT, SAND, SNOW, STONE, WATER,
+    WOOD, WOODEN_PICKAXE,
+};
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_PACK: &str = "Default";
@@ -23,6 +32,9 @@ const COPY_MAX_FILES: usize = 4096;
 const COPY_MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// Klasor adinin en fazla uzunlugu
 const FOLDER_MAX: usize = 32;
+/// Duz resimlerin en buyuk kenari (yukleyicinin sinirlari)
+const MAX_ITEM_SIDE: u32 = 256;
+const MAX_UI_SIDE: u32 = 512;
 
 /// Oyunun bloklari (dokusu olanlar), resource_packs ile ayni sira
 pub const VANILLA_BLOCKS: [u8; 12] =
@@ -377,6 +389,411 @@ pub fn save_block(root: &Path, folder: &str, block: &BlockRef, canvas: &NetCanva
     Ok(path)
 }
 
+// ======================= DUZ RESIMLER =======================
+
+/// Duz resmin turu
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlatKind {
+    /// Envanter / hizli erisim simgesi: items/<ad>.png
+    Item,
+    /// Arayuz parcasi: ui/<anahtar>.png
+    Ui,
+}
+
+/// Duzenlenebilen duz resim
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlatRef {
+    pub kind: FlatKind,
+    /// items/ ya da ui/ altindaki dosya adi ve pack.json anahtari
+    pub key: String,
+    /// Gorunen (Turkce) ad
+    pub name: String,
+    /// Hicbir pakette yoksa bos resmin boyu
+    pub size: (u32, u32),
+    /// Mod blok / esyasi (kendi dokusu yedek olur)
+    pub mod_id: Option<u8>,
+}
+
+impl FlatRef {
+    fn dir(&self) -> &'static str {
+        match self.kind {
+            FlatKind::Item => "items",
+            FlatKind::Ui => "ui",
+        }
+    }
+
+    pub fn max_side(&self) -> u32 {
+        match self.kind {
+            FlatKind::Item => MAX_ITEM_SIDE,
+            FlatKind::Ui => MAX_UI_SIDE,
+        }
+    }
+
+    /// Paketteki goreli dosya yolu
+    pub fn rel_path(&self) -> String {
+        format!("{}/{}.png", self.dir(), self.key)
+    }
+}
+
+/// Oyunun kendi esyalari (blok olmayan)
+const VANILLA_ITEMS: [u8; 4] = [COAL, WOODEN_PICKAXE, RAW_MEAT, COOKED_MEAT];
+
+/// Esya simgesinin dosya adi (ui::icons::item_icon_name ile ayni kural)
+fn item_file_key(id: u8) -> Option<String> {
+    match id {
+        COAL => return Some("coal".into()),
+        WOODEN_PICKAXE => return Some("wooden_pickaxe".into()),
+        RAW_MEAT => return Some("raw_meat".into()),
+        COOKED_MEAT => return Some("cooked_meat".into()),
+        _ => {}
+    }
+    let vanilla = block_key(id);
+    if !vanilla.is_empty() {
+        return Some(vanilla.into());
+    }
+    crate::mods::block_def(id)
+        .map(|b| b.key.as_str())
+        .or_else(|| crate::mods::item_def(id).map(|i| i.key.as_str()))
+        .map(|k| k.replace(':', "__").to_ascii_lowercase())
+}
+
+/// Simgesi olan esyalar: oyunun bloklari (su haric), esyalari, sonra modlarinkiler
+pub fn item_list() -> Vec<FlatRef> {
+    let mut ids: Vec<u8> = VANILLA_BLOCKS.to_vec();
+    ids.extend(VANILLA_ITEMS);
+    let reg = crate::mods::registry();
+    ids.extend(reg.atlas_blocks().iter().copied());
+    ids.extend((0..=255u8).filter(|&id| crate::mods::is_mod_item(id)));
+    let mut out: Vec<FlatRef> = Vec::new();
+    // Su envantere girmez: simgesi yok
+    for id in ids.into_iter().filter(|&id| id != WATER) {
+        let Some(key) = item_file_key(id).filter(|k| safe_file_key(k)) else {
+            continue;
+        };
+        if out.iter().any(|r| r.key == key) {
+            continue;
+        }
+        let vanilla = !block_key(id).is_empty() || VANILLA_ITEMS.contains(&id);
+        out.push(FlatRef {
+            kind: FlatKind::Item,
+            key,
+            name: crate::blocks::block_name(id).to_string(),
+            size: (16, 16),
+            mod_id: (!vanilla).then_some(id),
+        });
+    }
+    out
+}
+
+/// Arayuz parcasinin Turkce adi
+pub fn ui_name(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "button" => "Düğme",
+        "button_hover" => "Düğme (fare üstünde)",
+        "button_pressed" => "Düğme (basılı)",
+        "button_primary" => "Ana düğme",
+        "button_primary_hover" => "Ana düğme (fare üstünde)",
+        "button_danger" => "Tehlike düğmesi",
+        "button_danger_hover" => "Tehlike düğmesi (fare üstünde)",
+        "button_disabled" => "Pasif düğme",
+        "panel" => "Panel",
+        "field" => "Yazı kutusu",
+        "field_hover" => "Yazı kutusu (fare üstünde)",
+        "field_focused" => "Yazı kutusu (yazılırken)",
+        "tab" => "Sekme",
+        "tab_hover" => "Sekme (fare üstünde)",
+        "tab_selected" => "Seçili sekme çerçevesi",
+        "slider" => "Sürgü zemini",
+        "slider_track" => "Sürgü yolu",
+        "slider_fill" => "Sürgü dolgusu",
+        "slider_knob" => "Sürgü topuzu",
+        "progress" => "Yükleme çubuğu",
+        "progress_fill" => "Yükleme dolgusu",
+        "tooltip" => "İpucu kutusu",
+        "crosshair" => "Nişangah",
+        "heart_full" => "Dolu kalp",
+        "heart_empty" => "Boş kalp",
+        "heart_full_flash" => "Dolu kalp (hasar)",
+        "heart_empty_flash" => "Boş kalp (hasar)",
+        "heart_half" => "Yarım kalp",
+        "hotbar_slot" => "Hızlı erişim yuvası",
+        "hotbar_selected" => "Seçili yuva çerçevesi",
+        "hotbar_group" => "Yuva grubu kutusu",
+        "slot_hover" => "Yuva vurgusu",
+        "inventory_window" => "Envanter penceresi",
+        "inventory_strip" => "Envanter alt şeridi",
+        "inventory_divider" => "Envanter ayırıcı",
+        "inner_box" => "İç kutu",
+        "slot" => "Çanta yuvası",
+        "button_small" => "Küçük düğme",
+        "button_small_hover" => "Küçük düğme (fare üstünde)",
+        "xp_bar" => "Tecrübe çubuğu",
+        "xp_fill" => "Tecrübe dolgusu",
+        "armor_full" => "Zırh",
+        "armor_empty" => "Boş zırh",
+        "recipe" => "Tarif",
+        "recipe_hover" => "Tarif (fare üstünde)",
+        "recipe_disabled" => "Tarif (malzeme yetmiyor)",
+        "tooltip_small" => "Eşya adı kutusu",
+        "furnace_fire_empty" => "Fırın ateşi (boş)",
+        "furnace_fire_full" => "Fırın ateşi (dolu)",
+        "furnace_arrow_empty" => "Pişme oku (boş)",
+        "furnace_arrow_full" => "Pişme oku (dolu)",
+        "editor_canvas" => "Editör kutusu",
+        "editor_ruler" => "Editör cetveli",
+        _ => return None,
+    })
+}
+
+/// theme.rs ipucunun basindaki "GxY" boyu
+fn hint_size(hint: &str) -> Option<(u32, u32)> {
+    let head = hint.split([',', ' ']).next()?;
+    let (w, h) = head.split_once('x')?;
+    let (w, h) = (w.parse::<u32>().ok()?, h.parse::<u32>().ok()?);
+    (w > 0 && h > 0 && w <= MAX_UI_SIDE && h <= MAX_UI_SIDE).then_some((w, h))
+}
+
+/// Arayuz parcalari (nisangah once). Logo ve menu arka plani buyuk resimdir,
+/// editorde boyanmaz.
+pub fn ui_list() -> Vec<FlatRef> {
+    let mut specs: Vec<&crate::theme::PartSpec> = crate::theme::UI_PARTS.iter().filter(|p| !p.image).collect();
+    specs.sort_by_key(|p| p.key != "crosshair");
+    specs
+        .into_iter()
+        .map(|p| FlatRef {
+            kind: FlatKind::Ui,
+            key: p.key.to_string(),
+            name: ui_name(p.key).unwrap_or(p.key).to_string(),
+            size: hint_size(p.hint).unwrap_or((16, 16)),
+            mod_id: None,
+        })
+        .collect()
+}
+
+/// Bir paketin duz resim kaynaklari (oyunun SkinSource'u ile ayni kural)
+struct FlatSource {
+    dir: PathBuf,
+    ui: std::collections::HashMap<String, UiEntry>,
+    items: std::collections::HashMap<String, String>,
+}
+
+impl FlatSource {
+    fn new(root: &Path, folder: &str) -> FlatSource {
+        let dir = root.join(folder);
+        let (ui, items) = read_manifest(&dir).map(|m| (m.ui_entries(), m.item_entries())).unwrap_or_default();
+        FlatSource { dir, ui, items }
+    }
+
+    /// Dosya: pack.json girdisi, yoksa <klasor>/<anahtar>.png
+    fn path(&self, kind: FlatKind, key: &str) -> Option<PathBuf> {
+        let listed = match kind {
+            FlatKind::Ui => self.ui.get(key).map(|e| e.file.clone()),
+            FlatKind::Item => self.items.get(key).cloned(),
+        };
+        match listed {
+            Some(rel) => safe_join(&self.dir, &rel),
+            None => {
+                let dir = if kind == FlatKind::Ui { "ui" } else { "items" };
+                let p = self.dir.join(dir).join(format!("{key}.png"));
+                p.is_file().then_some(p)
+            }
+        }
+    }
+
+    fn load(&self, r: &FlatRef, key: &str) -> Option<NetCanvas> {
+        let img = load_image_capped(&self.path(r.kind, key)?, r.max_side())?;
+        Some(NetCanvas::flat_from(img.width as u32, img.height as u32, &img.bytes))
+    }
+}
+
+/// Okunan duz resim
+pub struct LoadedFlat {
+    pub canvas: NetCanvas,
+    /// Paketin kendi dosyasi var mi
+    pub own: bool,
+    /// Arayuz parcasinin 9 dilim kenarlari (oyunun kullanacagi)
+    pub border: Option<[f32; 4]>,
+}
+
+/// Ust parcalar (theme::PartSpec::parent zinciri)
+fn ui_ancestors(key: &str) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    let mut parent = crate::theme::part_spec(key).and_then(|s| s.parent);
+    while let Some(p) = parent {
+        if out.contains(&p) || out.len() > 8 {
+            break;
+        }
+        out.push(p);
+        parent = crate::theme::part_spec(p).and_then(|s| s.parent);
+    }
+    out
+}
+
+/// Duz resim oyunda gorundugu gibi: paketin kendi dosyasi; yoksa (arayuzde)
+/// paketin tanimladigi ust parca; yoksa Default'unki (ya da ust parcasi);
+/// mod esyasinda modun dokusu; hicbiri yoksa saydam resim.
+pub fn load_flat(root: &Path, folder: &str, r: &FlatRef) -> LoadedFlat {
+    let pack = FlatSource::new(root, folder);
+    let default = (!is_default(folder)).then(|| FlatSource::new(root, DEFAULT_PACK));
+    let spec_border = crate::theme::part_spec(&r.key).and_then(|s| s.border).map(|b| b.map(|v| v as f32));
+    let entry_border = |src: &FlatSource| src.ui.get(&r.key).and_then(|e| e.border);
+    let border = entry_border(&pack)
+        .or_else(|| default.as_ref().and_then(entry_border))
+        .or(if r.kind == FlatKind::Ui { spec_border } else { None });
+    if let Some(canvas) = pack.load(r, &r.key) {
+        return LoadedFlat { canvas, own: true, border };
+    }
+    let mut found = None;
+    if r.kind == FlatKind::Ui {
+        let ups = ui_ancestors(&r.key);
+        if let Some(up) = ups.iter().find(|k| pack.path(FlatKind::Ui, k).is_some()) {
+            found = pack.load(r, up);
+        } else if let Some(d) = &default {
+            found = std::iter::once(r.key.as_str()).chain(ups.iter().copied()).find_map(|k| d.load(r, k));
+        }
+    } else {
+        found = default.as_ref().and_then(|d| d.load(r, &r.key));
+        if found.is_none() {
+            if let Some(id) = r.mod_id {
+                let img = match crate::mods::block_def(id) {
+                    Some(b) => mod_block_face(b, block_net::NetFace::Front),
+                    None => crate::mods::item_def(id)
+                        .and_then(|i| i.texture.as_ref())
+                        .and_then(|p| load_image_capped(p, MAX_ITEM_SIDE)),
+                };
+                found = img.map(|img| NetCanvas::flat_from(img.width as u32, img.height as u32, &img.bytes));
+            }
+        }
+    }
+    let canvas = found.unwrap_or_else(|| NetCanvas::new_flat(r.size.0, r.size.1));
+    LoadedFlat { canvas, own: false, border }
+}
+
+/// pack.json'u okur, `f` ile degistirir ve yazar (bilinmeyen alanlar korunur)
+fn edit_manifest(dir: &Path, f: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) -> Result<(), String> {
+    let path = dir.join("pack.json");
+    let text = std::fs::read_to_string(&path).map_err(|_| "pack.json okunamadı".to_string())?;
+    let mut manifest: serde_json::Value = serde_json::from_str(&text).map_err(|_| "pack.json bozuk".to_string())?;
+    let obj = manifest.as_object_mut().ok_or_else(|| "pack.json bozuk".to_string())?;
+    f(obj);
+    write_atomic(&path, manifest_text(&manifest)?.as_bytes())
+}
+
+/// Default'un arayuz girdisi (9 dilim bilgisiyle nesne ise)
+fn default_ui_entry(root: &Path, key: &str) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(root.join(DEFAULT_PACK).join("pack.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let e = v.get("ui")?.get(key)?.clone();
+    (e.is_object() && parse_ui_entry(&e).is_some()).then_some(e)
+}
+
+/// Duz resmi pakete yazar: items/<ad>.png ya da ui/<anahtar>.png ve
+/// pack.json girdisi. Arayuz girdisi nesneyse (border / pad / scale) sadece
+/// "file" degisir; paket girdisi yoksa Default'un girdisi (yoksa oyunun
+/// varsayilan kenarlari) ornek alinir. Doner: yazilan dosya.
+pub fn save_flat(root: &Path, folder: &str, r: &FlatRef, canvas: &NetCanvas) -> Result<PathBuf, String> {
+    if is_default(folder) {
+        return Err("Default paketi değiştirilemez".into());
+    }
+    if !is_safe_folder(folder) || !safe_file_key(&r.key) {
+        return Err("Geçersiz paket ya da dosya adı".into());
+    }
+    let (w, h) = (canvas.width(), canvas.height());
+    if !canvas.is_flat() || w > r.max_side() || h > r.max_side() {
+        return Err("Resim çok büyük".into());
+    }
+    let dir = root.join(folder);
+    if !dir.join("pack.json").is_file() {
+        return Err("pack.json okunamadı".into());
+    }
+    let rel = r.rel_path();
+    let path = safe_join(&dir, &rel).ok_or_else(|| "Geçersiz dosya yolu".to_string())?;
+    let bytes = png::encode_rgba(w, h, &canvas.px).ok_or_else(|| "Resim yazılamadı".to_string())?;
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err("Dosya çok büyük (en fazla 4 MB)".into());
+    }
+    let template = if r.kind == FlatKind::Ui { default_ui_entry(root, &r.key) } else { None };
+    std::fs::create_dir_all(dir.join(r.dir())).map_err(|e| e.to_string())?;
+    write_atomic(&path, &bytes)?;
+    let section = r.dir();
+    edit_manifest(&dir, |obj| {
+        if !obj.get(section).is_some_and(|b| b.is_object()) {
+            obj.insert(section.into(), serde_json::json!({}));
+        }
+        // Arayuz / simge bicim 2 ister
+        let format = obj.get("format").and_then(|f| f.as_u64()).unwrap_or(0);
+        if format < crate::resource_packs::PACK_FORMAT as u64 {
+            obj.insert("format".into(), serde_json::json!(crate::resource_packs::PACK_FORMAT));
+        }
+        let Some(map) = obj.get_mut(section).and_then(|b| b.as_object_mut()) else {
+            return;
+        };
+        let entry = match map.get(&r.key) {
+            Some(serde_json::Value::Object(o)) => {
+                let mut o = o.clone();
+                o.insert("file".into(), serde_json::json!(rel));
+                serde_json::Value::Object(o)
+            }
+            Some(serde_json::Value::String(_)) => serde_json::json!(rel),
+            _ if r.kind == FlatKind::Ui => match template {
+                Some(mut e) => {
+                    e["file"] = serde_json::json!(rel);
+                    e
+                }
+                None => match crate::theme::part_spec(&r.key) {
+                    Some(spec) if spec.border.is_some() && spec.pad != [0; 4] => {
+                        serde_json::json!({ "file": rel, "border": spec.border, "pad": spec.pad })
+                    }
+                    Some(spec) if spec.border.is_some() => serde_json::json!({ "file": rel, "border": spec.border }),
+                    _ => serde_json::json!(rel),
+                },
+            },
+            _ => serde_json::json!(rel),
+        };
+        map.insert(r.key.clone(), entry);
+    })?;
+    Ok(path)
+}
+
+// ======================= PAKET BILGISI =======================
+
+/// pack.json'daki gorunen bilgiler
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PackInfo {
+    pub name: String,
+    pub author: String,
+    pub description: String,
+    pub version: String,
+}
+
+pub fn read_info(root: &Path, folder: &str) -> PackInfo {
+    match read_manifest(&root.join(folder)) {
+        Some(m) => PackInfo { name: m.name, author: m.author, description: m.description, version: m.version },
+        None => PackInfo { name: folder.to_string(), ..Default::default() },
+    }
+}
+
+/// Bilgileri pack.json'a yazar; diger her alan (bloklar, arayuz, simgeler,
+/// bilinmeyenler) oldugu gibi kalir
+pub fn save_info(root: &Path, folder: &str, info: &PackInfo) -> Result<(), String> {
+    if is_default(folder) {
+        return Err("Default paketi değiştirilemez".into());
+    }
+    if !is_safe_folder(folder) {
+        return Err("Geçersiz paket adı".into());
+    }
+    let name = info.name.trim();
+    if name.is_empty() {
+        return Err("Paket adı boş olamaz".into());
+    }
+    edit_manifest(&root.join(folder), |obj| {
+        obj.insert("name".into(), serde_json::json!(name));
+        obj.insert("author".into(), serde_json::json!(info.author.trim()));
+        obj.insert("description".into(), serde_json::json!(info.description.trim()));
+        obj.insert("version".into(), serde_json::json!(info.version.trim()));
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -573,5 +990,128 @@ mod tests {
         assert!(list.iter().all(|b| !b.key.is_empty() && safe_file_key(&b.file_key)));
         // Hucre etiketleri Turkce, yuzler block_net ile ayni
         assert_eq!(crate::editor::canvas::face_label(NetFace::Right), "Sağ");
+    }
+
+    fn json_of(root: &Path, folder: &str) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(root.join(folder).join("pack.json")).unwrap()).unwrap()
+    }
+
+    /// Paket bilgisi yazilir, diger her alan (arayuzun 9 dilim bilgisi dahil)
+    /// korunur; Default yazilamaz
+    #[test]
+    fn pack_info_round_trip_keeps_other_keys() {
+        let root = temp_root("info");
+        let folder = create_pack(&root, "Bilgi").unwrap();
+        let mut v = json_of(&root, &folder);
+        v["ui"] = serde_json::json!({"panel": {"file": "ui/panel.png", "border": [7, 7, 12, 14], "pad": [0, 0, 5, 7]}});
+        v["ozel"] = serde_json::json!(42);
+        std::fs::write(root.join(&folder).join("pack.json"), v.to_string()).unwrap();
+        let info = PackInfo {
+            name: "Güzel Paket".into(),
+            author: "Çağrı".into(),
+            description: "Yeşil, sıcak dokular".into(),
+            version: "1.2".into(),
+        };
+        save_info(&root, &folder, &info).unwrap();
+        assert_eq!(read_info(&root, &folder), info);
+        let v = json_of(&root, &folder);
+        assert_eq!(v["ozel"], 42);
+        assert_eq!(v["ui"]["panel"]["border"], serde_json::json!([7, 7, 12, 14]));
+        assert_eq!(v["ui"]["panel"]["pad"], serde_json::json!([0, 0, 5, 7]));
+        assert!(save_info(&root, &folder, &PackInfo { name: "  ".into(), ..info.clone() }).is_err());
+        assert!(save_info(&root, "Default", &info).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Duz resim: pakette yoksa Default'tan okunur; kaydedince pakete yazilir,
+    /// 9 dilim bilgisi korunur (girdi yoksa Default'unki ornek alinir) ve
+    /// editor ayni resmi geri okur
+    #[test]
+    fn flat_images_save_and_load() {
+        let root = temp_root("flat");
+        let def = root.join(DEFAULT_PACK);
+        std::fs::create_dir_all(def.join("ui")).unwrap();
+        std::fs::create_dir_all(def.join("items")).unwrap();
+        std::fs::write(
+            def.join("pack.json"),
+            r#"{"name":"Default","format":2,"blocks":{},
+               "ui":{"button":{"file":"ui/button.png","border":[7,7,7,11]},"crosshair":"ui/crosshair.png"},
+               "items":{"coal":"items/coal.png"}}"#,
+        )
+        .unwrap();
+        let mut button = NetCanvas::new_flat(16, 20);
+        button.set(3, 4, [200, 100, 50, 255]);
+        std::fs::write(def.join("ui").join("button.png"), png::encode_rgba(16, 20, &button.px).unwrap()).unwrap();
+        let mut coal = NetCanvas::new_flat(16, 16);
+        coal.set(8, 8, [20, 20, 20, 255]);
+        std::fs::write(def.join("items").join("coal.png"), png::encode_rgba(16, 16, &coal.px).unwrap()).unwrap();
+
+        let folder = create_pack(&root, "Duz").unwrap();
+        let ui = ui_list();
+        assert_eq!(ui[0].key, "crosshair");
+        assert!(ui.iter().all(|r| ui_name(&r.key).is_some()), "her parcanin Turkce adi var");
+        let b = ui.iter().find(|r| r.key == "button").unwrap().clone();
+        assert_eq!(b.size, (16, 20));
+        // Pakette yok: Default'tan, kenarlariyla
+        let l = load_flat(&root, &folder, &b);
+        assert!(!l.own);
+        assert_eq!(l.canvas, button);
+        assert_eq!(l.border, Some([7.0, 7.0, 7.0, 11.0]));
+        // button_hover hicbir yerde yok: Default'un ust parcasi (button)
+        let hover = ui.iter().find(|r| r.key == "button_hover").unwrap();
+        assert_eq!(load_flat(&root, &folder, hover).canvas, button);
+        // Kaydet: dosya + girdi Default'unki gibi nesne
+        let mut painted = l.canvas.clone();
+        painted.set(0, 0, [1, 2, 3, 255]);
+        let path = save_flat(&root, &folder, &b, &painted).unwrap();
+        assert_eq!(path, root.join(&folder).join("ui").join("button.png"));
+        let mut v = json_of(&root, &folder);
+        assert_eq!(v["ui"]["button"], serde_json::json!({"file": "ui/button.png", "border": [7, 7, 7, 11]}));
+        let back = load_flat(&root, &folder, &b);
+        assert!(back.own);
+        assert_eq!(back.canvas, painted);
+        // Paket kendi "button"unu tanimladi: button_hover artik ondan gelir
+        assert_eq!(load_flat(&root, &folder, hover).canvas, painted);
+        // Var olan nesne girdi: sadece "file" degisir, border / pad / scale kalir
+        v["ui"]["button"] = serde_json::json!({"file": "ui/eski.png", "border": [2, 2, 2, 2], "pad": [1, 1, 1, 1], "scale": 2});
+        std::fs::write(root.join(&folder).join("pack.json"), v.to_string()).unwrap();
+        save_flat(&root, &folder, &b, &painted).unwrap();
+        assert_eq!(
+            json_of(&root, &folder)["ui"]["button"],
+            serde_json::json!({"file": "ui/button.png", "border": [2, 2, 2, 2], "pad": [1, 1, 1, 1], "scale": 2})
+        );
+        // Oyunun okuyucusu da ayni girdiyi anlar
+        let m = read_manifest(&root.join(&folder)).unwrap();
+        assert_eq!(m.ui_entries()["button"].border, Some([2.0; 4]));
+        assert_eq!(m.format, crate::resource_packs::PACK_FORMAT);
+        // Nisangah: duz yol girdisi
+        let ch = ui.iter().find(|r| r.key == "crosshair").unwrap();
+        let mut c = NetCanvas::new_flat(22, 22);
+        c.set(11, 11, [255, 255, 255, 255]);
+        save_flat(&root, &folder, ch, &c).unwrap();
+        assert_eq!(json_of(&root, &folder)["ui"]["crosshair"], "ui/crosshair.png");
+        assert_eq!(load_flat(&root, &folder, ch).canvas, c);
+        // Simge: Default'tan okunur, pakete yazilir
+        let items = item_list();
+        let coal_ref = items.iter().find(|r| r.key == "coal").unwrap();
+        assert_eq!(coal_ref.name, "Kömür");
+        let keys: Vec<&str> = items.iter().map(|r| r.key.as_str()).collect();
+        assert!(keys.contains(&"grass") && !keys.contains(&"water"), "{keys:?}");
+        let lc = load_flat(&root, &folder, coal_ref);
+        assert!(!lc.own);
+        assert_eq!(lc.canvas, coal);
+        let big = lc.canvas.resampled(32);
+        save_flat(&root, &folder, coal_ref, &big).unwrap();
+        let m = read_manifest(&root.join(&folder)).unwrap();
+        assert_eq!(m.item_entries()["coal"], "items/coal.png");
+        assert_eq!(load_flat(&root, &folder, coal_ref).canvas, big);
+        // Pakette de Default'ta da yok: varsayilan boyda saydam
+        let meat = items.iter().find(|r| r.key == "raw_meat").unwrap();
+        assert_eq!(load_flat(&root, &folder, meat).canvas, NetCanvas::new_flat(16, 16));
+        // Sinirlar
+        assert!(save_flat(&root, DEFAULT_PACK, coal_ref, &big).is_err());
+        assert!(save_flat(&root, &folder, coal_ref, &NetCanvas::new_flat(300, 300)).is_err());
+        assert!(save_flat(&root, &folder, coal_ref, &NetCanvas::new(16)).is_err(), "acinim duz resim degil");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

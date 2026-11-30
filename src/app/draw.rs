@@ -58,7 +58,8 @@ pub(super) fn camera_setup(
         target: eye,
         draw_model: true,
         draw_hand: false,
-        show_crosshair: view == CameraView::ThirdBack,
+        // F5 (ucuncu sahis) gorunumlerinde nisangah yok
+        show_crosshair: false,
     }
 }
 
@@ -345,7 +346,7 @@ mod tests {
         let eye = vec3(0.5, 10.0, 0.5);
         let front = vec3(1.0, 0.0, 0.0);
         let back = camera_setup(CameraView::ThirdBack, eye, front, |_| false);
-        assert!(back.draw_model && !back.draw_hand && back.show_crosshair);
+        assert!(back.draw_model && !back.draw_hand && !back.show_crosshair);
         assert!(back.position.x < eye.x - 5.0);
         assert_eq!(back.target, eye);
         let fr = camera_setup(CameraView::ThirdFront, eye, front, |_| false);

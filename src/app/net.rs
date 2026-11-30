@@ -151,6 +151,20 @@ impl App {
                 for s in g.set_block_with_furnace(x, y, z, id) {
                     spawn_drop(&mut g.dropped, self.net.session.as_mut(), at, s.id, s.count, 3.0, 0.4);
                 }
+                // Baskasinin kirdigi yere su girdi: su burada da bosluklara yayilir
+                if id == WATER {
+                    let w = &g.world;
+                    let cells = super::interact::water_fill((x, y, z), |a, b, c| if (a, b, c) == (x, y, z) { AIR } else { w.get(a, b, c) });
+                    for c in cells {
+                        g.world.set(c.0, c.1, c.2, WATER);
+                    }
+                }
+            }
+        }
+        // Blok yonleri: bloklardan sonra (yeni blok yonunu siler, bkz. World::set)
+        if self.game.in_game && !self.net.pending_facings.is_empty() {
+            for (x, y, z, rot) in std::mem::take(&mut self.net.pending_facings) {
+                self.game.world.set_facing(x, y, z, rot);
             }
         }
         // Durumu gelmeyen oyuncu gizlenir (kapanmis / kopmus)
@@ -318,7 +332,17 @@ impl App {
             // Host kendi adimizi / gorunumumuzu da bize yollar: kendimizi cizmeyiz
             NetEvent::Name { id, .. } | NetEvent::PlayerSkin { id, .. } | NetEvent::PlayerState { id, .. }
                 if id == local_id => {}
-            NetEvent::Name { id, name } => self.net.remote_mut(id).name = name,
+            NetEvent::Name { id, name } => {
+                // Host: yeni gelen oyuncu dunyadaki blok yonlerini de alsin
+                if let Some(session) = self.net.session.as_mut().filter(|s| s.is_host()) {
+                    let list: Vec<_> = self.game.world.facing.iter().map(|(&(x, y, z), &r)| (x, y, z, r)).collect();
+                    if !list.is_empty() {
+                        session.send_facings_to(id, &list);
+                    }
+                }
+                self.net.remote_mut(id).name = name;
+            }
+            NetEvent::Facing(list) => self.net.pending_facings.extend(list),
             NetEvent::PlayerSkin { id, skin } => self.net.remote_mut(id).look = look_from_skin(&skin),
             NetEvent::PlayerState { id, state } => self.net.remote_mut(id).apply_state(state, get_time()),
             NetEvent::Leave { id } => self.net.remove_remote(id),

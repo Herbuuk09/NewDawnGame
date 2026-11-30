@@ -19,6 +19,9 @@ mod terrain;
 
 pub use cull::{chunk_face_hidden, compute_occlusion};
 pub use jobs::{prepare_area, AreaLoader};
+pub use mesh::rot_for_front;
+#[cfg(test)]
+pub use mesh::facing_tex_dir;
 pub use physics::{cell_of, collides, has_support, is_solid, raycast};
 pub use store::{geometry_totals, rle_decode, rle_decode_chunk, rle_encode, rle_encode_chunk, Chunk, World};
 pub use stream::{cap_full_detail, full_detail_radius, lod_level, ChunkWorker, StreamParams};

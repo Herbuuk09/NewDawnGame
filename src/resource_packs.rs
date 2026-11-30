@@ -412,6 +412,21 @@ pub struct PackTextures {
     pub atlas: BlockAtlas,
 }
 
+/// Yan yuzleri (on / arka / sol / sag) birbirinden farkli bloklar: koyulunca
+/// ON yuzu koyana doner. Ayni yuzlu bloklar donmez (birlesik mesh bozulmasin).
+static ORIENTED: std::sync::RwLock<Vec<u8>> = std::sync::RwLock::new(Vec::new());
+
+/// Bu blok koyulunca oyuncuya donsun mu (etkin paketin dokularina gore)
+pub fn is_oriented(id: u8) -> bool {
+    ORIENTED.read().map_or(false, |v| v.contains(&id))
+}
+
+/// Dort yan yuzun resmi ayni degilse blok yonludur
+fn sides_differ(faces: &[Option<Image>; DIR_COUNT]) -> bool {
+    let first = faces[2].as_ref().map(|i| &i.bytes);
+    faces[3..6].iter().any(|f| f.as_ref().map(|i| &i.bytes) != first)
+}
+
 pub async fn load_pack_textures(pack: &ResourcePack) -> PackTextures {
     let root = resource_pack_dir();
     let default = root.join("Default");
@@ -448,6 +463,11 @@ pub async fn load_pack_textures(pack: &ResourcePack) -> PackTextures {
             }
         }
         all_faces.push((id, faces));
+    }
+
+    let oriented: Vec<u8> = all_faces.iter().filter(|(_, f)| sides_differ(f)).map(|(id, _)| *id).collect();
+    if let Ok(mut o) = ORIENTED.write() {
+        *o = oriented;
     }
 
     let mut textures = HashMap::new();

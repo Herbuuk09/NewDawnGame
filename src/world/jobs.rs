@@ -1,6 +1,6 @@
 use super::*;
 use super::lod::{build_lod_mesh, build_region};
-use super::mesh::{build_full_mesh, pack_geometry};
+use super::mesh::{build_full_mesh_facing, pack_geometry, Facings};
 use super::terrain::{chunk_bounds, procedural_bounds};
 
 /// Oyuncu baslarken etrafini senkron hazirla (dusmesin / duvara gomulmesin)
@@ -111,15 +111,16 @@ pub fn mesh_full_sync(
         return false;
     };
     let max_y = world.chunks[&(cx, cz)].max_y;
-    let geometry = pack_geometry(build_full_mesh(&vol, cx, cz, max_y));
+    let facing = world.chunk_facings(cx, cz);
+    let geometry = pack_geometry(build_full_mesh_facing(&vol, cx, cz, max_y, &facing));
     world.install_mesh(cx, cz, geometry, 0);
     true
 }
 
 // ======================= ARKA PLAN ISCILERI =======================
 pub enum MeshSource {
-    /// Tam detay icin komsu kenarli hacim
-    Padded(Vec<u8>),
+    /// Tam detay icin komsu kenarli hacim ve chunk'taki yonlu bloklar
+    Padded(Vec<u8>, Facings),
     /// Degistirilmis chunk'in blok verisi (LOD icin)
     Blocks(Vec<u8>),
     /// Degistirilmemis chunk: yuzey seed'den hesaplanir
@@ -218,7 +219,7 @@ pub(super) fn run_job(job: Job) -> JobResult {
         }
         Job::Mesh(job) => {
             let (output, bounds) = match (&job.source, job.lod) {
-                (MeshSource::Padded(vol), 0) => (build_full_mesh(vol, job.cx, job.cz, job.max_y), None),
+                (MeshSource::Padded(vol, facing), 0) => (build_full_mesh_facing(vol, job.cx, job.cz, job.max_y, facing), None),
                 (source, lod) => {
                     let blocks = match source {
                         MeshSource::Blocks(b) => Some(b.as_slice()),
