@@ -1,8 +1,10 @@
 //! Oyun ici gosterge (HUD): nisangah, ust bilgi (biyom + saat), hizli erisim
 //! cubugu, kalpler, kirma ilerlemesi, hasar / olum ekrani.
-use super::icons::{draw_globe_icon, draw_heart_sized, draw_mic_icon, draw_stack_icon, HEART_SIZE};
+use super::icons::{
+    draw_globe_icon, draw_heart_sized, draw_hunger_icon, draw_mic_icon, draw_stack_icon, HEART_SIZE,
+};
 use super::widgets::{button, centered_text, UI_MUTED};
-use crate::survival::{Inventory, HOTBAR_GROUPS, HOTBAR_SLOTS, MAX_HEALTH};
+use crate::survival::{Inventory, HOTBAR_GROUPS, HOTBAR_SLOTS, MAX_FOOD, MAX_HEALTH};
 use crate::theme;
 use crate::world::block_name;
 use macroquad::prelude::*;
@@ -321,6 +323,46 @@ pub fn draw_health_bar(hp: i32, flash: f32) {
     }
 }
 
+/// Tokluk simge sayisi (her simge 2 puan)
+pub const HUNGER_ICONS: i32 = MAX_FOOD / 2;
+
+/// Tokluk satirinin yerlesimi: kalplerle ayni yukseklikte, sag grubun
+/// (HOTBAR_GROUPS[2]) ustunde ve ortasinda
+fn hunger_row_layout() -> (f32, f32, f32, f32) {
+    let (_, hotbar_y) = hotbar_origin();
+    let (a, b) = HOTBAR_GROUPS[2];
+    let gx0 = hotbar_slot_x(a);
+    let gx1 = hotbar_slot_x(b - 1) + HOTBAR_SLOT;
+    heart_row_layout_for(gx0, gx1, hotbar_y - 4.0, HUNGER_ICONS)
+}
+
+/// `i`. simgenin dolulugu: 0 bos, 1 yarim, 2 dolu
+pub fn hunger_icon_fill(food: i32, i: i32) -> u8 {
+    (food - i * 2).clamp(0, 2) as u8
+}
+
+/// Tokluk satiri. Tokluk 0'da simgeler titrer. `eating` (0..1) yerken
+/// dolacak simge ilerledikce hafifce buyur.
+pub fn draw_hunger_bar(food: i32, eating: Option<f32>) {
+    let (x0, y, bx, step) = hunger_row_layout();
+    let starving = food <= 0;
+    let next = (food / 2).clamp(0, HUNGER_ICONS - 1);
+    for i in 0..HUNGER_ICONS {
+        let x = x0 + i as f32 * step;
+        let shake = if starving {
+            ((get_time() * 30.0 + i as f64 * 1.7).sin() * 1.5) as f32
+        } else {
+            0.0
+        };
+        let grow = match eating {
+            Some(p) if i == next => bx * 0.25 * p.clamp(0.0, 1.0),
+            _ => 0.0,
+        };
+        let s = bx + grow;
+        draw_hunger_icon(x - grow / 2.0, y + shake - grow / 2.0, s, hunger_icon_fill(food, i));
+    }
+}
+
 /// Fare ustundeki yuvanin ortusu
 pub(super) fn draw_slot_hover(x: f32, y: f32, size: f32) {
     if !theme::draw_skin("slot_hover", x, y, size, size) {
@@ -357,6 +399,23 @@ mod tests {
         // Cok kalp olsa bile gruba sigar
         let (hx, _, bx, step) = heart_row_layout_for(gx0, gx1, 600.0, 20);
         assert!(hx >= gx0 - 1.0 && hx + step * 19.0 + bx <= gx1 + 1.0);
+        // Tokluk satiri: sag grubun ustunde, kalplerle ayni yukseklikte, gruba sigar
+        let (a, b) = HOTBAR_GROUPS[2];
+        let (rx0, rx1) = (sx(a), sx(b - 1) + HOTBAR_SLOT);
+        let (fx, fy, fb, fstep) = heart_row_layout_for(rx0, rx1, 600.0, HUNGER_ICONS);
+        assert_eq!(fy, hy);
+        assert!(fx >= rx0 - 1.0 && fx + fstep * (HUNGER_ICONS - 1) as f32 + fb <= rx1 + 1.0);
+        assert!(fstep >= fb * 0.9, "simgeler ust uste binmez");
+    }
+
+    #[test]
+    fn hunger_icons_two_points_each_with_halves() {
+        assert_eq!(HUNGER_ICONS, 5);
+        let fills = |food: i32| (0..HUNGER_ICONS).map(|i| hunger_icon_fill(food, i)).collect::<Vec<_>>();
+        assert_eq!(fills(MAX_FOOD), vec![2, 2, 2, 2, 2]);
+        assert_eq!(fills(7), vec![2, 2, 2, 1, 0]);
+        assert_eq!(fills(1), vec![1, 0, 0, 0, 0]);
+        assert_eq!(fills(0), vec![0, 0, 0, 0, 0]);
     }
 }
 

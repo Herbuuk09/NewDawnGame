@@ -6,10 +6,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+// Hayvan (inek, koyun) mesajlarinin yardimcilari: ayri dosya (bu dosya buyuk)
+#[path = "protocol_mobs.rs"]
+mod mob_proto;
+pub use mob_proto::*;
+
 /// Protokol degisince artir: eski surumle yeni surum birbirine baglanmaz
 /// (yanlis yorumlanan mesajlar yerine temiz bir "baglanamadi" olur).
 /// (Herkes araziyi kendi uretir: dunya uretimi degisince de artirilmali.)
-pub const PROTOCOL_ID: u64 = 0x4D43_4441_5757; // + sesli sohbet (Voice), PlayerState.god
+pub const PROTOCOL_ID: u64 = 0x4D43_4441_5758; // + hayvanlar (Mobs, AttackMob)
 pub const DEFAULT_PORT: u16 = 5000;
 pub const MAX_CLIENTS: usize = 16;
 pub const MAX_NAME_CHARS: usize = 16;
@@ -46,6 +51,8 @@ pub const HOST_CLOSED_TEXT: &str = "Host oyunu kapatti";
 /// Kodun kendi esya id'leri (blocks.rs ile ayni; multiplayer/mod.rs derleme aninda kontrol eder)
 pub const ITEM_COAL: u8 = 100;
 pub const ITEM_WOODEN_PICKAXE: u8 = 101;
+pub const ITEM_RAW_MEAT: u8 = 102;
+pub const ITEM_COOKED_MEAT: u8 = 103;
 
 /// Bir oyuncunun her karede (20 Hz) yayinlanan durumu.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
@@ -114,6 +121,8 @@ pub const DEATH_VOID: u8 = 1;
 pub const DEATH_OTHER: u8 = 2;
 /// Baska bir oyuncu oldurdu (Died.killer). Olduren host'un kaydindan dogrulanir.
 pub const DEATH_PVP: u8 = 3;
+/// Aclik: tokluk 0'da kalinca can azalir
+pub const DEATH_STARVE: u8 = 4;
 
 // ---------------------------------------------------------------- PvP
 /// Vurus: saldiranin ve hedefin (ayak) konumlari arasi en fazla uzaklik.
@@ -318,6 +327,7 @@ pub fn death_text(name: &str, cause: u8) -> String {
     match cause {
         DEATH_FALL => format!("[Ölüm] {} düştü", name),
         DEATH_VOID => format!("[Ölüm] {} boşluğa düştü", name),
+        DEATH_STARVE => format!("[Ölüm] {} açlıktan öldü", name),
         _ => format!("[Ölüm] {} öldü", name),
     }
 }
@@ -423,6 +433,13 @@ pub enum Msg {
     /// buradan bilir). Istemci -> sunucuda id yok sayilir; sunucu gercek id'yi
     /// yazip digerlerine (gonderene degil) dagitir. Agda JSON degil ikili gider.
     Voice { id: u64, seq: u32, data: Vec<u8> },
+    /// Host -> istemci: oyuncunun yakinindaki hayvanlar (~10 Hz, guvenilmez).
+    /// Istemci hayvan simule etmez; bu listeyi yumusatarak gosterir, listede
+    /// olmayani siler. Bkz. sanitize_mob_snaps.
+    Mobs(Vec<MobSnap>),
+    /// Istemci -> host: bu hayvana vurdum. Host bekleme suresi ve erimi
+    /// KENDI tablosuyla dogrular; hasari host uygular.
+    AttackMob { id: u64 },
 }
 
 pub fn encode(msg: &Msg) -> Vec<u8> {
@@ -537,7 +554,7 @@ pub fn valid_item_id_with(
     match id {
         0 | 10 => false, // hava ve su envantere girmez
         _ if is_vanilla_block(id) => true,
-        ITEM_COAL | ITEM_WOODEN_PICKAXE => true,
+        ITEM_COAL | ITEM_WOODEN_PICKAXE | ITEM_RAW_MEAT | ITEM_COOKED_MEAT => true,
         32..=99 => is_mod_block(id),
         150..=254 => is_mod_item(id),
         _ => false,
@@ -950,7 +967,8 @@ mod tests {
         assert!(!valid_item_id_any_mod(0) && !valid_item_id_any_mod(10) && !valid_item_id_any_mod(9));
         assert!(valid_item_id_any_mod(1) && valid_item_id_any_mod(13) && !valid_item_id_any_mod(14));
         assert!(valid_item_id_any_mod(ITEM_COAL) && valid_item_id_any_mod(ITEM_WOODEN_PICKAXE));
-        assert!(!valid_item_id_any_mod(102) && !valid_item_id_any_mod(149) && !valid_item_id_any_mod(255));
+        assert!(valid_item_id_any_mod(ITEM_RAW_MEAT) && valid_item_id_any_mod(ITEM_COOKED_MEAT));
+        assert!(!valid_item_id_any_mod(104) && !valid_item_id_any_mod(149) && !valid_item_id_any_mod(255));
         assert!(valid_item_id_any_mod(150) && valid_item_id_any_mod(40));
         assert!(!valid_item_id_with(150, |_| true, |_| false));
 

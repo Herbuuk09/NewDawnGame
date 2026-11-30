@@ -28,9 +28,12 @@ pub const FURNACE: u8 = 13;
 // ---- Esyalar (100 ve ustu): envanterde durur ama yere konamaz
 pub const COAL: u8 = 100;
 pub const WOODEN_PICKAXE: u8 = 101;
+/// Inek / koyun oldurulunce duser; yenir ya da firinda pisirilir
+pub const RAW_MEAT: u8 = 102;
+pub const COOKED_MEAT: u8 = 103;
 
 /// Yaratici modu paletindeki bloklar / esyalar
-pub const HOTBAR: [u8; 13] = [
+pub const HOTBAR: [u8; 15] = [
     GRASS,
     DIRT,
     STONE,
@@ -44,6 +47,8 @@ pub const HOTBAR: [u8; 13] = [
     FURNACE,
     COAL,
     WOODEN_PICKAXE,
+    RAW_MEAT,
+    COOKED_MEAT,
 ];
 pub fn face_color(b: u8, ny: i32, var: f32, shade: f32) -> Color {
     let (r, g, bl) = match b {
@@ -68,6 +73,8 @@ pub fn face_color(b: u8, ny: i32, var: f32, shade: f32) -> Color {
         FURNACE => (0.46, 0.46, 0.48),
         COAL => (0.10, 0.10, 0.11),
         WOODEN_PICKAXE => (0.55, 0.38, 0.18),
+        RAW_MEAT => (0.86, 0.36, 0.38),
+        COOKED_MEAT => (0.55, 0.32, 0.18),
         _ => match crate::mods::mod_color(b) {
             Some([r, g, bl]) => (r, g, bl),
             None => (1.0, 0.0, 1.0),
@@ -92,6 +99,8 @@ pub fn block_name(b: u8) -> &'static str {
         FURNACE => "Fırın",
         COAL => "Kömür",
         WOODEN_PICKAXE => "Tahta Kazma",
+        RAW_MEAT => "Çiğ Et",
+        COOKED_MEAT => "Pişmiş Et",
         _ => crate::mods::mod_name(b).unwrap_or("?"),
     }
 }

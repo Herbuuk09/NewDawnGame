@@ -5,6 +5,21 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.6.0 ===
+
+Yeni
+- Hayvanlar: inekler ve koyunlar cimenlerin ustunde dogar ve dolasir. Vurulunca kizarir, geri sekip kacar.
+- Inek 4, koyun 3 vurusta olur (tahta kazmayla iki kat hasar). Olunce Cig Et duser (inek 1-3, koyun 1-2) ve 1 tecrube verir.
+- Aclik: kalplerin yaninda 5 tokluk simgesi. Zamanla azalir; kosmak, ziplamak ve kazmak daha hizli acikitir.
+- Yemek yeme: elinde et varken sag tusu basili tut. Cig Et 1, Pismis Et 3 simge doldurur.
+- Cig Et firinda Pismis Et olur.
+- Tokluk yarinin altindayken can yenilenmez; tokluk bitince can azalir ve acliktan olunebilir.
+- Cok oyunculu: hayvanlari host yonetir, herkes ayni hayvanlari gorur.
+
+Bilinen
+- Ozel sunucuda henuz hayvan yok.
+- Hayvanlar kaydedilmez; dunyaya girince etrafta yeniden dogarlar.
+
 === Launcher v0.2.1 ===
 
 Duzeltilen

@@ -222,7 +222,7 @@ pub struct Registry {
 }
 
 /// Oyunun kendi bloklari / esyalari (tariflerde bu adlarla anilir)
-pub const VANILLA_NAMES: [(&str, u8); 14] = [
+pub const VANILLA_NAMES: [(&str, u8); 16] = [
     ("grass", GRASS),
     ("stone", STONE),
     ("dirt", DIRT),
@@ -237,6 +237,8 @@ pub const VANILLA_NAMES: [(&str, u8); 14] = [
     ("furnace", FURNACE),
     ("coal", COAL),
     ("wooden_pickaxe", WOODEN_PICKAXE),
+    ("raw_meat", RAW_MEAT),
+    ("cooked_meat", COOKED_MEAT),
 ];
 
 /// Atlasta yeri olan oyun bloklari (eski sirasi korunur)

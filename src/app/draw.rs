@@ -244,6 +244,8 @@ impl App {
             }
         }
 
+        // Hayvanlar (inek, koyun): tek model tamponu, uzaktakiler cizilmez
+        g.mobs.draw(camera_position);
         g.dropped.draw(&gfx.textures.blocks, get_time() as f32);
         g.particles.draw();
 

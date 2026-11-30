@@ -41,6 +41,10 @@ pub(super) struct HostState {
     pub(super) attack_limits: HashMap<u64, RateLimiter>,
     /// Vurulan -> (son vuran, an): olum satirindaki katil buradan dogrulanir
     pub(super) last_hurt_by: HashMap<u64, (u64, Instant)>,
+    /// Saldiran basina kabul edilen son hayvan vurusu (bekleme suresi)
+    pub(super) last_mob_attack: HashMap<u64, Instant>,
+    /// send_mobs icin tekrar kullanilan tampon (her seferinde ayirma yok)
+    pub(super) mob_buf: Vec<MobSnap>,
     /// Host'un kendi olaylari (tick_events'te dondurulur)
     pub(super) local_events: Vec<NetEvent>,
     pub(super) last_heartbeat: Instant,
@@ -152,6 +156,24 @@ impl HostState {
         self.last_attack.remove(&id);
         self.attack_limits.remove(&id);
         self.last_hurt_by.remove(&id);
+        self.last_mob_attack.remove(&id);
+    }
+
+    /// Istemcinin hayvan vurusu: sel siniri ve bekleme suresi burada, erim ve
+    /// hasar oyunda (hayvan tablosu host'un oyununda). Gecerliyse olay.
+    fn try_attack_mob(&mut self, attacker: u64, id: u64) {
+        let now = Instant::now();
+        let allowed = self
+            .attack_limits
+            .entry(attacker)
+            .or_insert_with(|| RateLimiter::for_attacks(now))
+            .allow(now);
+        let last = self.last_mob_attack.get(&attacker).copied();
+        if !allowed || !mob_attack_allowed(self.fighter(attacker), last, now) {
+            return;
+        }
+        self.last_mob_attack.insert(attacker, now);
+        self.local_events.push(NetEvent::MobAttacked { attacker, id });
     }
 
     /// Olum satiri: DEATH_PVP ise olduren host'un kaydiyla dogrulanir
@@ -334,6 +356,7 @@ impl HostState {
                 self.system_line(text);
             }
             Msg::Attack { target } => self.try_attack(sender, target),
+            Msg::AttackMob { id } => self.try_attack_mob(sender, id),
             Msg::Voice { seq, data, .. } => {
                 // Ismi olmayan (Hello'suz) oyuncunun sesi yok; sel sinirli
                 let now = Instant::now();

@@ -155,6 +155,8 @@ impl ClientState {
                 dir: sanitize_knockback(dir),
             }),
             Msg::Pvp { on } => events.push(NetEvent::Pvp { on }),
+            // Hayvanlar: bozuk kayitlar atilir, liste kirpilir
+            Msg::Mobs(list) => events.push(NetEvent::Mobs(sanitize_mob_snaps(list))),
             // Ses: boyutu / basligi bozuk kare ve kendi sesimiz atilir
             Msg::Voice { id, seq, data } => {
                 if id != self.id && valid_voice_frame(&data) {

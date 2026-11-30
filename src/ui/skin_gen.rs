@@ -7,7 +7,7 @@
 use crate::theme::{self, UI_PARTS};
 use crate::world::face_color;
 use crate::{
-    COAL, COAL_BLOCK, COAL_ORE, DIRT, FURNACE, GRASS, LEAVES, PLANKS, SAND, SNOW, STONE, WOOD,
+    COAL, COAL_BLOCK, COAL_ORE, COOKED_MEAT, RAW_MEAT, DIRT, FURNACE, GRASS, LEAVES, PLANKS, SAND, SNOW, STONE, WOOD,
     WOODEN_PICKAXE,
 };
 use macroquad::prelude::*;
@@ -260,6 +260,13 @@ fn item_icon(id: u8) -> Canvas {
             cell(&mut c, 1.0, 1.0, 1.0, 1.0, edge);
             cell(&mut c, 7.0, 5.0, 1.0, 1.0, edge);
         }
+        RAW_MEAT | COOKED_MEAT => {
+            let (meat, light) = super::icons::meat_colors(id == COOKED_MEAT);
+            let bone = rgba(0.93, 0.90, 0.82, 1.0);
+            for (cx, cy, w, h, col) in super::icons::meat_cells(meat, light, bone) {
+                cell(&mut c, cx, cy, w, h, col);
+            }
+        }
         _ => {
             c.rect(0.0, 0.0, 16.0, 16.0, face_color(id, 1, 1.0, 1.0));
             match id {
@@ -409,7 +416,7 @@ fn default_parts() -> Vec<(&'static str, Canvas)> {
     ]
 }
 
-const DEFAULT_ITEMS: [(u8, &str); 13] = [
+const DEFAULT_ITEMS: [(u8, &str); 15] = [
     (GRASS, "grass"),
     (STONE, "stone"),
     (DIRT, "dirt"),
@@ -423,6 +430,8 @@ const DEFAULT_ITEMS: [(u8, &str); 13] = [
     (FURNACE, "furnace"),
     (COAL, "coal"),
     (WOODEN_PICKAXE, "wooden_pickaxe"),
+    (RAW_MEAT, "raw_meat"),
+    (COOKED_MEAT, "cooked_meat"),
 ];
 
 #[test]

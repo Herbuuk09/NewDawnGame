@@ -772,3 +772,45 @@ fn item_pickup_delay_is_networked_and_clamped() {
     assert_eq!(delay_of(5), Some(MIN_PICKUP_DELAY));
     assert!(net.host_saw(|e| matches!(e, NetEvent::ItemSpawn { id: 3, delay, .. } if *delay == 1.5)));
 }
+
+#[test]
+fn replication_mobs_snapshot_and_attack() {
+    let mut net = group("Serdar", &["Ali", "Veli"], Vec::new(), |_, _| {});
+    let ali = net.clients[0].local_id();
+    let veli = net.clients[1].local_id();
+    let at = |x: f32| PlayerStateData { p: [x, 20.0, 0.0], ..Default::default() };
+    net.place_client(0, at(0.0));
+    net.place_client(1, at(500.0));
+    // Her istemciye sadece kendi yakinindakiler; bozuk kayit hic gitmez
+    let cow = MobSnap { id: 1, kind: MOB_COW, p: [3.0, 20.0, 0.0], yaw: 0.25, flags: 0 };
+    let sheep = MobSnap { id: 2, kind: MOB_SHEEP, p: [480.0, 20.0, 0.0], yaw: 0.0, flags: MOB_FLAG_HURT };
+    let bad = MobSnap { id: 3, p: [f32::NAN, 0.0, 0.0], ..cow };
+    let has = |e: &NetEvent, want: &MobSnap| matches!(e, NetEvent::Mobs(l) if l.len() == 1 && l[0] == *want);
+    net.pump(
+        "hayvan listesi",
+        |h, _| h.send_mobs(&[cow, sheep, bad]),
+        |net| net.client_saw(0, |e| has(e, &cow)) && net.client_saw(1, |e| has(e, &sheep)),
+    );
+    assert!(!net.client_saw(0, |e| matches!(e, NetEvent::Mobs(l) if l.iter().any(|m| m.id != 1))));
+    assert!(!net.client_saw(1, |e| matches!(e, NetEvent::Mobs(l) if l.iter().any(|m| m.id != 2))));
+    // Vurus host'a BIR kez ulasir (ikincisi bekleme suresinde); host kendi
+    // vurusunu yerelde uygular (aga gitmez)
+    net.clients[0].attack_mob(1);
+    net.clients[0].attack_mob(1);
+    net.host.attack_mob(1);
+    net.pump("hayvan vurusu", |_, _| {}, |net| {
+        net.host_saw(|e| *e == NetEvent::MobAttacked { attacker: ali, id: 1 })
+    });
+    // Isaret: Ali'nin sohbeti geldiyse ondan onceki her sey islendi
+    net.clients[0].send_chat("isaret");
+    net.pump("isaret", |_, _| {}, |net| net.host_saw(|e| *e == NetEvent::Chat("Ali: isaret".to_string())));
+    let attacks = Net::count(&net.host_events, |e| matches!(e, NetEvent::MobAttacked { .. }));
+    assert_eq!(attacks, 1, "bekleme suresi: tek vurus");
+    // Olu oyuncunun vurusu reddedilir
+    thread::sleep(Duration::from_millis(ATTACK_COOLDOWN_MS + 100));
+    net.place_client(1, PlayerStateData { dead: true, ..at(500.0) });
+    net.clients[1].attack_mob(2);
+    net.clients[1].send_chat("isaret2");
+    net.pump("isaret2", |_, _| {}, |net| net.host_saw(|e| *e == NetEvent::Chat("Veli: isaret2".to_string())));
+    assert!(!net.host_saw(|e| matches!(e, NetEvent::MobAttacked { attacker, .. } if *attacker == veli)));
+}

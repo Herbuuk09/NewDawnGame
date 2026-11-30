@@ -13,6 +13,8 @@
 //! | `interact.rs`  | bakilan blok, blok kirma/koyma, firin acma               |
 //! | `scripts.rs`   | mod betikleri (calistirma, yeniden yukleme, her kare)    |
 //! | `items.rs`     | yere esya birakma (spawn_drop), yerdeki esyalar          |
+//! | `mobs.rs`      | hayvanlar: dogma, yapay zeka, vurma, et dusurme          |
+//! | `hunger.rs`    | aclik: tokluk azalmasi, aclik hasari, yemek yeme         |
 //! | `draw.rs`      | 3B dunya ve ekran efektleri                              |
 //! | `screens.rs`   | arayuz ve menu eylemleri                                 |
 //! | `voice_chat.rs`| sesli sohbet: P tusu, ses gonderme, uzakliga gore ses    |
@@ -21,10 +23,12 @@
 //! cizim en sonda); `frame` bu sirayi tek bakista gosterir.
 mod draw;
 mod gameplay;
+mod hunger;
 mod input;
 mod interact;
 mod items;
 mod loading;
+mod mobs;
 mod net;
 mod screens;
 mod scripts;
@@ -125,6 +129,10 @@ pub struct Game {
     /// Q basili tutuluyor: sonraki tek esya atisina kalan sure (sn)
     pub drop_repeat: Option<f32>,
     pub health: Health,
+    /// Tokluk (aclik sistemi)
+    pub hunger: Hunger,
+    /// Hayvanlar (inek, koyun)
+    pub mobs: crate::mobs::Mobs,
     /// Toplam tecrube puani
     pub xp: u32,
     pub inventory: Inventory,
@@ -175,6 +183,8 @@ impl Game {
             attack_cooldown: 0.0,
             drop_repeat: None,
             health: Health::new(),
+            hunger: Hunger::new(),
+            mobs: crate::mobs::Mobs::new(),
             xp: 0,
             inventory: Inventory::new(),
             inventory_open: false,
@@ -205,6 +215,8 @@ impl Game {
             xp: self.xp,
             flying: self.player.flying,
             selected: self.selected,
+            // Olu kaydedilirse yeniden dogmus gibi tam
+            hunger: if self.health.dead { MAX_FOOD } else { self.hunger.food },
         }
     }
 
@@ -224,8 +236,10 @@ impl Game {
     /// (bos envanter, dogus noktasi). Yeni duzende sigmayan esyalar yanina duser.
     pub fn apply_player_save(&mut self, saved: Option<PlayerState>, session: Option<&mut MultiplayerSession>) {
         self.health.reset();
+        self.hunger.reset();
         match saved {
             Some(p) => {
+                self.hunger.set_food(p.hunger);
                 let at = p.pos.unwrap_or(self.spawn);
                 self.player.spawn_at(at, p.yaw, p.pitch);
                 // God modunda ucarken cikildiysa ucmaya devam (yere dusmesin)
@@ -501,7 +515,9 @@ impl App {
         self.aim(&mut f);
         self.handle_inventory(&mut f);
         self.tick_world(&f);
+        self.tick_mobs(&mut f);
         self.interact_blocks(&mut f);
+        self.tick_hunger(&mut f);
         self.reload_mods_if_requested().await;
         self.tick_mods(&f);
         self.tick_items(&f);
@@ -574,6 +590,8 @@ impl App {
         g.dropped.clear();
         g.particles.clear();
         g.health.reset();
+        g.hunger.reset();
+        g.mobs.clear();
         g.inventory.clear();
         g.xp = 0;
         g.selected = 0;

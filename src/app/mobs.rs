@@ -1,0 +1,124 @@
+//! Hayvan asamasi: dogma, yapay zeka, vurma ve et dusurme.
+//!
+//! Tek oyunculu ve host: hayvanlar burada simule edilir (oyuncularin hepsinin
+//! cevresinde dogar), host listeyi ~10 Hz istemcilere yollar. Istemci simule
+//! etmez: gelen listeyi yumusatarak gosterir, vurusunu host'a sorar.
+use super::*;
+use crate::mobs::GOD_DAMAGE;
+
+/// Oyuncunun vurus hasari: tahta kazmayla 2, elle 1; tanri modunda olum
+pub fn mob_damage(held: Option<u8>, god: bool) -> i32 {
+    if god {
+        GOD_DAMAGE
+    } else if held == Some(WOODEN_PICKAXE) {
+        2
+    } else {
+        1
+    }
+}
+
+impl App {
+    pub(super) fn tick_mobs(&mut self, f: &mut Frame) {
+        let g = &mut self.game;
+        g.mobs.bind_world(g.world.id);
+        if !self.world_ticking(f) {
+            return;
+        }
+        let g = &mut self.game;
+        let client = self.net.session.as_ref().is_some_and(|s| !s.is_host());
+        if client {
+            g.mobs.tick_mirror(f.dt);
+            return;
+        }
+        // Oyuncularin ayak konumlari: yerel oyuncu + (host) diger oyuncular
+        let mut players = std::mem::take(&mut g.mobs.players_buf);
+        players.clear();
+        players.push(g.player.pos);
+        players.extend(self.net.remotes.values().filter_map(|r| r.feet()));
+        let allow_spawn = self.bench.is_none();
+        g.mobs.tick(&g.world, f.dt, &players, allow_spawn);
+        g.mobs.players_buf = players;
+        // Devrilmesi biten hayvanlar: cig et (tek oyunculu yerel, host'ta ag esyasi)
+        while let Some(c) = g.mobs.pop_corpse() {
+            let count = g.mobs.roll_meat(c.kind);
+            let at = c.pos + vec3(0.0, 0.6, 0.0);
+            spawn_drop(&mut g.dropped, self.net.session.as_mut(), at, RAW_MEAT, count, 2.0, 0.4);
+            if c.killed_by_local {
+                g.xp += 1;
+            }
+        }
+        // Host: hayvan listesi istemcilere
+        if let Some(session) = self.net.session.as_mut() {
+            g.mobs.snap_timer += f.dt;
+            if g.mobs.snap_timer >= protocol::MOB_SNAP_INTERVAL {
+                g.mobs.snap_timer = 0.0;
+                g.mobs.fill_snapshots();
+                session.send_mobs(&g.mobs.snaps_buf);
+            }
+        }
+    }
+
+    /// Yerel oyuncu bakilan hayvana vurdu. Istemci: host'a sorulur (hemen
+    /// kizarir); tek oyunculu / host: hasar hemen uygulanir.
+    pub(super) fn hit_mob_local(&mut self, id: u64, held: Option<u8>) {
+        let g = &mut self.game;
+        match self.net.session.as_mut().filter(|s| !s.is_host()) {
+            Some(session) => {
+                session.attack_mob(id);
+                g.mobs.predict_hit(id);
+            }
+            None => {
+                let damage = mob_damage(held, g.god_mode);
+                g.mobs.hurt(id, damage, g.player.pos, true);
+            }
+        }
+    }
+
+    /// Host: bir istemcinin hayvan vurusu (bekleme suresi host'ta dogrulandi).
+    /// Erim, hayvanin ve saldiranin host'taki konumlarindan olculur; hasar
+    /// saldiranin eldeki esyasina (ag durumu) gore.
+    pub(super) fn hit_mob_remote(&mut self, attacker: u64, id: u64) {
+        let Some(state) = self.net.remotes.get(&attacker).and_then(|r| r.state) else {
+            return;
+        };
+        if state.dead {
+            return;
+        }
+        let g = &mut self.game;
+        let Some(mob) = g.mobs.get(id).filter(|m| m.alive()) else {
+            return;
+        };
+        if !protocol::mob_in_reach(state.p, mob.pos.to_array()) {
+            return;
+        }
+        let held = (state.held != 0).then_some(state.held);
+        let damage = mob_damage(held, state.god);
+        g.mobs.hurt(id, damage, Vec3::from_array(state.p), false);
+    }
+
+    /// Istemci: host'tan gelen hayvan listesi
+    pub(super) fn apply_mob_snapshot(&mut self, snaps: &[protocol::MobSnap]) {
+        if self.net.session.as_ref().is_some_and(|s| s.is_host()) {
+            return;
+        }
+        let g = &mut self.game;
+        g.mobs.bind_world(g.world.id);
+        if g.mobs.apply_snapshot(snaps) {
+            g.xp += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mobs::MobKind;
+
+    #[test]
+    fn damage_depends_on_tool_and_god_mode() {
+        assert_eq!(mob_damage(None, false), 1);
+        assert_eq!(mob_damage(Some(STONE), false), 1);
+        assert_eq!(mob_damage(Some(WOODEN_PICKAXE), false), 2);
+        assert!(mob_damage(None, true) >= MobKind::Cow.max_hp());
+    }
+}

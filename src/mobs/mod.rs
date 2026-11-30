@@ -1,0 +1,432 @@
+//! Hayvanlar (inek, koyun): dogma, yapay zeka, fizik, cizim ve et dusurme.
+//!
+//! Tek oyunculu ve cok oyunculu host'ta hayvanlar burada simule edilir
+//! (`tick`). Cok oyunculu istemci simule etmez: host'un listesini
+//! (`apply_snapshot`) yumusatarak gosterir (`tick_mirror`).
+//! Konum her zaman AYAK (kutunun alt ortasi); bloklar tamsayi koordinata
+//! ortali oldugu icin y = h blogunun ustunde duran hayvanin ayagi h + 0.5.
+use crate::character::ModelBuilder;
+use crate::protocol::{MobSnap, MOB_COW, MOB_FLAG_DYING, MOB_FLAG_HURT, MOB_SHEEP};
+use crate::world::World;
+use macroquad::prelude::*;
+
+mod ai;
+mod render;
+mod spawn;
+#[cfg(test)]
+mod tests;
+
+/// Vurulunca kizarma suresi (sn)
+pub const HURT_TIME: f32 = 0.35;
+/// Olunce yana devrilme suresi (sn); sonra kaybolur ve et duser
+pub const DEATH_TIME: f32 = 0.6;
+/// Tanri modunda tek vurusta oldurur
+pub const GOD_DAMAGE: i32 = 100;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MobKind {
+    Cow,
+    Sheep,
+}
+
+impl MobKind {
+    pub fn max_hp(self) -> i32 {
+        match self {
+            MobKind::Cow => 4,
+            MobKind::Sheep => 3,
+        }
+    }
+
+    /// Carpisma kutusunun yari genisligi
+    pub fn half_width(self) -> f32 {
+        0.45
+    }
+
+    /// Carpisma kutusunun boyu
+    pub fn height(self) -> f32 {
+        match self {
+            MobKind::Cow => 1.3,
+            MobKind::Sheep => 1.2,
+        }
+    }
+
+    /// Oldugunde dusen cig et: (en az, en fazla)
+    pub fn meat_range(self) -> (u32, u32) {
+        match self {
+            MobKind::Cow => (1, 3),
+            MobKind::Sheep => (1, 2),
+        }
+    }
+
+    pub fn wire(self) -> u8 {
+        match self {
+            MobKind::Cow => MOB_COW,
+            MobKind::Sheep => MOB_SHEEP,
+        }
+    }
+
+    pub fn from_wire(kind: u8) -> Option<MobKind> {
+        match kind {
+            MOB_COW => Some(MobKind::Cow),
+            MOB_SHEEP => Some(MobKind::Sheep),
+            _ => None,
+        }
+    }
+}
+
+/// Yapay zeka durumu
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AiState {
+    /// Duruyor (otluyor)
+    Idle,
+    /// Rastgele bir yone yuruyor
+    Wander,
+    /// Vuruldu: saldirandan uzaga kosuyor
+    Flee,
+}
+
+pub struct Mob {
+    pub id: u64,
+    pub kind: MobKind,
+    /// Ayak konumu
+    pub pos: Vec3,
+    /// Hiz (blok / sn): y yercekimi, xz yurume
+    pub vel: Vec3,
+    /// Vurulunca itilme (blok / sn, yatay), zamanla soner
+    pub knock: Vec3,
+    /// Bakis yonu: (cos yaw, sin yaw) xz duzleminde (oyuncu ile ayni olcu)
+    pub yaw: f32,
+    pub hp: i32,
+    /// Kizarma suresi (sn)
+    pub hurt_flash: f32,
+    /// Oluyor: devrilme sayaci (sn). None = canli
+    pub death_timer: Option<f32>,
+    pub ai: AiState,
+    /// Durumun bitmesine kalan sure (sn)
+    pub ai_timer: f32,
+    /// Donmek istedigi yon ve yurume hizi
+    pub target_yaw: f32,
+    pub speed: f32,
+    /// Kacarken saldiranin konumu (ondan uzaga kosar)
+    pub flee_from: Vec3,
+    pub on_ground: bool,
+    /// Bacak sallanma acisi ve miktari (cizim)
+    pub walk_phase: f32,
+    pub walk_amount: f32,
+    /// Yerel oyuncu oldurdu mu (tecrube puani)
+    pub killed_by_local: bool,
+    /// Istemci: host'un bildirdigi son konum / yon (yumusatma hedefi)
+    pub net_pos: Vec3,
+    pub net_yaw: f32,
+    /// Istemci: son listede gorulme sayaci (gorulmeyen silinir)
+    seen: u32,
+}
+
+impl Mob {
+    pub fn new(id: u64, kind: MobKind, pos: Vec3, yaw: f32) -> Mob {
+        Mob {
+            id,
+            kind,
+            pos,
+            vel: Vec3::ZERO,
+            knock: Vec3::ZERO,
+            yaw,
+            hp: kind.max_hp(),
+            hurt_flash: 0.0,
+            death_timer: None,
+            ai: AiState::Idle,
+            ai_timer: 1.0,
+            target_yaw: yaw,
+            speed: 0.0,
+            flee_from: pos,
+            on_ground: false,
+            walk_phase: 0.0,
+            walk_amount: 0.0,
+            killed_by_local: false,
+            net_pos: pos,
+            net_yaw: yaw,
+            seen: 0,
+        }
+    }
+
+    pub fn alive(&self) -> bool {
+        self.death_timer.is_none()
+    }
+
+    /// Carpisma kutusu (en kucuk, en buyuk kose)
+    pub fn aabb(&self) -> (Vec3, Vec3) {
+        let hw = self.kind.half_width();
+        (
+            self.pos - vec3(hw, 0.0, hw),
+            self.pos + vec3(hw, self.kind.height(), hw),
+        )
+    }
+
+    /// Ag kaydi
+    pub fn snap(&self) -> MobSnap {
+        let mut flags = 0;
+        if self.hurt_flash > 0.0 {
+            flags |= MOB_FLAG_HURT;
+        }
+        if !self.alive() {
+            flags |= MOB_FLAG_DYING;
+        }
+        MobSnap { id: self.id, kind: self.kind.wire(), p: self.pos.to_array(), yaw: self.yaw, flags }
+    }
+}
+
+/// Devrilmesi biten hayvan: et dusurulecek yer
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Corpse {
+    pub kind: MobKind,
+    pub pos: Vec3,
+    pub killed_by_local: bool,
+}
+
+pub struct Mobs {
+    pub list: Vec<Mob>,
+    next_id: u64,
+    rng: u32,
+    /// Sonraki dogurma denemesine kalan sure (sn)
+    spawn_timer: f32,
+    /// Sirayla hangi oyuncunun cevresine dogurulacak
+    spawn_turn: usize,
+    /// Host: hayvan listesini gonderme zamanlayicisi
+    pub snap_timer: f32,
+    /// Hayvanlarin ait oldugu dunya (World::id); dunya degisince silinir
+    world_id: Option<u32>,
+    /// Istemci: son vurdugumuz hayvan ve kalan sure (olurse tecrube puani)
+    pending_kill: Option<(u64, f32)>,
+    /// Istemci: liste sayaci
+    snap_gen: u32,
+    /// Tekrar kullanilan tamponlar (her karede ayirma yok)
+    pub players_buf: Vec<Vec3>,
+    pub snaps_buf: Vec<MobSnap>,
+    corpses: Vec<Corpse>,
+    builder: ModelBuilder,
+}
+
+impl Mobs {
+    pub fn new() -> Mobs {
+        Mobs {
+            list: Vec::new(),
+            next_id: 1,
+            rng: 0x2545_F491,
+            spawn_timer: 1.0,
+            spawn_turn: 0,
+            snap_timer: 0.0,
+            world_id: None,
+            pending_kill: None,
+            snap_gen: 0,
+            players_buf: Vec::new(),
+            snaps_buf: Vec::new(),
+            corpses: Vec::new(),
+            builder: ModelBuilder::new(),
+        }
+    }
+
+    /// Dunyadan cikis / yeni dunya: tum hayvanlar silinir
+    pub fn clear(&mut self) {
+        self.list.clear();
+        self.corpses.clear();
+        self.pending_kill = None;
+        self.spawn_timer = 1.0;
+        self.snap_timer = 0.0;
+    }
+
+    /// Dunya degistiyse (baska World nesnesi) eski hayvanlari sil
+    pub fn bind_world(&mut self, world_id: u32) {
+        if self.world_id != Some(world_id) {
+            self.clear();
+            self.world_id = Some(world_id);
+            self.rng ^= world_id.wrapping_mul(0x9E37_79B9) | 1;
+        }
+    }
+
+    /// 0..1 sozde rastgele sayi (xorshift)
+    pub fn rand(&mut self) -> f32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 17;
+        self.rng ^= self.rng << 5;
+        (self.rng % 10_000) as f32 / 10_000.0
+    }
+
+    fn rand_range(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * self.rand()
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Mob> {
+        self.list.iter().find(|m| m.id == id)
+    }
+
+    /// Yeni hayvan (host / tek oyunculu); numarasini dondurur
+    pub fn spawn(&mut self, kind: MobKind, pos: Vec3, yaw: f32) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut mob = Mob::new(id, kind, pos, yaw);
+        mob.ai_timer = self.rand_range(0.5, 3.0);
+        self.list.push(mob);
+        id
+    }
+
+    /// Hayvana vur: `damage` can, `from` (vuranin ayagi) yonunden itilir ve
+    /// kacar. Olduyse devrilmeye baslar (DEATH_TIME sonra et duser).
+    /// Canli hayvan bulunduysa true.
+    pub fn hurt(&mut self, id: u64, damage: i32, from: Vec3, by_local: bool) -> bool {
+        let flee_time = self.rand_range(3.0, 5.0);
+        let Some(m) = self.list.iter_mut().find(|m| m.id == id && m.alive()) else {
+            return false;
+        };
+        m.hp -= damage.max(1);
+        m.hurt_flash = HURT_TIME;
+        let mut away = m.pos - from;
+        away.y = 0.0;
+        let away = away.normalize_or_zero();
+        m.knock = away * 4.0;
+        if m.on_ground {
+            m.vel.y = 4.0;
+        }
+        if m.hp <= 0 {
+            m.death_timer = Some(0.0);
+            m.killed_by_local = by_local;
+            m.speed = 0.0;
+        } else {
+            m.ai = AiState::Flee;
+            m.ai_timer = flee_time;
+            m.flee_from = from;
+            m.target_yaw = away.z.atan2(away.x);
+        }
+        true
+    }
+
+    /// Istemci: vurdugumuz hayvan hemen kizarsin; host'tan olum gelirse puan
+    pub fn predict_hit(&mut self, id: u64) {
+        if let Some(m) = self.list.iter_mut().find(|m| m.id == id && m.alive()) {
+            m.hurt_flash = HURT_TIME;
+            self.pending_kill = Some((id, 3.0));
+        }
+    }
+
+    /// Nisan alinabilecek canli hayvanlar: (numara, kutu en kucuk, en buyuk)
+    pub fn hit_boxes(&self) -> impl Iterator<Item = (u64, Vec3, Vec3)> + '_ {
+        self.list.iter().filter(|m| m.alive()).map(|m| {
+            let (lo, hi) = m.aabb();
+            (m.id, lo, hi)
+        })
+    }
+
+    /// Oldurulen hayvanin et miktari (tur araliginda)
+    pub fn roll_meat(&mut self, kind: MobKind) -> u32 {
+        let (lo, hi) = kind.meat_range();
+        let span = (hi - lo + 1) as f32;
+        lo + ((self.rand() * span) as u32).min(hi - lo)
+    }
+
+    /// Devrilmesi biten bir hayvan (et dusurulecek); kalmadiysa None
+    pub fn pop_corpse(&mut self) -> Option<Corpse> {
+        self.corpses.pop()
+    }
+
+    /// Host / tek oyunculu: yapay zeka, fizik, dogma ve uzaklasani silme.
+    /// `players`: oyuncularin ayak konumlari (yerel oyuncu dahil).
+    pub fn tick(&mut self, world: &World, dt: f32, players: &[Vec3], allow_spawn: bool) {
+        let dt = dt.min(0.1);
+        for i in 0..self.list.len() {
+            let r = [self.rand(), self.rand(), self.rand()];
+            ai::step(&mut self.list[i], world, dt, r);
+        }
+        // Devrilmesi biten: listeden cikar, et dusurulsun
+        let corpses = &mut self.corpses;
+        self.list.retain(|m| match m.death_timer {
+            Some(t) if t >= DEATH_TIME => {
+                corpses.push(Corpse { kind: m.kind, pos: m.pos, killed_by_local: m.killed_by_local });
+                false
+            }
+            _ => true,
+        });
+        spawn::despawn_far(&mut self.list, players);
+        if allow_spawn {
+            self.spawn_timer -= dt;
+            if self.spawn_timer <= 0.0 {
+                self.spawn_timer = self.rand_range(2.0, 3.0);
+                spawn::try_spawn(self, world, players);
+            }
+        }
+    }
+
+    /// Host: gonderilecek liste (snaps_buf'a yazilir)
+    pub fn fill_snapshots(&mut self) {
+        self.snaps_buf.clear();
+        self.snaps_buf.extend(self.list.iter().map(Mob::snap));
+    }
+
+    /// Istemci: host'tan gelen liste. Yeni hayvanlar eklenir, bilinenlerin
+    /// hedefi guncellenir, listede olmayanlar silinir (devrilen hayvan
+    /// animasyonunu bitirir). Bizim vurdugumuz hayvan olmeye basladiysa true
+    /// (tecrube puani).
+    pub fn apply_snapshot(&mut self, snaps: &[MobSnap]) -> bool {
+        self.snap_gen = self.snap_gen.wrapping_add(1);
+        let gen = self.snap_gen;
+        let mut killed = false;
+        for s in snaps {
+            let Some(kind) = MobKind::from_wire(s.kind) else {
+                continue;
+            };
+            let p = Vec3::from_array(s.p);
+            let i = match self.list.iter().position(|m| m.id == s.id) {
+                Some(i) => i,
+                None => {
+                    self.list.push(Mob::new(s.id, kind, p, s.yaw));
+                    self.list.len() - 1
+                }
+            };
+            let mob = &mut self.list[i];
+            mob.seen = gen;
+            mob.net_pos = p;
+            mob.net_yaw = s.yaw;
+            if s.flags & MOB_FLAG_HURT != 0 {
+                mob.hurt_flash = mob.hurt_flash.max(0.12);
+            }
+            if s.flags & MOB_FLAG_DYING != 0 && mob.alive() {
+                mob.death_timer = Some(0.0);
+                if self.pending_kill.is_some_and(|(id, _)| id == s.id) {
+                    self.pending_kill = None;
+                    killed = true;
+                }
+            }
+        }
+        self.list.retain(|m| m.seen == gen || !m.alive());
+        killed
+    }
+
+    /// Istemci: konumlari host'un bildirdigine yumusakca yaklastir, yurume
+    /// animasyonu ve kizarma / devrilme sayaclari
+    pub fn tick_mirror(&mut self, dt: f32) {
+        let dt = dt.min(0.1);
+        if let Some((_, t)) = self.pending_kill.as_mut() {
+            *t -= dt;
+            if *t <= 0.0 {
+                self.pending_kill = None;
+            }
+        }
+        let k = 1.0 - (-dt * 10.0).exp();
+        for m in &mut self.list {
+            let before = m.pos;
+            if m.pos.distance_squared(m.net_pos) > 64.0 {
+                m.pos = m.net_pos;
+            } else {
+                m.pos += (m.net_pos - m.pos) * k;
+            }
+            m.yaw = ai::turn_towards(m.yaw, m.net_yaw, 10.0 * dt);
+            let moved = vec2(m.pos.x - before.x, m.pos.z - before.z).length() / dt.max(1e-4);
+            ai::animate(m, moved, dt);
+            m.hurt_flash = (m.hurt_flash - dt).max(0.0);
+            if let Some(t) = m.death_timer.as_mut() {
+                *t += dt;
+            }
+        }
+        // Listeden cikmis ve devrilmesi bitmis hayvan silinir
+        let gen = self.snap_gen;
+        self.list.retain(|m| m.seen == gen || m.death_timer.map_or(true, |t| t < DEATH_TIME));
+    }
+}

@@ -215,9 +215,11 @@ impl App {
         if g.health.dead {
             draw_hotbar(&g.inventory, g.selected, 0.0);
             draw_health_bar(0, 0.0);
+            draw_hunger_bar(g.hunger.food, None);
             if draw_death_screen(f.mouse, f.clicked) {
-                // Yeniden dog: dogus noktasinda, tam canla, bos envanterle
+                // Yeniden dog: dogus noktasinda, tam can ve toklukla, bos envanterle
                 g.health.reset();
+                g.hunger.reset();
                 g.player.place(g.spawn);
                 self.grab_mouse();
             }
@@ -236,6 +238,7 @@ impl App {
             draw_hotbar(&g.inventory, g.selected, g.name_timer);
             if !g.god_mode {
                 draw_health_bar(g.health.hp, g.health.hurt_flash);
+                draw_hunger_bar(g.hunger.food, g.hunger.eat_progress());
             }
         } else {
             // Olcum (--bench-shot inventory): fare konumlanamaz; onizlemenin
@@ -349,6 +352,7 @@ impl App {
                 draw_top_hud(biome_name(pc.0, pc.2, g.world.seed), g.world.time_of_day, g.world.day);
                 draw_hotbar(&g.inventory, g.selected, g.name_timer);
                 draw_health_bar(g.health.hp, 0.0);
+                draw_hunger_bar(g.hunger.food, None);
                 self.chat.draw();
             }
         }

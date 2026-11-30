@@ -10,7 +10,7 @@
 //! ilk acilista otomatik olarak yeni formata cevrilir ve silinir. Cevirme kayipsizdir:
 //! uretilen haliyle birebir ayni olan chunk'lar zaten seed'den yeniden olusur.
 use crate::daytime;
-use crate::survival::{Furnace, INVENTORY_LAYOUT, MAX_HEALTH};
+use crate::survival::{Furnace, INVENTORY_LAYOUT, MAX_FOOD, MAX_HEALTH};
 use crate::world::{gen_chunk_data, rle_decode_chunk, rle_encode, World, GEN_VOLUME};
 use macroquad::prelude::Vec3;
 use serde::{Deserialize, Serialize};
@@ -138,6 +138,9 @@ struct PlayerSave {
     /// Secili hizli erisim yuvasi
     #[serde(default)]
     selected: usize,
+    /// Tokluk (0..MAX_FOOD); yoksa (eski kayit) tam
+    #[serde(default)]
+    hunger: Option<i32>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -218,6 +221,8 @@ pub struct PlayerState {
     pub flying: bool,
     /// Secili hizli erisim yuvasi
     pub selected: usize,
+    /// Tokluk (0..MAX_FOOD)
+    pub hunger: i32,
 }
 
 /// load_world sonucu
@@ -245,6 +250,7 @@ fn normalize_meta(meta: &mut SaveMeta) {
                 xp: meta.xp,
                 flying: meta.flying,
                 selected: 0,
+                hunger: None,
             });
         }
         // Can: 0..10 puan -> 0..5 kalp (yukari yuvarla: kimse olmesin)
@@ -291,6 +297,7 @@ fn player_from_save(p: &PlayerSave, god_mode: bool) -> PlayerState {
         // Ucma sadece god modunda anlamli
         flying: god_mode && p.flying,
         selected: p.selected.min(crate::survival::HOTBAR_SLOTS - 1),
+        hunger: p.hunger.unwrap_or(MAX_FOOD).clamp(0, MAX_FOOD),
     }
 }
 
@@ -305,6 +312,7 @@ fn save_from_player(p: &PlayerState, god_mode: bool) -> PlayerSave {
         xp: p.xp,
         flying: god_mode && p.flying,
         selected: p.selected,
+        hunger: Some(p.hunger),
     }
 }
 
@@ -1161,6 +1169,7 @@ mod tests {
             xp: 3,
             flying,
             selected: 4,
+            hunger: 7,
         }
     }
 
@@ -1317,6 +1326,28 @@ mod tests {
 
     fn again_meta(dir: &Path) -> SaveMeta {
         read_meta(dir).unwrap()
+    }
+
+    /// Tokluk gidip gelir; alani olmayan eski kayit tam toklukla, bozuk deger kirpilarak acilir
+    #[test]
+    fn hunger_roundtrip_and_old_saves_start_full() {
+        let world = World::new(3);
+        let info = SaveInfo { name: "aclik".to_string(), ..Default::default() };
+        for food in [0, 3, MAX_FOOD] {
+            let mut p = sample_player(false);
+            p.hunger = food;
+            let meta = reread(&build_meta(&world, Vec3::ZERO, &p, "ali", &info, flags(false), None));
+            assert_eq!(player_from_save(&meta.players["ali"], false).hunger, food);
+        }
+        // Eski oyuncu kaydi (hunger alani yok) -> tam
+        let old: PlayerSave = serde_json::from_str(r#"{"pos":[1.0,80.0,2.0],"health":4}"#).unwrap();
+        assert_eq!(old.hunger, None);
+        assert_eq!(player_from_save(&old, false).hunger, MAX_FOOD);
+        // Bozuk deger kirpilir
+        let bad: PlayerSave = serde_json::from_str(r#"{"hunger":99}"#).unwrap();
+        assert_eq!(player_from_save(&bad, false).hunger, MAX_FOOD);
+        let bad: PlayerSave = serde_json::from_str(r#"{"hunger":-5}"#).unwrap();
+        assert_eq!(player_from_save(&bad, false).hunger, 0);
     }
 
     #[test]

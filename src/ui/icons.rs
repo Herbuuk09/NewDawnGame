@@ -2,7 +2,7 @@
 use crate::survival::Stack;
 use crate::theme;
 use crate::world::face_color;
-use crate::{COAL, COAL_BLOCK, COAL_ORE, FURNACE, WOODEN_PICKAXE};
+use crate::{COAL, COAL_BLOCK, COAL_ORE, COOKED_MEAT, FURNACE, RAW_MEAT, WOODEN_PICKAXE};
 use macroquad::prelude::*;
 
 /// Kucuk piksel dunya simgesi
@@ -115,6 +115,8 @@ pub fn item_icon_name(id: u8) -> Option<String> {
     match id {
         COAL => return Some("coal".into()),
         WOODEN_PICKAXE => return Some("wooden_pickaxe".into()),
+        RAW_MEAT => return Some("raw_meat".into()),
+        COOKED_MEAT => return Some("cooked_meat".into()),
         _ => {}
     }
     let vanilla = crate::resource_packs::block_key(id);
@@ -194,6 +196,13 @@ pub fn draw_item_glyph(id: u8, x: f32, y: f32, size: f32) {
             cell(1.0, 1.0, 1.0, 1.0, edge);
             cell(7.0, 5.0, 1.0, 1.0, edge);
         }
+        RAW_MEAT | COOKED_MEAT => {
+            let (meat, light) = meat_colors(id == COOKED_MEAT);
+            let bone = Color::new(0.93, 0.90, 0.82, 1.0);
+            for (cx, cy, w, h, c) in meat_cells(meat, light, bone) {
+                cell(cx, cy, w, h, c);
+            }
+        }
         _ => {
             draw_rectangle(bx, by, bs, bs, face_color(id, 1, 1.0, 1.0));
             match id {
@@ -224,6 +233,58 @@ pub fn draw_item_glyph(id: u8, x: f32, y: f32, size: f32) {
                 Color::new(0.0, 0.0, 0.0, 0.22),
             );
         }
+    }
+}
+
+/// Et simgesinin renkleri: (et, parlak kenar)
+pub fn meat_colors(cooked: bool) -> (Color, Color) {
+    if cooked {
+        (Color::new(0.55, 0.32, 0.18, 1.0), Color::new(0.74, 0.48, 0.26, 1.0))
+    } else {
+        (Color::new(0.80, 0.27, 0.30, 1.0), Color::new(0.95, 0.55, 0.55, 1.0))
+    }
+}
+
+/// Et simgesi (8x8 izgara): (x, y, w, h, renk). skin_gen de ayni hucreleri cizer.
+pub fn meat_cells(meat: Color, light: Color, bone: Color) -> [(f32, f32, f32, f32, Color); 6] {
+    [
+        (1.0, 2.0, 5.0, 4.0, meat),
+        (2.0, 1.0, 3.0, 6.0, meat),
+        (2.0, 2.0, 2.0, 1.0, light),
+        (6.0, 4.0, 1.0, 1.0, bone),
+        (7.0, 5.0, 1.0, 2.0, bone),
+        (5.0, 5.0, 1.0, 1.0, bone),
+    ]
+}
+
+/// Tokluk simgesi (pismis et), `size` x `size` kutuya, koyu cerceveyle.
+/// `fill`: 0 bos, 1 yarim (sol yari dolu), 2 dolu.
+pub fn draw_hunger_icon(x: f32, y: f32, size: f32, fill: u8) {
+    let k = size / 8.0;
+    let rect = |cx: f32, cy: f32, w: f32, h: f32, c: Color| {
+        if w > 0.0 {
+            draw_rectangle(x + cx * k, y + cy * k, w * k, h * k, c);
+        }
+    };
+    let outline = Color::new(0.08, 0.03, 0.02, 1.0);
+    let o = 0.6; // cerceve kalinligi (izgara hucresi)
+    let dark = Color::new(0.20, 0.10, 0.07, 1.0);
+    let shape = meat_cells(dark, dark, Color::new(0.30, 0.27, 0.24, 1.0));
+    for &(cx, cy, w, h, _) in &shape {
+        rect(cx - o, cy - o, w + 2.0 * o, h + 2.0 * o, outline);
+    }
+    for &(cx, cy, w, h, c) in &shape {
+        rect(cx, cy, w, h, c);
+    }
+    if fill == 0 {
+        return;
+    }
+    let (meat, light) = meat_colors(true);
+    let full = meat_cells(meat, light, Color::new(0.93, 0.90, 0.82, 1.0));
+    // Yarim: sadece izgaranin sol yarisi (x < 4)
+    let max_x = if fill >= 2 { 8.0 } else { 4.0 };
+    for (cx, cy, w, h, c) in full {
+        rect(cx, cy, w.min(max_x - cx), h, c);
     }
 }
 

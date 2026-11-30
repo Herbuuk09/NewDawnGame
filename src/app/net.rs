@@ -343,6 +343,8 @@ impl App {
                 spawn_drop(&mut g.dropped, self.net.session.as_mut(), at, id, left, 2.0, 1.0);
             }
             NetEvent::Disconnected { reason } => self.connection_lost(reason),
+            NetEvent::Mobs(snaps) => self.apply_mob_snapshot(&snaps),
+            NetEvent::MobAttacked { attacker, id } => self.hit_mob_remote(attacker, id),
         }
     }
 

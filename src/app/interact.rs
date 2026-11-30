@@ -67,6 +67,22 @@ fn aimed_player(
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
+/// Bakilan hayvan: (id, uzaklik). Erim (ATTACK_REACH) icinde ve bakilan
+/// bloktan (`block_dist`) yakin olanlarin en yakini. `boxes`: (id, kutu en
+/// kucuk, en buyuk kose).
+fn aimed_mob(
+    eye: Vec3,
+    front: Vec3,
+    boxes: impl Iterator<Item = (u64, Vec3, Vec3)>,
+    block_dist: Option<f32>,
+) -> Option<(u64, f32)> {
+    let dir = front.normalize_or_zero();
+    let limit = block_dist.map_or(ATTACK_REACH, |b| b.min(ATTACK_REACH));
+    boxes
+        .filter_map(|(id, min, max)| ray_box(eye, dir, min, max).filter(|t| *t <= limit).map(|t| (id, t)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
 /// y = 0 blogunun ustunde duran oyuncunun ayak yuksekligi: tam blok ustu
 /// (player.rs zemine oturtma: hucre + 0.5)
 #[cfg(test)]
@@ -117,11 +133,11 @@ impl App {
         // arkasindaki blok kazilmaz. Vurusu host dogrular (NetEvent::Hurt).
         // God modunda PvP yok: god modundaki oyuncu vurmaz (sol tik blok
         // kirar) ve god modundaki oyuncuya nisan alinmaz (host da reddeder).
+        let block_dist = f.target.and_then(|(hit, _)| {
+            let c = vec3(hit.0 as f32, hit.1 as f32, hit.2 as f32);
+            ray_box(f.eye, f.front.normalize_or_zero(), c - Vec3::splat(0.5), c + Vec3::splat(0.5))
+        });
         let aimed = if can_interact && g.pvp && !g.god_mode && self.net.session.is_some() {
-            let block_dist = f.target.and_then(|(hit, _)| {
-                let c = vec3(hit.0 as f32, hit.1 as f32, hit.2 as f32);
-                ray_box(f.eye, f.front.normalize_or_zero(), c - Vec3::splat(0.5), c + Vec3::splat(0.5))
-            });
             let players = self.net.remotes.iter().filter_map(|(id, r)| {
                 r.state.filter(|s| !s.dead && !s.god).map(|s| (*id, vec3(s.p[0], s.p[1], s.p[2]), s.crouch))
             });
@@ -129,6 +145,24 @@ impl App {
         } else {
             None
         };
+        // Hayvan: bakilan (bloktan ve oyuncudan yakin) hayvan sol tikla
+        // vurulur; her modda (tanri modunda tek vurus). Arkasindaki blok kazilmaz.
+        let aimed_animal = if can_interact {
+            aimed_mob(f.eye, f.front, g.mobs.hit_boxes(), block_dist)
+                .filter(|(_, d)| aimed.map_or(true, |(_, p)| *d < p))
+        } else {
+            None
+        };
+        let aimed = aimed.filter(|_| aimed_animal.is_none());
+        let held_now = g.inventory.selected_block(g.selected);
+        if let Some((mob_id, _)) = aimed_animal {
+            g.breaking = None;
+            if is_mouse_button_pressed(MouseButton::Left) && g.attack_cooldown <= 0.0 {
+                g.attack_cooldown = protocol::CLIENT_ATTACK_INTERVAL;
+                self.hit_mob_local(mob_id, held_now);
+            }
+        }
+        let g = &mut self.game;
         if let Some((target, _)) = aimed {
             g.breaking = None;
             if is_mouse_button_pressed(MouseButton::Left) && g.attack_cooldown <= 0.0 {
@@ -158,13 +192,14 @@ impl App {
         }
         match (can_interact, f.target) {
             (true, Some((hit, prev))) => {
-                // Oyuncuya bakarken sol tus blok kirmaz (vurus)
-                let left_down = is_mouse_button_down(MouseButton::Left) && aimed.is_none();
+                // Oyuncuya / hayvana bakarken sol tus blok kirmaz (vurus)
+                let fighting = aimed.is_some() || aimed_animal.is_some();
+                let left_down = is_mouse_button_down(MouseButton::Left) && !fighting;
                 if g.god_mode {
                     // Tanri modu: aninda kirar, esya dusmez. Tiklayinca hemen,
                     // basili tutulunca HOLD_REPEAT araliklarla kirmaya devam eder.
                     g.breaking = None;
-                    let left_pressed = is_mouse_button_pressed(MouseButton::Left) && aimed.is_none();
+                    let left_pressed = is_mouse_button_pressed(MouseButton::Left) && !fighting;
                     if (left_pressed || (left_down && g.break_cooldown <= 0.0)) && hit.1 > 0 {
                         broke_block = Some((hit, g.world.get(hit.0, hit.1, hit.2)));
                         g.break_cooldown = HOLD_REPEAT;
@@ -366,6 +401,21 @@ mod tests {
         assert_eq!(aimed_player(eye, east, two.into_iter(), None).unwrap().0, 2);
         // Arkadaki oyuncu vurulmaz
         assert!(aimed_player(eye, east, [at(-2.0, false)].into_iter(), None).is_none());
+    }
+
+    #[test]
+    fn aiming_at_mobs_respects_reach_and_blocks() {
+        let eye = vec3(0.0, 1.62, 0.0);
+        let east = vec3(1.0, 0.0, 0.0);
+        // Inek kutusu: 0.9 genis, 1.3 boy; ayagi x = 2'de
+        let cow = |id: u64, x: f32| (id, vec3(x - 0.45, 0.5, -0.45), vec3(x + 0.45, 1.8, 0.45));
+        let hit = aimed_mob(eye, east, [cow(4, 2.0)].into_iter(), None).unwrap();
+        assert_eq!(hit.0, 4);
+        assert!((hit.1 - 1.55).abs() < 1e-4);
+        assert!(aimed_mob(eye, east, [cow(4, 4.5)].into_iter(), None).is_none(), "erim disi");
+        assert!(aimed_mob(eye, east, [cow(4, 2.0)].into_iter(), Some(1.0)).is_none(), "arada blok");
+        assert_eq!(aimed_mob(eye, east, [cow(1, 3.0), cow(2, 1.5)].into_iter(), None).unwrap().0, 2);
+        assert!(aimed_mob(eye, east, [cow(4, -2.0)].into_iter(), None).is_none(), "arkada");
     }
 
     #[test]

@@ -10,6 +10,7 @@ mod diagnostics;
 mod display;
 mod editor;
 mod map;
+mod mobs;
 mod mods;
 mod multiplayer;
 mod nat;

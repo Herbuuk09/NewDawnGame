@@ -1,13 +1,16 @@
 // ======================= HAYATTA KALMA =======================
 // Can, dusme hasari, blok kirma sureleri, yere dusen esyalar ve envanter.
 use super::{
-    COAL, COAL_BLOCK, COAL_ORE, DIRT, FURNACE, GRASS, LEAVES, PLANKS, SAND, SNOW, STONE, WATER,
-    WOOD, WOODEN_PICKAXE,
+    COAL, COAL_BLOCK, COAL_ORE, COOKED_MEAT, DIRT, FURNACE, GRASS, LEAVES, PLANKS, RAW_MEAT, SAND,
+    SNOW, STONE, WATER, WOOD, WOODEN_PICKAXE,
 };
 use serde::{Deserialize, Serialize};
 
+pub mod hunger;
 mod inventory;
 mod items;
+
+pub use hunger::{Activity as HungerActivity, Hunger, MAX_FOOD, REGEN_EXHAUST};
 
 pub use inventory::{click_slot, take_output, Inventory, Stack};
 pub use items::DroppedItems;
@@ -78,12 +81,21 @@ pub fn known_item(id: u8) -> bool {
 
 /// Yere konamayan esya mi (komur, kazma, mod esyalari)?
 pub fn is_tool_or_item(id: u8) -> bool {
-    matches!(id, COAL | WOODEN_PICKAXE) || crate::mods::is_mod_item(id)
+    matches!(id, COAL | WOODEN_PICKAXE | RAW_MEAT | COOKED_MEAT) || crate::mods::is_mod_item(id)
 }
 
 /// Yere konabilir blok mu?
 pub fn is_placeable(id: u8) -> bool {
     id != 0 && id != WATER && !is_tool_or_item(id) && known_item(id)
+}
+
+/// Yenebilen esyanin doyurdugu tokluk puani (bkz. Hunger). Yenmezse None.
+pub fn food_value(id: u8) -> Option<i32> {
+    match id {
+        RAW_MEAT => Some(2),
+        COOKED_MEAT => Some(6),
+        _ => None,
+    }
 }
 
 /// Bir yuvaya en fazla kac tane sigar (aletler yigilmaz)
@@ -159,6 +171,7 @@ pub const SMELT_TIME: f32 = 5.0;
 pub fn smelt_result(id: u8) -> Option<u8> {
     match id {
         WOOD | COAL_ORE => Some(COAL),
+        RAW_MEAT => Some(COOKED_MEAT),
         _ => crate::mods::registry().smelt(id),
     }
 }
@@ -290,6 +303,8 @@ pub enum DeathCause {
     Void,
     /// Diger (mod betigi hasari vb.)
     Other,
+    /// Aclik (tokluk 0'da)
+    Starve,
     /// Baska bir oyuncu oldurdu (ag numarasi; satirdaki ismi host dogrular)
     Player { killer: u64 },
 }
@@ -297,11 +312,12 @@ pub enum DeathCause {
 impl DeathCause {
     /// Died mesajindaki kod (protocol::DEATH_*)
     pub fn wire(self) -> u8 {
-        use crate::protocol::{DEATH_FALL, DEATH_OTHER, DEATH_PVP, DEATH_VOID};
+        use crate::protocol::{DEATH_FALL, DEATH_OTHER, DEATH_PVP, DEATH_STARVE, DEATH_VOID};
         match self {
             DeathCause::Fall => DEATH_FALL,
             DeathCause::Void => DEATH_VOID,
             DeathCause::Other => DEATH_OTHER,
+            DeathCause::Starve => DEATH_STARVE,
             DeathCause::Player { .. } => DEATH_PVP,
         }
     }
@@ -372,18 +388,22 @@ impl Health {
         }
     }
 
-    /// Aclik sistemi yok: can yavasca kendiliginden dolar (REGEN_SECS'de bir kalp)
-    pub fn tick(&mut self, dt: f32) {
+    /// Can yavasca dolar (REGEN_SECS'de bir kalp), ama sadece `can_regen`
+    /// iken (tokluk yeterli, bkz. Hunger::can_regen). Bir kalp dolduysa true
+    /// doner: cagiran tokluktan REGEN_EXHAUST duser.
+    pub fn tick(&mut self, dt: f32, can_regen: bool) -> bool {
         self.hurt_flash = (self.hurt_flash - dt).max(0.0);
-        if self.dead || self.hp >= MAX_HEALTH {
+        if self.dead || self.hp >= MAX_HEALTH || !can_regen {
             self.regen_timer = 0.0;
-            return;
+            return false;
         }
         self.regen_timer += dt;
         if self.regen_timer >= REGEN_SECS {
             self.regen_timer = 0.0;
             self.hp = (self.hp + 1).min(MAX_HEALTH);
+            return true;
         }
+        false
     }
 }
 
@@ -460,9 +480,9 @@ mod tests {
         assert_eq!(h.hp, 5); // 5 kalp, 1 can = 1 kalp
         assert!(!h.damage(3));
         assert_eq!(h.hp, 2);
-        h.tick(REGEN_SECS - 0.5);
+        h.tick(REGEN_SECS - 0.5, true);
         assert_eq!(h.hp, 2);
-        h.tick(0.6);
+        h.tick(0.6, true);
         assert_eq!(h.hp, 3);
         // Bostan doluya ~40 sn (eski 10 puanli sistemle ayni)
         assert!((REGEN_SECS * MAX_HEALTH as f32 - 40.0).abs() < 0.01);
@@ -470,9 +490,44 @@ mod tests {
         assert_eq!(h.hp, MAX_HEALTH);
         assert!(h.damage(100));
         assert!(h.dead);
-        h.tick(10.0);
+        h.tick(10.0, true);
         h.heal(3);
         assert_eq!(h.hp, 0, "olu iyilesmez");
+    }
+
+    /// Can sadece tokluk REGEN_MIN_FOOD ve ustundeyken dolar; her kalp ~1 puan yer
+    #[test]
+    fn regen_needs_food_and_costs_food() {
+        let mut h = Health::new();
+        let mut food = Hunger::new();
+        assert!(!h.damage(3));
+        food.food = hunger::REGEN_MIN_FOOD - 1;
+        for _ in 0..100 {
+            assert!(!h.tick(1.0, food.can_regen()), "tokluk azken can dolmaz");
+        }
+        assert_eq!(h.hp, 2);
+        food.food = MAX_FOOD;
+        let mut regenerated = 0;
+        for _ in 0..(REGEN_SECS as i32 * 10) {
+            if h.tick(1.0, food.can_regen()) {
+                food.add_exhaustion(REGEN_EXHAUST);
+                regenerated += 1;
+            }
+        }
+        assert_eq!((h.hp, regenerated), (MAX_HEALTH, 3));
+        assert_eq!(food.food, MAX_FOOD - 3, "her kalp bir tokluk puani");
+        // Tokluk esige inince yenilenme durur
+        assert!(!h.damage(4));
+        let mut n = 0;
+        for _ in 0..(REGEN_SECS as i32 * 10) {
+            if h.tick(1.0, food.can_regen()) {
+                food.add_exhaustion(REGEN_EXHAUST);
+                n += 1;
+            }
+        }
+        // 7 -> 6 -> 5: esigin altina inince durur
+        assert_eq!(food.food, hunger::REGEN_MIN_FOOD - 1);
+        assert_eq!((n, h.hp), (2, 3));
     }
 
     #[test]
@@ -487,7 +542,7 @@ mod tests {
         assert!(!h.damage(1));
         assert!(h.take_death(), "olum ani bir kez bildirilir");
         assert!(!h.take_death(), "ikinci kez bildirilmez");
-        h.tick(1.0);
+        h.tick(1.0, true);
         assert!(!h.take_death());
         // Yeniden dogunca yeni olum yeniden bildirilir
         h.reset();
@@ -505,5 +560,6 @@ mod tests {
         assert_eq!(crate::protocol::death_text("A", codes[0]), "[Ölüm] A düştü");
         assert_eq!(crate::protocol::death_text("A", codes[1]), "[Ölüm] A boşluğa düştü");
         assert_eq!(crate::protocol::death_text("A", codes[2]), "[Ölüm] A öldü");
+        assert_eq!(crate::protocol::death_text("A", DeathCause::Starve.wire()), "[Ölüm] A açlıktan öldü");
     }
 }

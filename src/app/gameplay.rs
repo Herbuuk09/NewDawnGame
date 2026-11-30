@@ -229,14 +229,14 @@ impl App {
             }
         }
 
-        // Hayatta kalma: can yenilenmesi
+        // Hayatta kalma: can yenilenmesi (tokluk yeterliyse; her kalp tokluk yer)
         if g.god_mode {
             g.health.hurt_flash = 0.0;
             if g.health.hp < MAX_HEALTH {
                 g.health.hp = MAX_HEALTH;
             }
-        } else {
-            g.health.tick(f.dt);
+        } else if g.health.tick(f.dt, g.hunger.can_regen()) && !bench_survival {
+            g.hunger.add_exhaustion(REGEN_EXHAUST);
         }
         // Olum ani: hangi kaynaktan gelirse gelsin (dusme, bosluk, mod betigi...)
         // take_death olum basina tam bir kez true verir

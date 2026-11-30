@@ -65,6 +65,12 @@ pub enum NetEvent {
     Pvp { on: bool },
     /// Bir oyuncunun ses karesi (boyutu dogrulanmis; bkz. voice::VoiceChat::receive)
     Voice { id: u64, seq: u32, data: Vec<u8> },
+    /// Istemci: host'tan gelen yakindaki hayvanlar (dogrulanmis; listede
+    /// olmayan hayvan silinir)
+    Mobs(Vec<MobSnap>),
+    /// Host: bir istemci hayvana vurdu (bekleme suresi dogrulandi). Erimi ve
+    /// hasari oyun kendi hayvan tablosuyla uygular (app/mobs.rs).
+    MobAttacked { attacker: u64, id: u64 },
 }
 
 /// character.rs `Look` -> ag gorunumu
@@ -113,6 +119,8 @@ fn is_ignorable_network_error(message: &str) -> bool {
 const _: () = assert!(WORLD_HEIGHT == crate::blocks::CH);
 const _: () = assert!(ITEM_COAL == crate::blocks::COAL);
 const _: () = assert!(ITEM_WOODEN_PICKAXE == crate::blocks::WOODEN_PICKAXE);
+const _: () = assert!(ITEM_RAW_MEAT == crate::blocks::RAW_MEAT);
+const _: () = assert!(ITEM_COOKED_MEAT == crate::blocks::COOKED_MEAT);
 const _: () = assert!(MAX_DEATH_STACKS == crate::survival::INVENTORY_SLOTS + 1);
 const _: () = assert!(MAX_STACK_COUNT == crate::survival::STACK_SIZE);
 
@@ -198,6 +206,8 @@ impl MultiplayerSession {
                 last_attack: HashMap::new(),
                 attack_limits: HashMap::new(),
                 last_hurt_by: HashMap::new(),
+                last_mob_attack: HashMap::new(),
+                mob_buf: Vec::new(),
                 local_events: Vec::new(),
                 last_heartbeat: now,
                 last_expire: now,
@@ -571,6 +581,46 @@ impl MultiplayerSession {
                 host.try_attack(HOST_ID, target);
             }
         }
+    }
+
+    /// Bu hayvana vurdum. Istemci: host'a AttackMob gider (hasari host
+    /// uygular). Host kendi vurusunu yerelde uygular: burada bir sey yapmaz.
+    pub fn attack_mob(&mut self, id: u64) {
+        if let Some(c) = self.client.as_mut() {
+            c.send_reliable(&Msg::AttackMob { id });
+        }
+    }
+
+    /// Sadece host: hayvan listesi (~10 Hz, guvenilmez kanal). Her istemciye
+    /// sadece kendi konumunun MOB_VIEW_RANGE'indeki hayvanlar gider (en fazla
+    /// MAX_MOB_SNAPS); gecersiz kayit gonderilmez. Konumu bilinmeyen istemciye
+    /// liste gitmez.
+    pub fn send_mobs(&mut self, mobs: &[MobSnap]) {
+        let Some(host) = self.host.as_mut() else {
+            return;
+        };
+        if host.closed {
+            return;
+        }
+        let mut buf = std::mem::take(&mut host.mob_buf);
+        for client_id in host.server.clients_id() {
+            let Some(p) = host.positions.get(&client_id).copied() else {
+                continue;
+            };
+            buf.clear();
+            buf.extend(
+                mobs.iter()
+                    .filter(|m| valid_mob_snap(m) && mob_in_view(p, m.p))
+                    .take(MAX_MOB_SNAPS)
+                    .map(|m| quantize_mob_snap(*m)),
+            );
+            let msg = Msg::Mobs(std::mem::take(&mut buf));
+            host.server.send_message(client_id, DefaultChannel::Unreliable, encode(&msg));
+            if let Msg::Mobs(back) = msg {
+                buf = back;
+            }
+        }
+        host.mob_buf = buf;
     }
 
     /// Sadece host: PvP ac / kapa. `announce`: herkese System satiri.
