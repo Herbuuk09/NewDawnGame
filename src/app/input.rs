@@ -148,10 +148,8 @@ impl App {
             f.typed.push(c);
         }
 
-        if self.state == State::Multiplayer
-            && self.net.menu.handle_typing(&f.typed, &mut self.settings.relay_server)
-        {
-            self.settings.request_save();
+        if self.state == State::Multiplayer {
+            self.net.menu.handle_typing(&f.typed);
         }
 
         // Sohbet: yazma, Enter ile mesaj / komut

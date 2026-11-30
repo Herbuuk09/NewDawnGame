@@ -46,92 +46,6 @@ fn joins_dedicated_server() {
     assert!(b_saw_state && b_saw_death && a_saw_item);
 }
 
-/// Gercek relay + host + iki oyuncu: biri delik acarak (P2P), biri relay
-/// uzerinden. Ikisi de dunyayi alir, sohbet ve bloklar herkese ulasir.
-#[test]
-fn room_code_join_via_p2p_and_relay() {
-    let relay_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let relay = relay_socket.local_addr().unwrap();
-    thread::spawn(move || crate::relay_server::serve(relay_socket));
-
-    let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let port = probe.local_addr().unwrap().port();
-    drop(probe);
-    let bind: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-    let mut host =
-        MultiplayerSession::host(bind, vec![bind], 77, [0.0, 2.0, 0.0], "Host", Some(relay), None)
-            .unwrap();
-
-    // Oda kodu gelsin
-    let mut code = None;
-    for _ in 0..400 {
-        host.tick_events(Vec::new).unwrap();
-        if let RelayStatus::Ready { code: c } = host.relay_status() {
-            code = Some(c);
-            break;
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-    let code = code.expect("relay oda kodu vermedi");
-
-    let mut p2p = MultiplayerSession::join_room(relay, code.clone(), "Ayse").unwrap();
-    let mut relayed = MultiplayerSession::join_room_with(relay, code.clone(), "Mehmet", true).unwrap();
-    let (mut p2p_world, mut relayed_world, mut sent) = (false, false, false);
-    // P2P oyuncunun sohbeti host -> relay oyuncusuna; relay oyuncusunun blogu
-    // host -> P2P oyuncusuna ulasmali.
-    let (mut relayed_saw_chat, mut p2p_saw_block) = (false, false);
-    for _ in 0..2000 {
-        host.tick_events(Vec::new).unwrap();
-        for e in p2p.tick_events(Vec::new).unwrap() {
-            match e {
-                NetEvent::World { seed: 77, .. } => p2p_world = true,
-                NetEvent::Block { x: 1, y: 2, z: 1, id: 3 } => p2p_saw_block = true,
-                _ => {}
-            }
-        }
-        for e in relayed.tick_events(Vec::new).unwrap() {
-            match e {
-                NetEvent::World { seed: 77, .. } => relayed_world = true,
-                NetEvent::Chat(line) if line == "Ayse: selam" => relayed_saw_chat = true,
-                _ => {}
-            }
-        }
-        if p2p_world && relayed_world && !sent {
-            p2p.send_chat("selam");
-            relayed.send_state(&PlayerStateData { p: [0.0, 2.0, 0.0], ..Default::default() });
-            relayed.send_block(1, 2, 1, 3);
-            sent = true;
-        }
-        if relayed_saw_chat && p2p_saw_block {
-            break;
-        }
-        thread::sleep(Duration::from_millis(2));
-    }
-    assert_eq!(p2p.route_text(), "Doğrudan bağlantı (P2P)");
-    assert_eq!(relayed.route_text(), "Relay üzerinden");
-    assert!(p2p_world && relayed_world, "dunya bilgisi gelmedi");
-    assert!(relayed_saw_chat, "sohbet relay oyuncusuna ulasmadi");
-    assert_eq!(host.player_count(), 3);
-    assert!(p2p_saw_block, "relay oyuncusunun blogu P2P oyuncusuna ulasmadi");
-}
-
-#[test]
-fn unknown_room_code_fails_cleanly() {
-    let relay_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let relay = relay_socket.local_addr().unwrap();
-    thread::spawn(move || crate::relay_server::serve(relay_socket));
-    let mut client = MultiplayerSession::join_room(relay, "ABCDEF".to_string(), "Ali").unwrap();
-    let mut error = None;
-    for _ in 0..400 {
-        if let Err(e) = client.tick_events(Vec::new) {
-            error = Some(e);
-            break;
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-    assert!(error.expect("hata gelmedi").contains("oda yok"));
-}
-
 // ---------------- Yerel host + istemci(ler) test duzenegi ----------------
 
 type Snapshot = Vec<((i32, i32), Vec<u8>)>;
@@ -163,7 +77,7 @@ fn group(
             let port = probe.local_addr().ok()?.port();
             drop(probe);
             let bind: SocketAddr = format!("127.0.0.1:{port}").parse().ok()?;
-            MultiplayerSession::host(bind, vec![bind], 123, [1.0, 2.0, 3.0], host_name, None, None)
+            MultiplayerSession::host(bind, vec![bind], 123, [1.0, 2.0, 3.0], host_name)
                 .ok()
                 .map(|h| (h, bind))
         })
@@ -547,7 +461,7 @@ fn replication_matrix() {
 fn rate_limited_death_line_still_spawns_items() {
     let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let mut session =
-        MultiplayerSession::host(bind, vec![bind], 1, [0.0, 30.0, 0.0], "Host", None, None).unwrap();
+        MultiplayerSession::host(bind, vec![bind], 1, [0.0, 30.0, 0.0], "Host").unwrap();
     let host = session.host.as_mut().unwrap();
     let sender = 42;
     host.positions.insert(sender, [0.0, 20.0, 0.0]);
@@ -800,7 +714,7 @@ fn replication_matrix_pvp() {
 /// gonderen numarasiyla), gonderene geri donmez; host'un karesi herkese;
 /// bozuk boyutlu kare dagitilmaz.
 #[test]
-fn voice_relay_reaches_others_not_sender() {
+fn voice_forward_reaches_others_not_sender() {
     let mut net = group("Serdar", &["Ali", "Veli"], Vec::new(), |_, _| {});
     let ali = net.clients[0].local_id();
     let frame = |b: u8| {

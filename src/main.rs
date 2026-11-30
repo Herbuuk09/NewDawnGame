@@ -17,9 +17,6 @@ mod particles;
 mod paths;
 mod player;
 mod protocol;
-mod relay_proto;
-#[cfg(test)]
-mod relay_server;
 mod render;
 mod resource_packs;
 mod saves;

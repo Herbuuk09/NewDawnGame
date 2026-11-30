@@ -414,14 +414,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
                 Some(Msg::Voice { seq, data, .. }) if names.contains_key(&sender) => {
-                    // Oyundaki host ile ayni kural (protocol.rs relay_voice):
+                    // Oyundaki host ile ayni kural (protocol.rs forward_voice):
                     // gercek gonderen yazilir, gonderene geri gitmez
                     let now = Instant::now();
                     let limit = voice_limits.entry(sender).or_insert_with(|| RateLimiter::for_voice(now));
                     if !limit.allow(now) {
                         continue;
                     }
-                    if let Some(msg) = relay_voice(sender, seq, data) {
+                    if let Some(msg) = forward_voice(sender, seq, data) {
                         server.broadcast_message_except(sender, DefaultChannel::Unreliable, encode(&msg));
                     }
                 }

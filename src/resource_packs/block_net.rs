@@ -14,7 +14,7 @@
 //! (0, 0)'dan baslayan opak alanin boyundan bulunur (3N x 4N). Kare resim eski
 //! bicimdir: alti yuz de ayni resim.
 //!
-//! Yon kurali (sanatci icin, README.txt'de de var):
+//! Yon kurali (sanatci icin):
 //!  * yan yuzler (on/arka/sol/sag) disaridan bakana gore DIK: resmin ustu
 //!    blogun ustu, resmin solu bakanin solu;
 //!  * UST: yukaridan bakilir, ON kenari resmin ALTINDA;

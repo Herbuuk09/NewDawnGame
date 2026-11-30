@@ -232,7 +232,7 @@ pub fn valid_voice_frame(data: &[u8]) -> bool {
 /// Istemciden gelen ses karesi (host ve dedicated sunucu ayni kural):
 /// gecerliyse GERCEK gonderen numarasiyla digerlerine dagitilacak mesaj.
 /// Istemcinin yazdigi id yok sayilir (kimse baskasinin sesiyle konusamaz).
-pub fn relay_voice(sender: u64, seq: u32, data: Vec<u8>) -> Option<Msg> {
+pub fn forward_voice(sender: u64, seq: u32, data: Vec<u8>) -> Option<Msg> {
     valid_voice_frame(&data).then_some(Msg::Voice { id: sender, seq, data })
 }
 
@@ -1111,7 +1111,7 @@ mod tests {
     }
 
     #[test]
-    fn voice_binary_encoding_and_relay_validation() {
+    fn voice_binary_encoding_and_forward_validation() {
         let mut frame = vec![0u8; VOICE_FRAME_BYTES];
         frame[2] = 40;
         frame[10] = 0xAB;
@@ -1126,16 +1126,16 @@ mod tests {
         assert!(decode(&bytes[..5]).is_none());
         assert!(matches!(decode(&encode(&Msg::Heartbeat)), Some(Msg::Heartbeat)));
         // Dagitim: gercek gonderen yazilir; boyutu / basligi bozuk kare atilir
-        match relay_voice(9, 3, frame.clone()) {
+        match forward_voice(9, 3, frame.clone()) {
             Some(Msg::Voice { id: 9, seq: 3, data }) => assert_eq!(data, frame),
             other => panic!("{:?}", other),
         }
-        assert!(relay_voice(9, 3, vec![0; VOICE_FRAME_BYTES - 1]).is_none(), "kisa");
-        assert!(relay_voice(9, 3, vec![0; VOICE_FRAME_BYTES + 1]).is_none(), "uzun");
+        assert!(forward_voice(9, 3, vec![0; VOICE_FRAME_BYTES - 1]).is_none(), "kisa");
+        assert!(forward_voice(9, 3, vec![0; VOICE_FRAME_BYTES + 1]).is_none(), "uzun");
         let mut bad_index = frame.clone();
         bad_index[2] = VOICE_MAX_STEP_INDEX + 1;
-        assert!(relay_voice(9, 3, bad_index).is_none(), "gecersiz adim");
-        assert!(relay_voice(9, 3, Vec::new()).is_none());
+        assert!(forward_voice(9, 3, bad_index).is_none(), "gecersiz adim");
+        assert!(forward_voice(9, 3, Vec::new()).is_none());
     }
 
     #[test]

@@ -1,6 +1,18 @@
 NEW DAWN - SURUM NOTLARI
 (en yeni surum en ustte)
 
+Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
+- Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
+
+
+=== Pre-Alpha v0.5.0 ===
+
+Kaldirilan
+- Relay sunucusu ve oda kodu ile baglanma kaldirildi. Cok oyunculu oyun dogrudan adresle (UPnP / LAN) ve ozel sunucuyla devam ediyor.
+- Cok Oyunculu ekranindaki "Relay sunucusu" alani kalkti; adres alani artik sadece sunucu adresi aliyor.
+- Duraklatma menusundeki oda kodu satiri kalkti.
+- Gelistirici rehberi, mimari notlari ve mods / ResourcePack klasorlerindeki rehber dosyalari kaldirildi.
+
 
 === Launcher v0.2 ===
 

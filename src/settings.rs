@@ -37,8 +37,6 @@ pub struct Settings {
     pub occlusion_culling: bool,
     pub dlss_mode: usize,
     pub selected_pack: String,
-    /// CGNAT asmak icin relay sunucusu (or. 140.238.1.2:5100). Bos = kapali.
-    pub relay_server: String,
     /// Gorus acisi (dikey, derece)
     pub fov: f32,
     pub forward: KeyCode,
@@ -84,7 +82,6 @@ impl Settings {
             occlusion_culling: false,
             dlss_mode: 0,
             selected_pack: "Default".to_string(),
-            relay_server: String::new(),
             fov: DEFAULT_FOV,
             forward: KeyCode::W,
             backward: KeyCode::S,
@@ -181,7 +178,6 @@ impl Settings {
                             }
                         }
                         "selected_pack" => s.selected_pack = v.to_string(),
-                        "relay_server" => s.relay_server = v.chars().take(100).collect(),
                         "fov" => {
                             if let Ok(f) = v.parse::<f32>() {
                                 if f.is_finite() {
@@ -248,6 +244,7 @@ impl Settings {
                                 }
                             }
                         }
+                        // Bilinmeyen / artik kullanilmayan anahtarlar yok sayilir
                         _ => {}
                     }
                 }
@@ -320,13 +317,12 @@ impl Settings {
             key_name(self.jump), key_name(self.crouch), key_name(self.sprint)
         );
         text.push_str(&format!(
-            "display_mode={}\nresolution={}x{}\nlod_enabled={}\nlod_distance={}\nrelay_server={}\nfov={}\ndrop={}\n",
+            "display_mode={}\nresolution={}x{}\nlod_enabled={}\nlod_distance={}\nfov={}\ndrop={}\n",
             self.display_mode,
             self.resolution.0,
             self.resolution.1,
             self.lod_enabled as u8,
             self.lod_distance,
-            self.relay_server,
             self.fov,
             key_name(self.drop)
         ));

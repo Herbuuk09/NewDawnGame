@@ -1,5 +1,5 @@
 // Gunes Madeni - ornek betik (testlerde mod API'sini bastan sona dener).
-// Belgeler: mods/README.txt   Dil: https://rhai.rs/book/
+// Dil: https://rhai.rs/book/
 
 // Kayitli degiskeni oku; hic yazilmadiysa varsayilan degeri dondur
 fn var_or(name, fallback) {

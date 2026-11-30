@@ -16,26 +16,16 @@ const ITEM_REPORT_INTERVAL: f32 = 1.0;
 const KNOCKBACK_H: f32 = 0.4;
 const KNOCKBACK_UP: f32 = 0.3;
 
-/// Ayarlardaki relay sunucusu. Bos ise None (sadece dogrudan baglanti).
-pub fn relay_from_settings(settings: &Settings) -> Result<Option<SocketAddr>, String> {
-    if settings.relay_server.trim().is_empty() {
-        return Ok(None);
-    }
-    crate::screens::multiplayer::parse_relay_address(&settings.relay_server).map(Some)
-}
-
 /// Bu oyuncunun aga giden gorunumu: yerel model ve envanter onizlemesiyle ayni
 pub fn local_skin() -> SkinData {
     skin_from_look(&Look::local())
 }
 
-/// Bu bilgisayarda host baslatir, modemde portu acmayi dener (UPnP) ve relay
-/// ayarliysa oda kodu alir (CGNAT arkasindan paylasmak icin).
+/// Bu bilgisayarda host baslatir ve modemde portu acmayi dener (UPnP).
 pub fn open_host(
     seed: u32,
     spawn: Vec3,
     name: &str,
-    relay: Option<SocketAddr>,
 ) -> Result<(MultiplayerSession, Option<PortMapper>, Option<SocketAddr>), String> {
     let port = protocol::DEFAULT_PORT;
     let bind = SocketAddr::from(([0, 0, 0, 0], port));
@@ -43,7 +33,7 @@ pub fn open_host(
     let mut public = vec![SocketAddr::from(([127, 0, 0, 1], port))];
     public.extend(lan);
     let mut session =
-        MultiplayerSession::host(bind, public, seed, [spawn.x, spawn.y, spawn.z], name, relay, lan)
+        MultiplayerSession::host(bind, public, seed, [spawn.x, spawn.y, spawn.z], name)
             .map_err(|e| {
                 format!(
                     "{} portu açılamadı: {} | Başka bir oyun penceresi açık olabilir.",
@@ -122,18 +112,9 @@ impl Net {
 }
 
 impl App {
-    /// Ayardaki relay sunucusu; hataliysa sohbete yazip relay'siz devam eder
-    pub(super) fn relay_or_warn(&mut self) -> Option<SocketAddr> {
-        relay_from_settings(&self.settings).unwrap_or_else(|e| {
-            self.chat.push(format!("[Ağ] {} (oda kodu olmadan devam)", e));
-            None
-        })
-    }
-
     /// Bu dunyayi paylas (host ol). Basariliysa true.
     pub(super) fn start_hosting(&mut self, seed: u32, spawn: Vec3) -> Result<(), String> {
-        let relay = self.relay_or_warn();
-        let (mut session, mapper, lan) = open_host(seed, spawn, &self.settings.player_name, relay)?;
+        let (mut session, mapper, lan) = open_host(seed, spawn, &self.settings.player_name)?;
         // Yerdeki (yerel) esyalar host'un kaydina gecer: katilanlar da gorur
         for (pos, id, count) in self.game.dropped.take_local() {
             session.spawn_item(id, count, pos.to_array(), [0.0; 3], 0.0);
@@ -239,12 +220,11 @@ impl App {
         // Yeni gelen oyuncuya dunyadaki tum degisiklikler gonderilir.
         let world = &self.game.world;
         let result = session.tick_events(|| world.modified_chunks());
-        let route_now = session.route_text();
         let local_id = session.local_id();
         match result {
             Ok(events) => {
                 for event in events {
-                    self.apply_network_event(event, route_now, local_id);
+                    self.apply_network_event(event, local_id);
                     if self.net.session.is_none() {
                         break; // baglanti koptu: oyundan cikildi
                     }
@@ -279,7 +259,7 @@ impl App {
         self.state = State::Multiplayer;
     }
 
-    fn apply_network_event(&mut self, event: NetEvent, route_now: &str, local_id: u64) {
+    fn apply_network_event(&mut self, event: NetEvent, local_id: u64) {
         match event {
             NetEvent::World {
                 seed,
@@ -322,9 +302,6 @@ impl App {
                 g.in_game = true;
                 self.state = State::Playing;
                 self.net.status = "Bağlandı".to_string();
-                if !route_now.is_empty() {
-                    self.chat.push(format!("[Ağ] Bağlandı: {}", route_now));
-                }
                 // Host esya / blok isteklerini son bilinen konuma gore dogrular:
                 // ilk istekten once konumumuz bilinsin
                 self.send_player_state();
@@ -395,14 +372,14 @@ impl App {
         if self.state == State::Multiplayer && net.session.as_ref().map_or(false, |s| !s.is_host()) {
             net.wait_timer += dt;
             if net.wait_timer > 15.0 {
-                net.status = "15 saniyede bağlanılamadı: adres/kod yanlış ya da host kapalı.".to_string();
+                net.status = "15 saniyede bağlanılamadı: adres yanlış ya da host kapalı.".to_string();
                 net.session = None;
                 net.wait_timer = 0.0;
             }
         }
     }
 
-    /// UPnP, oda kodu ve baglanti yolu degisince sohbete / menuye yaz
+    /// UPnP durumu degisince sohbete yaz
     fn report_network_status(&mut self) {
         let net = &mut self.net;
         if let Some(mapper) = &net.port_mapper {
@@ -415,31 +392,6 @@ impl App {
             }
         } else {
             net.last_nat_status = None;
-        }
-        let relay_status = net
-            .session
-            .as_ref()
-            .map_or(RelayStatus::Disabled, |s| s.relay_status());
-        if relay_status != net.last_relay_status {
-            match &relay_status {
-                RelayStatus::Ready { code } => {
-                    let pretty = relay_proto::pretty_room_code(code);
-                    self.chat.push(format!("[Ağ] ODA KODU: {}", pretty));
-                }
-                RelayStatus::Unreachable => self.chat.push(
-                    "[Ağ] Relay sunucusuna ulaşılamadı: oda kodu yok (adres/port doğru mu, sunucu açık mı?)"
-                        .to_string(),
-                ),
-                RelayStatus::Connecting | RelayStatus::Disabled => {}
-            }
-            net.last_relay_status = relay_status;
-        }
-        let route = net.session.as_ref().map_or("", |s| s.route_text());
-        if route != net.last_route {
-            if self.state == State::Multiplayer && !route.is_empty() {
-                net.status = format!("Bağlanıyor: {}", route);
-            }
-            net.last_route = route;
         }
     }
 }

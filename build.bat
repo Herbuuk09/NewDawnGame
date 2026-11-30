@@ -29,7 +29,7 @@ set "VER=%VER:"=%"
 if "%VER%"=="" set "VER=dev"
 
 echo [2/4] Oyun ve launcher derleniyor (surum %VER%)...
-cargo build --release --bin new_dawn --bin new_dawn_launcher --bin new_dawn_relay
+cargo build --release --bin new_dawn --bin new_dawn_launcher
 if errorlevel 1 (
     echo.
     echo HATA: Derleme basarisiz. Yukaridaki Rust hatalarini kontrol edin.
@@ -59,9 +59,6 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
-
-rem Relay sunucusu (CGNAT icin, public IP'li bir makinede calistirilir)
-copy /Y "%OUT%\new_dawn_relay.exe" "NewDawnRelay.exe" >nul
 
 echo.
 echo BASARILI!

@@ -31,7 +31,7 @@ mod scripts;
 mod voice_chat;
 
 pub use loading::{resolve_seed, start_world, PendingLoad};
-pub use net::{open_host, relay_from_settings};
+pub use net::open_host;
 pub use items::spawn_drop;
 use net::RemotePlayer;
 
@@ -295,9 +295,6 @@ pub struct Net {
     pub port_mapper: Option<PortMapper>,
     pub last_nat_status: Option<NatStatus>,
     pub host_lan_address: Option<SocketAddr>,
-    /// Host iken relay'deki oda durumu (oda kodu); istemciyken baglanti yolu
-    pub last_relay_status: RelayStatus,
-    pub last_route: &'static str,
     /// Diger oyuncular (ad, gorunum, son durum, cizim modeli): tek harita,
     /// silmek / temizlemek icin `remove_remote` / `clear_remotes`
     pub remotes: HashMap<u64, RemotePlayer>,
@@ -318,8 +315,6 @@ impl Net {
             port_mapper: None,
             last_nat_status: None,
             host_lan_address: None,
-            last_relay_status: RelayStatus::Disabled,
-            last_route: "",
             remotes: HashMap::new(),
             pending_blocks: Vec::new(),
             position_timer: 0.0,

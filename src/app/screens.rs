@@ -314,8 +314,7 @@ impl App {
             }
             "multiplayer" => {
                 menu_bg(get_time());
-                let relay = self.settings.relay_server.clone();
-                let _ = self.net.menu.draw(false, "Bağlantı koptu: zaman aşımı", &relay, away, false);
+                let _ = self.net.menu.draw(false, "Bağlantı koptu: zaman aşımı", away, false);
             }
             "loading" => {
                 menu_bg(get_time());
@@ -361,19 +360,10 @@ impl App {
         match &net.session {
             None => NetInfo::Offline,
             Some(session) if session.is_host() => NetInfo::Host {
-                internet: match (&net.last_relay_status, &net.last_nat_status) {
-                    (RelayStatus::Ready { code }, _) => format!(
-                        "ODA KODU: {}   (CGNAT'ta da çalışır)",
-                        relay_proto::pretty_room_code(code)
-                    ),
-                    (_, Some(NatStatus::Mapped(addr))) => format!("İnternet adresi: {}", addr),
-                    (RelayStatus::Connecting, _) | (_, Some(NatStatus::Searching)) => {
-                        "İnternet adresi / oda kodu aranıyor...".to_string()
-                    }
-                    (_, None) => "İnternet adresi aranıyor...".to_string(),
-                    (_, Some(_)) => {
-                        "İnternet: otomatik açılamadı".to_string()
-                    }
+                internet: match &net.last_nat_status {
+                    Some(NatStatus::Mapped(addr)) => format!("İnternet adresi: {}", addr),
+                    None | Some(NatStatus::Searching) => "İnternet adresi aranıyor...".to_string(),
+                    Some(_) => "İnternet: otomatik açılamadı".to_string(),
                 },
                 lan: net.host_lan_address.map(|a| a.to_string()),
                 players: session.player_count(),
@@ -475,17 +465,13 @@ impl App {
                 }
             }
             PauseAction::CopyAddress => {
-                // Oda kodu her yerden calisir: varsa onu kopyala
                 let net = &self.net;
-                let address = match &net.last_relay_status {
-                    RelayStatus::Ready { code } => Some(relay_proto::pretty_room_code(code)),
-                    _ => net
-                        .last_nat_status
-                        .as_ref()
-                        .and_then(|s| s.public_address())
-                        .or(net.host_lan_address)
-                        .map(|a| a.to_string()),
-                };
+                let address = net
+                    .last_nat_status
+                    .as_ref()
+                    .and_then(|s| s.public_address())
+                    .or(net.host_lan_address)
+                    .map(|a| a.to_string());
                 if let Some(address) = address {
                     macroquad::miniquad::window::clipboard_set(&address);
                     self.net.status = format!("Kopyalandı: {}", address);
@@ -500,38 +486,12 @@ impl App {
         true
     }
 
-    /// Cok oyunculu menusu: katil (adres / oda kodu) ya da yeni dunya paylas
+    /// Cok oyunculu menusu: adresle katil ya da yeni dunya paylas
     fn draw_multiplayer_menu(&mut self, f: &Frame) {
         let connecting = self.net.session.is_some();
-        let action = self.net.menu.draw(
-            connecting,
-            &self.net.status,
-            &self.settings.relay_server,
-            f.mouse,
-            f.clicked,
-        );
+        let action = self.net.menu.draw(connecting, &self.net.status, f.mouse, f.clicked);
         match action {
             MultiplayerAction::None => {}
-            MultiplayerAction::JoinRoom(code) => match relay_from_settings(&self.settings) {
-                Ok(Some(relay)) => {
-                    match MultiplayerSession::join_room(relay, code.clone(), &self.settings.player_name) {
-                        Ok(mut session) => {
-                            // Gorunum Hello ile gider (baglanmadan once ayarlanmali)
-                            session.set_skin(net::local_skin());
-                            self.net.session = Some(session);
-                            self.net.wait_timer = 0.0;
-                            self.net.status =
-                                format!("Oda {} aranıyor...", relay_proto::pretty_room_code(&code));
-                            self.net.menu.stop_editing();
-                        }
-                        Err(error) => self.net.status = error,
-                    }
-                }
-                Ok(None) => {
-                    self.net.status = "Relay sunucusu ayarlı değil".to_string()
-                }
-                Err(error) => self.net.status = error,
-            },
             MultiplayerAction::Join(address) => {
                 match MultiplayerSession::join(address, &self.settings.player_name) {
                     Ok(mut session) => {
@@ -562,8 +522,7 @@ impl App {
     fn host_new_world(&mut self) {
         let seed = loading::random_seed();
         let (new_world, new_spawn) = start_world(seed);
-        let relay = self.relay_or_warn();
-        match open_host(seed, new_spawn, &self.settings.player_name, relay) {
+        match open_host(seed, new_spawn, &self.settings.player_name) {
             Ok((session, mapper, lan)) => {
                 self.game.world = new_world;
                 self.game.spawn = new_spawn;

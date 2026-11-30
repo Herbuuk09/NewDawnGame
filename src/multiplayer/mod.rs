@@ -5,8 +5,7 @@
 //! gorunumler, yerdeki esyalar ve kayitli dunyadaki TUM degistirilmis chunk'lar
 //! gonderilir: herkes ayni dunyayi gorur.
 //!
-//! Baglanti yollari (bkz. `transport.rs`): adresle dogrudan, ya da oda koduyla
-//! relay sunucusu uzerinden bulusup once P2P delik acma, olmazsa relay aktarimi.
+//! Baglanti (bkz. `transport.rs`): adresle dogrudan UDP.
 //!
 //! Olay API'si: `tick_events` -> `NetEvent` (oyuncu durumu, gorunum, sistem
 //! satirlari, yerdeki esyalar, kopma).
@@ -17,7 +16,6 @@
 //! `tick_events`'te kendine verir: host ve istemci AYNI kod yolunu kullanir.
 use crate::protocol::*;
 pub use crate::protocol::{PlayerStateData, SkinData};
-pub use crate::transport::RelayStatus;
 use crate::transport::{ClientTransport, HostTransport};
 use renet::{ConnectionConfig, DefaultChannel, RenetClient, RenetServer, ServerEvent};
 use renetcode::{ServerAuthentication, ServerConfig};
@@ -157,16 +155,12 @@ pub struct MultiplayerSession {
 }
 
 impl MultiplayerSession {
-    /// `relay`: verilirse relay sunucusundan oda kodu alinir (CGNAT arkasindan
-    /// paylasmak icin). `lan`: bu bilgisayarin ayni agdaki adresi.
     pub fn host(
         bind: SocketAddr,
         public_addrs: Vec<SocketAddr>,
         seed: u32,
         spawn: [f32; 3],
         host_name: &str,
-        relay: Option<SocketAddr>,
-        lan: Option<SocketAddr>,
     ) -> Result<Self, String> {
         let socket = UdpSocket::bind(bind).map_err(|e| format!("{} ({})", e, bind))?;
         let config = ServerConfig {
@@ -178,8 +172,7 @@ impl MultiplayerSession {
             public_addresses: public_addrs,
             authentication: ServerAuthentication::Unsecure,
         };
-        let transport =
-            HostTransport::new(config, socket, relay, lan).map_err(|e| e.to_string())?;
+        let transport = HostTransport::new(config, socket).map_err(|e| e.to_string())?;
         let now = Instant::now();
         Ok(Self {
             host: Some(HostState {
@@ -228,33 +221,7 @@ impl MultiplayerSession {
         let socket = UdpSocket::bind(bind).map_err(|e| e.to_string())?;
         let id = random_client_id();
         let transport = ClientTransport::direct(server_addr, id, PROTOCOL_ID, socket)?;
-        Ok(Self::client_session(transport, id, name))
-    }
-
-    /// Oda koduyla baglan: relay host'u bulur; once P2P, olmazsa relay.
-    pub fn join_room(relay: SocketAddr, code: String, name: &str) -> Result<Self, String> {
-        Self::join_room_with(relay, code, name, false)
-    }
-
-    fn join_room_with(
-        relay: SocketAddr,
-        code: String,
-        name: &str,
-        force_relay: bool,
-    ) -> Result<Self, String> {
-        let bind = if relay.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
-        let socket = UdpSocket::bind(bind).map_err(|e| e.to_string())?;
-        let port = socket.local_addr().map_err(|e| e.to_string())?.port();
-        // Ayni agdaysak host bize LAN adresinden de ulasabilsin
-        let local = Self::local_lan_address(port).ok();
-        let id = random_client_id();
-        let transport =
-            ClientTransport::room(relay, code, local, id, PROTOCOL_ID, socket, force_relay)?;
-        Ok(Self::client_session(transport, id, name))
-    }
-
-    fn client_session(transport: ClientTransport, id: u64, name: &str) -> Self {
-        Self {
+        Ok(Self {
             host: None,
             client: Some(ClientState {
                 client: RenetClient::new(ConnectionConfig::default()),
@@ -270,19 +237,7 @@ impl MultiplayerSession {
                 warned_unknown_blocks: false,
             }),
             last_update: Instant::now(),
-        }
-    }
-
-    /// Host: relay'deki oda durumu (oda kodu)
-    pub fn relay_status(&self) -> RelayStatus {
-        self.host
-            .as_ref()
-            .map_or(RelayStatus::Disabled, |h| h.transport.relay_status())
-    }
-
-    /// Istemci: hangi yoldan bagli (P2P / relay / dogrudan)
-    pub fn route_text(&self) -> &'static str {
-        self.client.as_ref().map_or("", |c| c.transport.route_text())
+        })
     }
 
     /// Ag olaylari. `snapshot`: yeni baglanan oyuncuya gonderilecek

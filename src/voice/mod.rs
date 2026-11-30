@@ -4,7 +4,7 @@
 //! 20 ms kareler -> ses kapisi (`dsp::VoiceGate`, sessizlik gonderilmez) ->
 //! IMA ADPCM (`codec`, 163 bayt / kare, ~65 kbit/sn) -> `Msg::Voice`
 //! (guvenilmez kanal, sira numarali). Host / dedicated sunucu kareyi
-//! gonderen disindaki herkese dagitir (bkz. protocol::relay_voice).
+//! gonderen disindaki herkese dagitir (bkz. protocol::forward_voice).
 //!
 //! Alici: `receive` -> cozulur -> konusmacinin titreme tamponu (`jitter`) ->
 //! hoparlor geri cagrisinda karistirilir (`mixer`), uzakliga gore kazancla
@@ -459,11 +459,11 @@ mod tests {
     }
 
     /// Uctan uca (cihazsiz): 48 kHz mikrofon sesi -> kapi -> ADPCM -> Msg::Voice
-    /// ikili bicim -> relay_voice -> alicinin karistiricisi -> 44.1 kHz hoparlor.
+    /// ikili bicim -> forward_voice -> alicinin karistiricisi -> 44.1 kHz hoparlor.
     /// Sessizlik hic kare uretmez; 440 Hz ton ayni frekans ve seviyede cikar.
     #[test]
     fn end_to_end_tone_survives_whole_pipeline() {
-        use crate::protocol::{decode, encode, relay_voice, Msg};
+        use crate::protocol::{decode, encode, forward_voice, Msg};
         let mut tx = VoiceChat::new(true);
         // Mikrofon acilmis gibi (cihaz yerine kuyruga elle yazilir)
         tx.mic_on = true;
@@ -491,8 +491,8 @@ mod tests {
                 // Istemci -> host: ikili mesaj, host gondereni kendisi yazar
                 let wire = encode(&Msg::Voice { id: 0, seq, data });
                 let Some(Msg::Voice { seq, data, .. }) = decode(&wire) else { panic!("cozulemedi") };
-                let relayed = relay_voice(42, seq, data).expect("host aktarmadi");
-                let Some(Msg::Voice { id, seq, data }) = decode(&encode(&relayed)) else { panic!() };
+                let forwarded = forward_voice(42, seq, data).expect("host aktarmadi");
+                let Some(Msg::Voice { id, seq, data }) = decode(&encode(&forwarded)) else { panic!() };
                 assert_eq!(id, 42);
                 let pcm = codec::decode(&data).expect("kare bozuk");
                 mixer.lock().unwrap().push(id, seq, pcm, 1.0);

@@ -346,7 +346,7 @@ impl HostState {
                 {
                     return;
                 }
-                let Some(msg) = relay_voice(sender, seq, data) else {
+                let Some(msg) = forward_voice(sender, seq, data) else {
                     return;
                 };
                 // Digerlerine (gonderene geri degil) ve host'un kendisine

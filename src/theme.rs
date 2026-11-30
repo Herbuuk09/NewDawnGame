@@ -131,7 +131,7 @@ pub struct PartSpec {
     pub parent: Option<&'static str>,
     /// Ayri, yumusak filtreli buyuk resim (logo, arka plan); atlasa girmez
     pub image: bool,
-    /// README icin onerilen boyut / aciklama
+    /// Doku paketi yapan icin onerilen boyut / aciklama
     pub hint: &'static str,
 }
 

@@ -1,6 +1,5 @@
-//! Cok oyunculu menusu: adres ya da oda koduyla katilma, yeni dunya acip paylasma.
+//! Cok oyunculu menusu: adresle katilma, yeni dunya acip paylasma.
 use crate::protocol;
-use crate::relay_proto;
 use crate::theme;
 use crate::ui::{button, centered_text, UI_MUTED};
 use macroquad::prelude::*;
@@ -10,8 +9,6 @@ pub enum MultiplayerAction {
     None,
     /// Yazilan adrese dogrudan baglan
     Join(SocketAddr),
-    /// Oda koduyla relay uzerinden baglan (CGNAT arkasindaki host'a)
-    JoinRoom(String),
     /// Adres gecersiz (mesaj)
     InvalidAddress(String),
     /// Suren baglanma girisimini iptal et
@@ -21,18 +18,11 @@ pub enum MultiplayerAction {
     Back,
 }
 
-#[derive(PartialEq, Clone, Copy, Default)]
-enum Field {
-    #[default]
-    None,
-    Address,
-    Relay,
-}
-
 #[derive(Default)]
 pub struct MultiplayerMenu {
     address: String,
-    editing: Field,
+    /// Adres kutusuna yaziliyor mu
+    editing: bool,
 }
 
 fn type_into(text: &mut String, typed: &[char]) {
@@ -58,33 +48,22 @@ fn type_into(text: &mut String, typed: &[char]) {
 }
 
 impl MultiplayerMenu {
-    /// Adres / oda kodu / relay yazimi. Ctrl+V ile yapistirilabilir.
-    /// Relay alani degistiyse true doner (ayar kaydedilsin).
-    pub fn handle_typing(&mut self, typed: &[char], relay: &mut String) -> bool {
-        match self.editing {
-            Field::Address => {
-                type_into(&mut self.address, typed);
-                false
-            }
-            Field::Relay => {
-                let before = relay.clone();
-                type_into(relay, typed);
-                *relay != before
-            }
-            Field::None => false,
+    /// Adres yazimi. Ctrl+V ile yapistirilabilir.
+    pub fn handle_typing(&mut self, typed: &[char]) {
+        if self.editing {
+            type_into(&mut self.address, typed);
         }
     }
 
     /// Baglanti kuruldu: yazma kutusu kapansin
     pub fn stop_editing(&mut self) {
-        self.editing = Field::None;
+        self.editing = false;
     }
 
     pub fn draw(
         &mut self,
         connecting: bool,
         status: &str,
-        relay: &str,
         mouse: Vec2,
         clicked: bool,
     ) -> MultiplayerAction {
@@ -95,18 +74,18 @@ impl MultiplayerMenu {
         let top = screen_height() / 2.0 - 170.0;
         centered_text("ÇOK OYUNCULU", top - 40.0, 48, WHITE);
 
-        // --- Adres / oda kodu ---
-        theme::shadow_text("Oda kodu ya da sunucu adresi", bx, top + 18.0, 22.0, UI_MUTED);
+        // --- Adres ---
+        theme::shadow_text("Sunucu adresi", bx, top + 18.0, 22.0, UI_MUTED);
         let field_hover =
             mouse.x >= bx && mouse.x <= bx + bw && mouse.y >= top + 28.0 && mouse.y <= top + 76.0;
-        theme::draw_field(bx, top + 28.0, bw, 48.0, self.editing == Field::Address, field_hover);
+        theme::draw_field(bx, top + 28.0, bw, 48.0, self.editing, field_hover);
         theme::text(&self.address, bx + 12.0, top + 60.0, 24.0, WHITE);
         if clicked && field_hover {
             self.address.clear();
-            self.editing = Field::Address;
+            self.editing = true;
         }
-        if self.address.is_empty() && self.editing != Field::Address {
-            theme::text("ör. K7P-2QX  ya da  85.105.1.2:5000", bx + 12.0, top + 60.0, 18.0, GRAY);
+        if self.address.is_empty() && !self.editing {
+            theme::text("ör. 85.105.1.2:5000", bx + 12.0, top + 60.0, 18.0, GRAY);
         }
 
         let join_label = if connecting {
@@ -117,8 +96,6 @@ impl MultiplayerMenu {
         if button(join_label, bx, top + 92.0, bw, bh, mouse, clicked) {
             action = if connecting {
                 MultiplayerAction::CancelJoin
-            } else if let Some(code) = relay_proto::normalize_room_code(&self.address) {
-                MultiplayerAction::JoinRoom(code)
             } else {
                 match parse_address(&self.address) {
                     Ok(address) => MultiplayerAction::Join(address),
@@ -133,42 +110,18 @@ impl MultiplayerMenu {
             action = MultiplayerAction::Back;
         }
 
-        // --- Relay sunucusu (CGNAT) ---
-        let ry = top + 300.0;
-        theme::shadow_text("Relay sunucusu", bx, ry, 18.0, UI_MUTED);
-        let relay_hover =
-            mouse.x >= bx && mouse.x <= bx + bw && mouse.y >= ry + 8.0 && mouse.y <= ry + 48.0;
-        theme::draw_field(bx, ry + 8.0, bw, 40.0, self.editing == Field::Relay, relay_hover);
-        theme::text(relay, bx + 12.0, ry + 35.0, 22.0, WHITE);
-        if clicked && relay_hover {
-            self.editing = Field::Relay;
-        } else if clicked && !field_hover && self.editing == Field::Relay {
-            self.editing = Field::None;
-        }
-        if relay.is_empty() && self.editing != Field::Relay {
-            theme::text("boş = kapalı   (ör. 140.238.1.2:5100)", bx + 12.0, ry + 35.0, 17.0, GRAY);
-        }
-
         if !status.is_empty() {
-            theme::shadow_text(status, bx - 60.0, ry + 80.0, 20.0, theme::GOLD);
+            theme::shadow_text(status, bx - 60.0, top + 310.0, 20.0, theme::GOLD);
         }
         action
     }
 }
 
 /// "85.1.2.3", "85.1.2.3:5000", "[2001:db8::1]:5000", "ornek.playit.gg:12345"
-/// gibi adresleri kabul eder (tunel servisleri alan adi verir).
+/// gibi adresleri kabul eder (tunel servisleri alan adi verir). Port
+/// yazilmazsa oyunun varsayilan portu kullanilir.
 pub fn parse_address(input: &str) -> Result<SocketAddr, String> {
-    parse_address_with_port(input, protocol::DEFAULT_PORT)
-}
-
-/// Relay sunucusu adresi (port yazilmazsa 5100)
-pub fn parse_relay_address(input: &str) -> Result<SocketAddr, String> {
-    parse_address_with_port(input, relay_proto::DEFAULT_RELAY_PORT)
-        .map_err(|e| format!("Relay sunucusu: {}", e))
-}
-
-fn parse_address_with_port(input: &str, default_port: u16) -> Result<SocketAddr, String> {
+    let default_port = protocol::DEFAULT_PORT;
     let mut value = input.trim();
     for prefix in ["udp://", "http://", "https://"] {
         if let Some(rest) = value.strip_prefix(prefix) {
@@ -218,6 +171,5 @@ mod tests {
         assert_eq!(parse_address("udp://85.1.2.3:7000/").unwrap().port(), 7000);
         assert!(parse_address("[2001:db8::1]:5000").unwrap().is_ipv6());
         assert!(parse_address("   ").is_err());
-        assert_eq!(parse_relay_address("85.1.2.3").unwrap().port(), 5100);
     }
 }
