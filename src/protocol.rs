@@ -14,7 +14,7 @@ pub use mob_proto::*;
 /// Protokol degisince artir: eski surumle yeni surum birbirine baglanmaz
 /// (yanlis yorumlanan mesajlar yerine temiz bir "baglanamadi" olur).
 /// (Herkes araziyi kendi uretir: dunya uretimi degisince de artirilmali.)
-pub const PROTOCOL_ID: u64 = 0x4D43_4441_5758; // + hayvanlar (Mobs, AttackMob)
+pub const PROTOCOL_ID: u64 = 0x4D43_4441_5759; // + ortak oyun saati (Time)
 pub const DEFAULT_PORT: u16 = 5000;
 pub const MAX_CLIENTS: usize = 16;
 pub const MAX_NAME_CHARS: usize = 16;
@@ -440,6 +440,31 @@ pub enum Msg {
     /// Istemci -> host: bu hayvana vurdum. Host bekleme suresi ve erimi
     /// KENDI tablosuyla dogrular; hasari host uygular.
     AttackMob { id: u64 },
+    /// Sunucu (host / dedicated) -> istemci: oyun saati ve gun. Herkesin saati
+    /// sunucununkine esitlenir (baglaninca + saniyede bir, guvenilmez kanal).
+    /// Istemciden gelirse yok sayilir.
+    Time { hour: f32, day: u32 },
+}
+
+/// Bir oyun gunu kac saat (oyundaki daytime::HOURS_PER_DAY ile ayni)
+pub const CLOCK_HOURS_PER_DAY: f32 = 20.0;
+/// Gercek bir saniyede ilerleyen oyun saati (bir gun 60 dakika)
+pub const CLOCK_HOURS_PER_SECOND: f32 = CLOCK_HOURS_PER_DAY / 3600.0;
+/// Sunucu saatini bu aralikla (ms) herkese yollar
+pub const TIME_SYNC_INTERVAL_MS: u64 = 1000;
+
+/// Gelen saat gecerli mi (sonlu, 0..CLOCK_HOURS_PER_DAY)?
+pub fn valid_clock(hour: f32) -> bool {
+    hour.is_finite() && (0.0..CLOCK_HOURS_PER_DAY).contains(&hour)
+}
+
+/// Saati ilerletir; gun donerse gun sayaci artar (dedicated sunucu icin)
+pub fn advance_clock(hour: &mut f32, day: &mut u32, dt: f32) {
+    *hour += dt * CLOCK_HOURS_PER_SECOND;
+    while *hour >= CLOCK_HOURS_PER_DAY {
+        *hour -= CLOCK_HOURS_PER_DAY;
+        *day = day.saturating_add(1);
+    }
 }
 
 pub fn encode(msg: &Msg) -> Vec<u8> {
@@ -942,6 +967,11 @@ mod tests {
             other => panic!("{:?}", other),
         }
         assert!(matches!(decode(&encode(&Msg::Heartbeat)), Some(Msg::Heartbeat)));
+        assert!(matches!(decode(&encode(&Msg::Time { hour: 3.5, day: 7 })), Some(Msg::Time { day: 7, .. })));
+        assert!(valid_clock(0.0) && !valid_clock(20.0) && !valid_clock(f32::NAN));
+        let (mut h, mut d) = (19.99, 1);
+        advance_clock(&mut h, &mut d, 10.0);
+        assert!(d == 2 && valid_clock(h));
     }
 
     #[test]

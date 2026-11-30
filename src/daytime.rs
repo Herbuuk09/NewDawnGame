@@ -11,7 +11,7 @@
 use macroquad::prelude::*;
 
 /// Bir gundeki saat sayisi
-pub const HOURS_PER_DAY: f32 = 20.0;
+pub const HOURS_PER_DAY: f32 = crate::protocol::CLOCK_HOURS_PER_DAY;
 /// Gunduzun bittigi / gecenin basladigi saat
 pub const NIGHT_START: f32 = 10.0;
 /// Gercek saniye basina oyun saati (20 saat / 3600 sn)

@@ -100,6 +100,8 @@ pub mod tips {
         Performansa etkisi yok denecek kadar azdır.";
     pub const FOV: &str = "Dikey görüş açısı (derece). Geniş açı ekranda daha çok alan gösterir, \
         kenarlarda görüntü daha çok gerilir. Koşarken biraz genişler.";
+    pub const FONT: &str = "Oyundaki yazıların fontu. Tıklayınca sıradakine geçer. Bilgisayarındaki yaygın \
+        fontlar ve oyun klasöründeki fonts klasörüne koyduğun .ttf dosyaları listelenir.";
     pub const PACK: &str = "Resource pack: blokların ve eşyaların dokuları. Tıklayınca bu paket yüklenir.";
     pub const VOICE_VOLUME: &str = "Sesli sohbette diğer oyuncuların ses seviyesi (yüzde). \
         Yakındakiler tam, uzaktakiler daha kısık duyulur ama hiçbir zaman tamamen susmaz.";
@@ -114,7 +116,7 @@ pub mod tips {
         "Zıplar. Suda yukarı yüzer, uçarken yükselir.",
         "Eğilir: yavaş yürür ve kenardan düşmezsin. Uçarken alçalır.",
         "İleri giderken basılı tutunca koşar; görüş açısı biraz genişler.",
-        "Elindeki eşyadan birini yere atar. Basılı tutunca hızlıca birer birer atar.",
+        "Elindeki eşyadan birini yere atar. Basılı tutunca hızlıca birer birer atar. Ctrl ile basınca yığının tamamını atar.",
     ];
     /// Her tus ipucunun sonuna eklenir
     pub const BINDING_HOW: &str = " Değiştirmek için tıkla, sonra yeni tuşa bas (ESC atanamaz).";
@@ -125,7 +127,7 @@ pub mod tips {
         let mut v = vec![
             VIEW_DISTANCE, LOD, LOD_DISTANCE, LOD_DISTANCE_OFF, FPS_LIMIT, DISPLAY_MODE, RESOLUTION,
             GRAPHICS_QUALITY, ANTI_ALIASING, MIPMAP, VSYNC, CULLING_TAB, FRUSTUM, BACKFACE, OCCLUSION, CHUNK_LOADING,
-            PARTICLES, LEAF_QUALITY, WATER_QUALITY, FOV, PACK, BINDING_HOW, VOICE_VOLUME,
+            PARTICLES, LEAF_QUALITY, WATER_QUALITY, FOV, FONT, PACK, BINDING_HOW, VOICE_VOLUME,
             MIC_SENSITIVITY,
         ];
         v.extend(BINDINGS);
@@ -304,7 +306,7 @@ mod tests {
     #[test]
     fn every_tooltip_is_non_empty_and_renderable() {
         let all = tips::all();
-        assert_eq!(all.len(), 32);
+        assert_eq!(all.len(), 33);
         for tip in all {
             assert!(!tip.trim().is_empty());
             // Her harf oyun fontunda olmali (yoksa kutu cizilir)

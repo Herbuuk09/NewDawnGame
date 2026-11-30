@@ -42,7 +42,7 @@ use blocks::*;
 use character::{
     draw_character, draw_first_person_hand, draw_held_item, Animator, Look, Pose, RemoteAvatar,
 };
-use chat::{Chat, Command, Submitted};
+use chat::{Chat, Command, Submitted, TpTarget};
 use diagnostics::*;
 use display::*;
 use multiplayer::*;

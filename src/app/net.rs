@@ -217,6 +217,9 @@ impl App {
         let Some(session) = self.net.session.as_mut() else {
             return;
         };
+        if session.is_host() {
+            session.set_clock(self.game.world.time_of_day, self.game.world.day);
+        }
         // Yeni gelen oyuncuya dunyadaki tum degisiklikler gonderilir.
         let world = &self.game.world;
         let result = session.tick_events(|| world.modified_chunks());
@@ -326,6 +329,11 @@ impl App {
             }
             NetEvent::Hurt { amount, from, dir } => self.apply_hurt(amount, from, dir),
             NetEvent::Pvp { on } => self.game.pvp = on,
+            // Sunucunun saati gecerli: gun ve gokyuzu herkeste ayni
+            NetEvent::Time { hour, day } => {
+                self.game.world.time_of_day = hour;
+                self.game.world.day = day;
+            }
             NetEvent::Voice { id, seq, data } if id != local_id => self.receive_voice(id, seq, &data),
             NetEvent::Voice { .. } => {}
             NetEvent::ItemRemove { eid } => {

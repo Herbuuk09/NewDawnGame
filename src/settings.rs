@@ -43,6 +43,8 @@ pub struct Settings {
     pub occlusion_culling: bool,
     pub dlss_mode: usize,
     pub selected_pack: String,
+    /// Arayuz fontu (theme::font_choices adlarindan biri)
+    pub font: String,
     /// Gorus acisi (dikey, derece)
     pub fov: f32,
     pub forward: KeyCode,
@@ -91,6 +93,7 @@ impl Settings {
             occlusion_culling: false,
             dlss_mode: 0,
             selected_pack: "Default".to_string(),
+            font: crate::theme::DEFAULT_FONT.to_string(),
             fov: DEFAULT_FOV,
             forward: KeyCode::W,
             backward: KeyCode::S,
@@ -202,6 +205,7 @@ impl Settings {
                             }
                         }
                         "selected_pack" => s.selected_pack = v.to_string(),
+                        "font" if !v.is_empty() => s.font = v.to_string(),
                         "fov" => {
                             if let Ok(f) = v.parse::<f32>() {
                                 if f.is_finite() {
@@ -359,8 +363,8 @@ impl Settings {
             self.voice_volume, self.mic_sensitivity, self.entity_distance
         ));
         text.push_str(&format!(
-            "anti_aliasing={}\nmipmap={}\n",
-            self.anti_aliasing, self.mipmap
+            "anti_aliasing={}\nmipmap={}\nfont={}\n",
+            self.anti_aliasing, self.mipmap, self.font
         ));
         let _ = std::fs::write(Settings::path(), text);
     }

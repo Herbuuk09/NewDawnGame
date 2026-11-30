@@ -76,6 +76,7 @@ pub struct Stack {
     pub count: u32,
 }
 
+#[derive(Clone)]
 pub struct Inventory {
     pub slots: [Option<Stack>; INVENTORY_SLOTS],
     /// Envanter ekraninda farenin tuttugu yigin

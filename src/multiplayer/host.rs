@@ -48,6 +48,9 @@ pub(super) struct HostState {
     /// Host'un kendi olaylari (tick_events'te dondurulur)
     pub(super) local_events: Vec<NetEvent>,
     pub(super) last_heartbeat: Instant,
+    /// Host'un oyun saati (saat, gun): set_clock yazar, istemcilere gider
+    pub(super) clock: (f32, u32),
+    pub(super) last_time_sync: Instant,
     pub(super) last_expire: Instant,
     /// shutdown() cagrildi: artik hicbir sey gonderilmez
     pub(super) closed: bool,

@@ -71,6 +71,8 @@ pub enum NetEvent {
     /// Host: bir istemci hayvana vurdu (bekleme suresi dogrulandi). Erimi ve
     /// hasari oyun kendi hayvan tablosuyla uygular (app/mobs.rs).
     MobAttacked { attacker: u64, id: u64 },
+    /// Istemci: sunucunun oyun saati (dogrulanmis). Yerel saat buna esitlenir.
+    Time { hour: f32, day: u32 },
 }
 
 /// character.rs `Look` -> ag gorunumu
@@ -210,6 +212,8 @@ impl MultiplayerSession {
                 mob_buf: Vec::new(),
                 local_events: Vec::new(),
                 last_heartbeat: now,
+                clock: (crate::daytime::START_HOUR, 1),
+                last_time_sync: now,
                 last_expire: now,
                 closed: false,
             }),
@@ -285,6 +289,8 @@ impl MultiplayerSession {
                             pvp: host.pvp,
                         });
                         host.send_reliable(client_id, welcome);
+                        let (hour, day) = host.clock;
+                        host.send_reliable(client_id, encode(&Msg::Time { hour, day }));
                         let host_name = encode(&Msg::Name {
                             id: HOST_ID,
                             name: host.host_name.clone(),
@@ -361,6 +367,13 @@ impl MultiplayerSession {
                 host.last_heartbeat = now;
                 host.server
                     .broadcast_message(DefaultChannel::Unreliable, encode(&Msg::Heartbeat));
+            }
+            // Herkesin saati host'unkine esit kalsin
+            if now.duration_since(host.last_time_sync) >= Duration::from_millis(TIME_SYNC_INTERVAL_MS) {
+                host.last_time_sync = now;
+                let (hour, day) = host.clock;
+                host.server
+                    .broadcast_message(DefaultChannel::Unreliable, encode(&Msg::Time { hour, day }));
             }
             host.flush_queues();
             host.transport.send_packets(&mut host.server);
@@ -492,6 +505,13 @@ impl MultiplayerSession {
             state.send_reliable(&msg);
         } else if let Some(host) = self.host.as_mut() {
             host.broadcast_reliable(None, &msg);
+        }
+    }
+
+    /// Host: kendi oyun saati (her kare). Istemcilere saniyede bir gider.
+    pub fn set_clock(&mut self, hour: f32, day: u32) {
+        if let Some(host) = self.host.as_mut() {
+            host.clock = (hour, day);
         }
     }
 

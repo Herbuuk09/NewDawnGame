@@ -148,6 +148,11 @@ impl ClientState {
                 self.close(reason, events);
             }
             Msg::Heartbeat => {}
+            Msg::Time { hour, day } => {
+                if valid_clock(hour) {
+                    events.push(NetEvent::Time { hour, day });
+                }
+            }
             // Hasar PVP_DAMAGE ile sinirli (bozuk sayi tek vurusta oldurmesin)
             Msg::Hurt { amount, from, dir } => events.push(NetEvent::Hurt {
                 amount: amount.clamp(1, PVP_DAMAGE),

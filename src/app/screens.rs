@@ -247,8 +247,14 @@ impl App {
                 Some(b) if b.shot() == bench::BenchShot::Inventory => bench_preview_mouse(),
                 _ => f.mouse,
             };
+            // Surukleyerek dagitma: fare birakilmadan sonuc canli gorunur
+            let preview = g.inv_drag.as_ref().filter(|(_, slots)| slots.len() > 1).map(|(right, slots)| {
+                let mut inv = g.inventory.clone();
+                inv.distribute(slots, *right);
+                inv
+            });
             draw_inventory(
-                &g.inventory,
+                preview.as_ref().unwrap_or(&g.inventory),
                 g.selected,
                 &self.settings.player_name,
                 mouse,

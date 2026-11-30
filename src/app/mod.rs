@@ -428,6 +428,8 @@ impl App {
         mods::init();
         let scripts = ScriptHost::new();
         let settings = Settings::load();
+        crate::theme::set_font_dir(crate::paths::game_dir().join("fonts"));
+        crate::theme::set_ui_font(&settings.font);
         let mut packs = scan_resource_packs();
         if packs.is_empty() {
             packs = scan_resource_packs();

@@ -5,8 +5,12 @@
 //! ESC menusu de dunyayi dondurmaz.
 use super::*;
 
-/// Hizli erisim yuvalarinin tuslari (10. yuva 0, 11. yuva -)
-const HOTBAR_KEYS: [KeyCode; HOTBAR_SLOTS] = [
+/// Hizli erisim yuvalarinin tuslari: ilk uc yuva Z, X, C; sonrakiler 1'den
+/// baslar (4. yuva 1, 5. yuva 2 ... 11. yuva 8)
+pub(super) const HOTBAR_KEYS: [KeyCode; HOTBAR_SLOTS] = [
+    KeyCode::Z,
+    KeyCode::X,
+    KeyCode::C,
     KeyCode::Key1,
     KeyCode::Key2,
     KeyCode::Key3,
@@ -15,9 +19,6 @@ const HOTBAR_KEYS: [KeyCode; HOTBAR_SLOTS] = [
     KeyCode::Key6,
     KeyCode::Key7,
     KeyCode::Key8,
-    KeyCode::Key9,
-    KeyCode::Key0,
-    KeyCode::Minus,
 ];
 
 /// Shift + tik firin acikken: pisirilecek esya girdiye, yakit yakita gider.
@@ -63,6 +64,11 @@ fn take_from_cursor(cursor: &mut Option<Stack>, one: bool) -> Option<Stack> {
         *cursor = None;
     }
     (out.count > 0).then_some(out)
+}
+
+/// Ctrl + Q: secili yuvadaki yiginin tamami alinir. Yuva bossa None.
+fn take_stack_from_slot(inv: &mut Inventory, slot: usize) -> Option<Stack> {
+    inv.slots.get_mut(slot)?.take()
 }
 
 /// Secili yuvadan bir tane alir (Q). Yuva bossa None.
@@ -270,8 +276,27 @@ impl App {
         }
         // Q: secili yuvadan bir esya ileri atilir; basili tutunca tek tek hizli.
         // Sohbet / envanter / harita / menu acikken ya da oluyken calismaz.
+        // Ctrl + Q: secili yuvadaki yiginin tamami tek seferde atilir.
+        let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         let held = !input_blocked && is_key_down(self.settings.drop);
-        if drop_key_fires(&mut g.drop_repeat, held, f.dt) {
+        if held && ctrl {
+            if g.drop_repeat.is_none() {
+                g.drop_repeat = Some(f32::INFINITY);
+                if let Some(s) = take_stack_from_slot(&mut g.inventory, g.selected) {
+                    let (at, vel) = items::throw_from(g.player.eye(), g.player.front());
+                    items::spawn_drop_with_velocity(
+                        &mut g.dropped,
+                        self.net.session.as_mut(),
+                        at,
+                        vel,
+                        s.id,
+                        s.count,
+                        items::THROW_PICKUP_DELAY,
+                    );
+                    g.name_timer = g.name_timer.max(1.2);
+                }
+            }
+        } else if drop_key_fires(&mut g.drop_repeat, held, f.dt) {
             if let Some(id) = take_one_from_slot(&mut g.inventory, g.selected) {
                 let (at, vel) = items::throw_from(g.player.eye(), g.player.front());
                 items::spawn_drop_with_velocity(
@@ -353,7 +378,7 @@ impl App {
         // Envanter ekrani (Minecraft'taki gibi):
         //  sol / sag tik: al, birak, yarisini al, tek birak
         //  Shift + tik: hizli tasi (cubuk <-> canta, firina, firindan)
-        //  fare yuvanin ustundeyken 1-9, 0, -: o cubuk yuvasiyla yer degistir
+        //  fare yuvanin ustundeyken Z, X, C, 1-8: o cubuk yuvasiyla yer degistir
         //  elde yiginla surukle: sol esit boler, sag birer birakir
         //  cift tik: ayni esyalari ele topla
         if self.state != State::Playing || !g.inventory_open {
@@ -532,7 +557,7 @@ impl App {
                 radius: f.radius,
                 lod_enabled: self.settings.lod_enabled,
                 lod_distance: f.lod_eff,
-                detail_radius: full_detail_radius(self.gfx.scene_target.size().1, self.settings.fov),
+                detail_radius: full_detail_radius(self.gfx.scene_target.size().1, crate::settings::DEFAULT_FOV),
                 leaf_quality: self.settings.leaf_quality,
                 loading_speed: self.settings.chunk_loading,
             };
@@ -592,6 +617,13 @@ mod tests {
         assert!((13..=15).contains(&fires), "atis sayisi {fires}");
         // Birakinca sifirlanir: yeni basis hemen atar
         assert!(!drop_key_fires(&mut repeat, false, 0.016));
+        // Ctrl + Q: yiginin tamami
+        let mut inv2 = Inventory::new();
+        inv2.slots[0] = Some(Stack { id: STONE, count: 37 });
+        assert_eq!(take_stack_from_slot(&mut inv2, 0).map(|s| s.count), Some(37));
+        assert!(inv2.slots[0].is_none() && take_stack_from_slot(&mut inv2, 0).is_none());
+        assert_eq!(HOTBAR_KEYS[0], KeyCode::Z);
+        assert_eq!(HOTBAR_KEYS[3], KeyCode::Key1);
         assert!(drop_key_fires(&mut repeat, true, 0.016));
         // Cok uzun bir kare bile tek atis
         assert!(!drop_key_fires(&mut repeat, true, 0.1));

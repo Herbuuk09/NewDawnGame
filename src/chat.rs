@@ -21,6 +21,60 @@ pub enum Command {
     Survival,
     /// /time set <arg>: Some(saat) ya da gecersiz arguman (None)
     SetTime(Option<f32>),
+    /// /tp: koordinata ya da oyuncuya isinlanma (None: gecersiz kullanim)
+    Teleport(Option<TpTarget>),
+}
+
+/// Isinlanma hedefi
+#[derive(Debug, PartialEq)]
+pub enum TpTarget {
+    /// /tp x y z. Her eksen (goreli mi, deger): "~" ya da "~5" oyuncunun
+    /// bulundugu yere gore.
+    Pos([(bool, f32); 3]),
+    /// /tp <oyuncu adi>
+    Player(String),
+}
+
+impl TpTarget {
+    /// Koordinat hedefini mevcut konuma gore cozer
+    pub fn resolve(coords: [(bool, f32); 3], here: [f32; 3]) -> [f32; 3] {
+        let mut out = [0.0; 3];
+        for i in 0..3 {
+            let (rel, v) = coords[i];
+            out[i] = if rel { here[i] + v } else { v };
+        }
+        out
+    }
+}
+
+/// "12", "-4.5", "~", "~3" -> (goreli mi, deger)
+fn parse_coord(arg: &str) -> Option<(bool, f32)> {
+    let (rel, rest) = match arg.strip_prefix('~') {
+        Some(r) => (true, r),
+        None => (false, arg),
+    };
+    if rel && rest.is_empty() {
+        return Some((true, 0.0));
+    }
+    let v: f32 = rest.replace(',', ".").parse().ok()?;
+    (v.is_finite() && v.abs() < 30_000_000.0).then_some((rel, v))
+}
+
+fn parse_teleport(message: &str) -> Option<Option<TpTarget>> {
+    let mut parts = message.split_whitespace();
+    let cmd = parts.next()?.to_lowercase();
+    if cmd != "/tp" && cmd != "/teleport" && cmd != "/isinlan" && cmd != "/ışınlan" {
+        return None;
+    }
+    let args: Vec<&str> = parts.collect();
+    Some(match args.as_slice() {
+        [name] => Some(TpTarget::Player(name.to_string())),
+        [x, y, z] => match (parse_coord(x), parse_coord(y), parse_coord(z)) {
+            (Some(x), Some(y), Some(z)) => Some(TpTarget::Pos([x, y, z])),
+            _ => None,
+        },
+        _ => None,
+    })
 }
 
 impl Command {
@@ -30,6 +84,9 @@ impl Command {
         }
         if message.eq_ignore_ascii_case("/gamemode survival") {
             return Some(Command::Survival);
+        }
+        if let Some(tp) = parse_teleport(message) {
+            return Some(Command::Teleport(tp));
         }
         daytime::time_command(message).map(|arg| Command::SetTime(daytime::parse_time_arg(arg)))
     }
@@ -222,5 +279,17 @@ mod tests {
             Some(Command::SetTime(None))
         );
         assert_eq!(Command::parse("merhaba"), None);
+        assert_eq!(
+            Command::parse("/tp 10 ~ -3.5"),
+            Some(Command::Teleport(Some(TpTarget::Pos([(false, 10.0), (true, 0.0), (false, -3.5)]))))
+        );
+        assert_eq!(
+            Command::parse("/TP Ali"),
+            Some(Command::Teleport(Some(TpTarget::Player("Ali".into()))))
+        );
+        assert_eq!(Command::parse("/tp 1 2"), Some(Command::Teleport(None)));
+        assert_eq!(Command::parse("/tp 1 x 2"), Some(Command::Teleport(None)));
+        assert_eq!(Command::parse("/tpx 1"), None);
+        assert_eq!(TpTarget::resolve([(true, 2.0), (false, 64.0), (true, -1.0)], [10.0, 5.0, 3.0]), [12.0, 64.0, 2.0]);
     }
 }

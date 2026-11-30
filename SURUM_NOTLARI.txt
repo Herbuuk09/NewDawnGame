@@ -5,6 +5,21 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.9.0 ===
+
+Yeni
+- Isinlanma: /tp x y z (~ bulundugun yere gore, ornek /tp ~ 100 ~) ve /tp <oyuncu adi>.
+- Ctrl + Q: elindeki yiginin tamamini atar.
+- Envanterde esyayi tutup sol tusa basili surukleyince yuvalara esit dagitilir; dagitim surukleme sirasinda canli gorunur.
+- Hizli erisim tuslari: ilk uc yuva Z, X, C; sonraki yuvalar 1, 2, 3 ... 8.
+- Yazi tipi secimi (Ayarlar > Detay): gomulu piksel font, bilgisayardaki yaygin fontlar ve oyun klasorundeki fonts/ icine konan .ttf dosyalari.
+- Cok oyunculu: oyun saati ve gun herkeste sunucuyu acaninkiyle ayni (gokyuzu / gece-gunduz da). Saati sadece sunucuyu acan degistirebilir.
+
+Duzeltme
+- FOV ayarini degistirmek artik uzak chunk'larin detayini degistirmiyor / yeniden yuklemiyor.
+
+Not: cok oyunculu protokol degisti; herkes 0.9.0 kullanmali.
+
 === Pre-Alpha v0.8.0 ===
 
 Yeni

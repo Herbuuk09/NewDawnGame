@@ -80,8 +80,11 @@ impl App {
         let s = &self.settings;
         // Once ekran (kesilen tam detay LOD halkasina gecer), sonra RAM butcesi
         // (once ufuk kisalir).
-        let (view_eff, lod_eff) = cap_full_detail(s.view_distance, s.lod_distance, s.lod_enabled, target_size.1, s.fov);
-        let detail_r = full_detail_radius(target_size.1, s.fov);
+        // Chunk detayi oyuncunun FOV ayarindan bagimsiz: FOV degisince uzak
+        // chunk'lar yeniden kurulmaz (sabit bir referans aci kullanilir).
+        const LOD_FOV: f32 = crate::settings::DEFAULT_FOV;
+        let (view_eff, lod_eff) = cap_full_detail(s.view_distance, s.lod_distance, s.lod_enabled, target_size.1, LOD_FOV);
+        let detail_r = full_detail_radius(target_size.1, LOD_FOV);
         let (view_eff, lod_eff) = paths::ram_limited_distances(view_eff, lod_eff, s.lod_enabled, detail_r);
         let radius = view_eff + if s.lod_enabled { lod_eff } else { 0 };
 
@@ -177,6 +180,12 @@ impl App {
                 self.game.player.stop_flying();
                 self.chat.push("[Sistem] Survival moduna dönüldü.");
             }
+            Some(Submitted::Command(Command::SetTime(Some(_))))
+                if self.net.session.as_ref().is_some_and(|s| !s.is_host()) =>
+            {
+                self.chat.push("[Sistem] Saati sadece sunucuyu açan kişi değiştirebilir.");
+            }
+            Some(Submitted::Command(Command::Teleport(target))) => self.teleport(target),
             Some(Submitted::Command(Command::SetTime(Some(hour)))) => {
                 self.game.world.time_of_day = hour;
                 self.game.world.unsaved_changes = true;
@@ -211,6 +220,47 @@ impl App {
     }
 
     /// Oyunun bilmedigi komut: once /reload ve /mods, sonra mod betikleri
+    /// /tp: koordinata ya da (cok oyunculuda) baska bir oyuncunun yanina
+    fn teleport(&mut self, target: Option<TpTarget>) {
+        if !self.game.in_game || self.game.health.dead {
+            return;
+        }
+        let here = self.game.player.pos.to_array();
+        let (dest, label) = match target {
+            Some(TpTarget::Pos(coords)) => {
+                let p = TpTarget::resolve(coords, here);
+                (Some(p), format!("{:.1} {:.1} {:.1}", p[0], p[1], p[2]))
+            }
+            Some(TpTarget::Player(name)) => {
+                let found = self
+                    .net
+                    .remotes
+                    .values()
+                    .filter(|r| r.name.eq_ignore_ascii_case(&name))
+                    .find_map(|r| r.state.as_ref().filter(|s| !s.dead).map(|s| s.p));
+                match found {
+                    Some(p) => (Some(p), name),
+                    None => {
+                        self.chat.push(format!("[Sistem] Oyuncu bulunamadı: {}", name));
+                        return;
+                    }
+                }
+            }
+            None => (None, String::new()),
+        };
+        let Some(p) = dest else {
+            self.chat.push("[Sistem] Kullanım: /tp <x> <y> <z>  ya da  /tp <oyuncu>  (~ bulunduğun yere göre)");
+            return;
+        };
+        let g = &mut self.game;
+        g.player.place(vec3(p[0], p[1].clamp(-10.0, CH as f32 + 50.0), p[2]));
+        g.breaking = None;
+        self.chat.push(format!("[Sistem] Işınlanıldı: {}", label));
+        if self.net.session.is_some() {
+            self.send_player_state();
+        }
+    }
+
     fn handle_unknown_command(&mut self, message: &str) {
         let name = message.split_whitespace().next().unwrap_or("").to_lowercase();
         if name == "/reload" || name == "/yenile" {

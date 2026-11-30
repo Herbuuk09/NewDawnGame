@@ -538,6 +538,17 @@ impl SettingsScreen {
         } else if self.dragging_slider == Some(3) {
             self.dragging_slider = None;
         }
+        // Yazi tipi: tiklayinca siradaki font
+        let font_y = row(4.0) + 72.0;
+        hover.track(mouse, px, font_y, panel_w, 52.0, tips::FONT);
+        if button(&format!("Yazı tipi: {}", settings.font), px, font_y, panel_w, 52.0, mouse, clicked) {
+            let choices = crate::theme::font_choices();
+            let cur = choices.iter().position(|(n, _)| *n == settings.font);
+            let next = cur.map_or(0, |i| (i + 1) % choices.len());
+            settings.font = choices[next].0.clone();
+            crate::theme::set_ui_font(&settings.font);
+            settings.request_save();
+        }
     }
 
     /// Sekme 5: Ses (sesli sohbet)

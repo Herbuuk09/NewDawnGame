@@ -610,23 +610,110 @@ pub const UI_FONT_TTF: &[u8] = include_bytes!("../assets/fonts/PixelifySans.ttf"
 /// ayni genislikte kalir, boylece yerlesimler sigar.
 pub const FONT_SCALE: f32 = 0.85;
 
-thread_local! {
-    static UI_FONT: std::cell::OnceCell<Option<Font>> = const { std::cell::OnceCell::new() };
+/// Gomulu (varsayilan) fontun ayardaki adi
+pub const DEFAULT_FONT: &str = "Pixelify Sans";
+
+/// Windows'ta yuklu olabilen, Turkce harfleri iceren fontlar (ad, dosya).
+/// Oyunla dagitilmaz: oyuncunun bilgisayarindan okunur.
+const SYSTEM_FONTS: [(&str, &str); 9] = [
+    ("Arial", "arial.ttf"),
+    ("Segoe UI", "segoeui.ttf"),
+    ("Verdana", "verdana.ttf"),
+    ("Tahoma", "tahoma.ttf"),
+    ("Calibri", "calibri.ttf"),
+    ("Trebuchet MS", "trebuc.ttf"),
+    ("Consolas", "consola.ttf"),
+    ("Georgia", "georgia.ttf"),
+    ("Comic Sans MS", "comic.ttf"),
+];
+
+/// Oyuncunun kendi fontlarinin klasoru (oyun: <oyun klasoru>/fonts)
+static FONT_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Kendi fontlarin aranacagi klasor (bir kez ayarlanir)
+pub fn set_font_dir(dir: std::path::PathBuf) {
+    let _ = FONT_DIR.set(dir);
 }
 
-/// Fontu (ilk cagrida yukleyip) verir. Yuklenemezse None: macroquad'in
-/// varsayilan fontuna duser (Turkce harfler o zaman kutu cikar).
-fn with_font<R>(f: impl FnOnce(Option<&Font>) -> R) -> R {
-    UI_FONT.with(|cell| {
-        let font = cell.get_or_init(|| match load_ttf_font_from_bytes(UI_FONT_TTF) {
-            Ok(mut font) => {
-                // Yazilar tam piksele oturtulur; en yakin komsu = keskin piksel
-                font.set_filter(FilterMode::Nearest);
-                Some(font)
+/// Secilebilir fontlar: once gomulu font, sonra bilgisayarda bulunan sistem
+/// fontlari, sonra oyun klasorundeki `fonts/` icine konan .ttf / .otf dosyalari.
+/// (ad, dosya yolu; gomulu fontta yol yok)
+pub fn font_choices() -> Vec<(String, Option<std::path::PathBuf>)> {
+    let mut out = vec![(DEFAULT_FONT.to_string(), None)];
+    if let Some(win) = std::env::var_os("WINDIR") {
+        let dir = std::path::Path::new(&win).join("Fonts");
+        for (name, file) in SYSTEM_FONTS {
+            let path = dir.join(file);
+            if path.is_file() {
+                out.push((name.to_string(), Some(path)));
             }
-            Err(_) => None,
-        });
-        f(font.as_ref())
+        }
+    }
+    if let Some(rd) = FONT_DIR.get().and_then(|d| std::fs::read_dir(d).ok()) {
+        let mut own: Vec<(String, Option<std::path::PathBuf>)> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"))
+            })
+            .filter_map(|p| Some((p.file_stem()?.to_string_lossy().into_owned(), Some(p))))
+            .filter(|(n, _)| !out.iter().any(|(o, _)| o == n))
+            .collect();
+        own.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        out.extend(own);
+    }
+    out
+}
+
+thread_local! {
+    /// (yuklenen fontun adi, font). None: henuz yuklenmedi.
+    static UI_FONT: std::cell::RefCell<Option<(String, Option<Font>)>> = const { std::cell::RefCell::new(None) };
+    static FONT_CHOICE: std::cell::RefCell<String> = std::cell::RefCell::new(DEFAULT_FONT.to_string());
+}
+
+/// Arayuz fontunu secer (ayardaki ad). Bir sonraki yazida yuklenir; dosya
+/// okunamazsa gomulu fonta duser.
+pub fn set_ui_font(name: &str) {
+    FONT_CHOICE.with(|c| *c.borrow_mut() = name.to_string());
+}
+
+fn load_font(name: &str) -> Option<Font> {
+    let path = if name == DEFAULT_FONT {
+        None
+    } else {
+        font_choices().into_iter().find(|(n, _)| n == name).and_then(|(_, p)| p)
+    };
+    if let Some(bytes) = path.and_then(|p| std::fs::read(p).ok()) {
+        if let Ok(mut font) = load_ttf_font_from_bytes(&bytes) {
+            // Piksel olmayan fontlar yumusak (dogrusal) suzgecle daha okunur
+            font.set_filter(FilterMode::Linear);
+            return Some(font);
+        }
+    }
+    match load_ttf_font_from_bytes(UI_FONT_TTF) {
+        Ok(mut font) => {
+            // Yazilar tam piksele oturtulur; en yakin komsu = keskin piksel
+            font.set_filter(FilterMode::Nearest);
+            Some(font)
+        }
+        Err(_) => None,
+    }
+}
+
+/// Fontu (ilk cagrida / secim degisince yukleyip) verir. Yuklenemezse None:
+/// macroquad'in varsayilan fontuna duser (Turkce harfler o zaman kutu cikar).
+fn with_font<R>(f: impl FnOnce(Option<&Font>) -> R) -> R {
+    let choice = FONT_CHOICE.with(|c| c.borrow().clone());
+    UI_FONT.with(|cell| {
+        let stale = cell.borrow().as_ref().map_or(true, |(n, _)| *n != choice);
+        if stale {
+            let font = load_font(&choice);
+            *cell.borrow_mut() = Some((choice, font));
+        }
+        let b = cell.borrow();
+        f(b.as_ref().and_then(|(_, font)| font.as_ref()))
     })
 }
 

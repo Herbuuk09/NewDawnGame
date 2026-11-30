@@ -193,6 +193,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut attack_limits: HashMap<u64, RateLimiter> = HashMap::new();
     let mut last_hurt_by: HashMap<u64, (u64, Instant)> = HashMap::new();
     let mut last_heartbeat = Instant::now();
+    // Sunucunun oyun saati: herkes buna esitlenir (sabah baslar)
+    let (mut hour, mut day) = (1.0f32, 1u32);
+    let mut last_time_sync = Instant::now();
     let mut last_expire = Instant::now();
 
     let running = Arc::new(AtomicBool::new(true));
@@ -230,6 +233,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         server.send_message(client_id, DefaultChannel::ReliableOrdered, encode(msg))
                     };
                     send(&mut server, &Msg::Welcome { seed, spawn, pvp });
+                    send(&mut server, &Msg::Time { hour, day });
                     for (id, name) in &names {
                         let skin = skins.get(id).copied().unwrap_or_default();
                         send(&mut server, &Msg::Name { id: *id, name: name.clone(), skin });
@@ -465,6 +469,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for eid in items.expire(last_expire) {
                 server.broadcast_message(DefaultChannel::ReliableOrdered, encode(&Msg::ItemRemove { eid }));
             }
+        }
+        advance_clock(&mut hour, &mut day, dt.as_secs_f32());
+        if last_time_sync.elapsed() >= Duration::from_millis(TIME_SYNC_INTERVAL_MS) {
+            last_time_sync = Instant::now();
+            server.broadcast_message(DefaultChannel::Unreliable, encode(&Msg::Time { hour, day }));
         }
         if last_heartbeat.elapsed() >= Duration::from_millis(HEARTBEAT_INTERVAL_MS) {
             last_heartbeat = Instant::now();
