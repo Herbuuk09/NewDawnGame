@@ -5,6 +5,22 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.7.0 ===
+
+Yeni
+- Varlik mesafesi ayari (Ayarlar > Goruntu): hayvanlarin gorundugu ve hareket ettigi alan, 1-256 chunk.
+- Chunk sayisi ve LOD mesafesi artik 256'ya kadar cikiyor.
+- Hayvanlar dunyayla birlikte kaydedilir (hayvanlar.bin). Uzaklasinca silinmez, geri gelince yerlerinde durur.
+
+Degisen
+- Cok uzak ufuk icin yeni, daha kaba bir LOD seviyesi ve buyuk bolgeler: 256 + 256'da RAM ~4.3 GB yerine ~1 GB, FPS birkac kat yuksek.
+- Launcher'daki RAM sinirinin hesabi duzeltildi (uzak LOD chunk'larini cok pahali sayiyordu).
+- 8-32 chunk arasi ayarlarda goruntu ve performans ayni.
+
+Bilinen
+- 256 + 256'da ufuk yavas yavas (onlarca saniyede) dolar; ufkun kenari basamakli gorunebilir.
+- Cok oyunculuda istemci hayvanlari en fazla 8 chunk uzaktan gorur.
+
 === Pre-Alpha v0.6.0 ===
 
 Yeni

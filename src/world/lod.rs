@@ -32,6 +32,9 @@ struct WallSeg {
     /// Duvar duzleminin koordinati (x ya da z)
     plane: i32,
     material: u8,
+    /// Ust yuz dokusuyla cizilir (en kaba LOD'da cimen / kar yamaclar: 16'lik
+    /// hucrelerin yuksek duvarlari uzaktan toprak rengi lekeler gibi gorunmesin)
+    top_tex: bool,
     /// Ust kenar ve alt kenar
     b1: i32,
     b0: i32,
@@ -55,8 +58,8 @@ fn emit_walls(mut walls: Vec<WallSeg>, builders: &mut FastMap<(u8, u8), MeshBuil
         i += 1;
         while i < walls.len() {
             let next = walls[i];
-            let same = (next.face, next.plane, next.material, next.b1, next.b0, next.top)
-                == (seg.face, seg.plane, seg.material, seg.b1, seg.b0, seg.top);
+            let same = (next.face, next.plane, next.material, next.top_tex, next.b1, next.b0, next.top)
+                == (seg.face, seg.plane, seg.material, seg.top_tex, seg.b1, seg.b0, seg.top);
             // UV bir bayta paketlenir: emit_tops gibi en fazla 64 blok (128 yarim birim)
             if !same || next.a0 != seg.a1 || next.a1 - seg.a0 > MAX_WALL_HALF {
                 break;
@@ -94,8 +97,9 @@ fn emit_wall_piece(seg: &WallSeg, b0: i32, b1: i32, builders: &mut FastMap<(u8, 
     let top = h(seg.top);
     let shift = (top - b1).floor();
     let (v0, v1, len) = (top - b0 - shift, top - b1 - shift, a1 - a0);
+    let tex_face = if seg.top_tex { 0 } else { seg.face };
     builders
-        .entry((seg.material, seg.face))
+        .entry((seg.material, tex_face))
         .or_insert_with(MeshBuilder::new)
         .quad_uv(quad, [[len, v0], [len, v1], [0.0, v1], [0.0, v0]], shade_color(seg.face as usize));
 }
@@ -192,7 +196,7 @@ fn lod_parts(
     seed: u32,
     step: usize,
     leaf_quality: usize,
-    region: Option<(i32, i32)>,
+    region: Option<RegionKey>,
 ) -> LodParts {
     // Taramaya chunk'in en yuksek dolu katmanindan basla (512'lik dunyada bos
     // ust katmanlari her sutunda tekrar tarama)
@@ -229,9 +233,9 @@ fn lod_parts(
                 // boylece yamaclarda ve chunk sinirlarinda arkadan gokyuzu gorunmez.
                 let (xi, zi, si) = (x as i32, z as i32, step as i32);
                 for face in [2usize, 3, 4, 5] {
-                    // Komsu taraftaki kenar sutunlari (en fazla 8: en buyuk LOD adimi).
+                    // Komsu taraftaki kenar sutunlari (en fazla 16: en buyuk LOD adimi).
                     // Sabit dizi: hucre basina bellek ayirmasi yok.
-                    let mut edge_buf = [(0i32, 0i32); 8];
+                    let mut edge_buf = [(0i32, 0i32); 16];
                     for k in 0..si {
                         edge_buf[k as usize] = match face {
                             2 => (xi + si, zi + k),
@@ -245,7 +249,7 @@ fn lod_parts(
                     // Komsu chunk ayni bolgede mi (ayni adimla cizilir)
                     let same_region = region.map_or(false, |rk| {
                         let (ex, ez) = edge[0];
-                        region_of(cx + ex.div_euclid(16), cz + ez.div_euclid(16)) == rk
+                        region_contains(rk, cx + ex.div_euclid(16), cz + ez.div_euclid(16))
                     });
                     let neighbor_y = if inside || same_region {
                         // Ayni adim: komsu hucre tek bir ornekle cizilir
@@ -274,8 +278,12 @@ fn lod_parts(
                     let sub = lod_sub_block(block);
                     // Yakindaki arazi gibi katmanli: 1 blok yuzey, 3 blok alt katman,
                     // alti tas. En uzak halkada (8'lik hucre, 1.500+ blok) bu seritler
-                    // pikselden ince: tek katman.
-                    let layers: &[(i32, i32, u8)] = if step >= 8 {
+                    // pikselden ince: tek katman. En kaba LOD'da (16'lik hucre) yamac
+                    // yuzey blogunun ust dokusuyla.
+                    let far_slope = step >= 16 && sub != block;
+                    let layers: &[(i32, i32, u8)] = if far_slope {
+                        &[(i32::MIN, top2, block)]
+                    } else if step >= 8 {
                         &[(i32::MIN, top2, sub)]
                     } else {
                         &[(top2 - 2, top2, block), (top2 - 8, top2 - 2, sub), (i32::MIN, top2 - 8, STONE)]
@@ -296,6 +304,7 @@ fn lod_parts(
                             face: face as u8,
                             plane,
                             material,
+                            top_tex: far_slope,
                             b1,
                             b0,
                             top: top2,
@@ -377,13 +386,14 @@ fn lod_parts(
     }
 }
 
-/// Bolgenin 64 chunk'i tek geometri olarak. Ust yuzeyler ve duvarlar bolge
+/// Bolgenin butun chunk'lari (64 ya da buyuk bolgede 1024) tek geometri olarak. Ust yuzeyler ve duvarlar bolge
 /// genelinde birlestirilir: chunk sinirlari mesh'te iz birakmaz (bir okyanus
 /// 16 blokluk karelere bolunmez).
 pub(super) fn build_region(job: &RegionJob) -> (PackedGeometry, i32) {
-    let step = LOD_STEPS[(job.lod as usize).clamp(1, 3)];
+    let step = LOD_STEPS[(job.lod as usize).clamp(1, MAX_LOD as usize)];
     let n = 16 / step;
-    let size = REGION as usize * n;
+    let span = region_span(job.rk);
+    let size = span as usize * n;
     let mut tops: Vec<Option<(i32, u8)>> = vec![None; size * size];
     let mut walls: Vec<WallSeg> = Vec::new();
     let mut builders: FastMap<(u8, u8), MeshBuilder> = FastMap::default();
@@ -394,8 +404,8 @@ pub(super) fn build_region(job: &RegionJob) -> (PackedGeometry, i32) {
             .find(|(k, _)| *k == (cx, cz))
             .and_then(|(_, rle)| rle_decode_chunk(rle));
         let parts = lod_parts(blocks.as_deref(), cx, cz, job.seed, step, job.leaf_quality, Some(job.rk));
-        let ox = (cx - job.rk.0 * REGION) as usize * n;
-        let oz = (cz - job.rk.1 * REGION) as usize * n;
+        let ox = (cx - job.rk.0 * span) as usize * n;
+        let oz = (cz - job.rk.1 * span) as usize * n;
         for row in 0..n {
             let dst = (oz + row) * size + ox;
             tops[dst..dst + n].copy_from_slice(&parts.tops[row * n..row * n + n]);
@@ -407,7 +417,7 @@ pub(super) fn build_region(job: &RegionJob) -> (PackedGeometry, i32) {
     }
     let mut water = MeshBuilder::new();
     emit_walls(walls, &mut builders);
-    let origin = (job.rk.0 * REGION * 16, job.rk.1 * REGION * 16);
+    let origin = (job.rk.0 * span * 16, job.rk.1 * span * 16);
     emit_tops(&mut tops, size, origin, step, &mut builders, &mut water);
     let geometry = pack_geometry(MeshOutput {
         opaque: finish_builders(builders, false),
@@ -430,7 +440,7 @@ mod tests {
 
     #[test]
     fn lod_walls_merge_only_when_contiguous_and_equal() {
-        let seg = |a0: i32, b0: i32| WallSeg { face: 2, plane: 9, material: STONE, b1: 21, b0, top: 21, a0, a1: a0 + 4 };
+        let seg = |a0: i32, b0: i32| WallSeg { face: 2, plane: 9, material: STONE, top_tex: false, b1: 21, b0, top: 21, a0, a1: a0 + 4 };
         // Bitisik ve ayni: tek dortgen, u = toplam uzunluk (2 + 2 blok)
         let mut builders = FastMap::default();
         emit_walls(vec![seg(4, 1), seg(0, 1)], &mut builders);
@@ -447,7 +457,7 @@ mod tests {
     fn lod_walls_merge_is_capped_at_64_blocks() {
         // 100 bitisik ayni parca (her biri 2 blok) = 200 blok: 64 + 64 + 64 + 8
         let walls: Vec<WallSeg> = (0..100)
-            .map(|k| WallSeg { face: 2, plane: 9, material: STONE, b1: 21, b0: 1, top: 21, a0: k * 4, a1: k * 4 + 4 })
+            .map(|k| WallSeg { face: 2, plane: 9, material: STONE, top_tex: false, b1: 21, b0: 1, top: 21, a0: k * 4, a1: k * 4 + 4 })
             .collect();
         let mut builders = FastMap::default();
         emit_walls(walls, &mut builders);
@@ -464,12 +474,19 @@ mod tests {
 
     #[test]
     fn region_geometry_and_distances() {
-        assert_eq!(region_of(-1, 8), (-1, 1));
-        assert_eq!(region_chunks((1, -1)).count(), 64);
-        assert!(region_chunks((1, -1)).all(|c| region_of(c.0, c.1) == (1, -1)));
+        assert_eq!(region_of(-1, 8), (-1, 1, 0));
+        assert_eq!(big_region_of(-1, 40), (-1, 1, 1));
+        assert_eq!(region_parent((-1, 5, 0)), (-1, 1, 1));
+        assert_eq!(region_children((1, 0, 1)).count(), 16);
+        assert!(region_children((1, -1, 1)).all(|k| region_parent(k) == (1, -1, 1)));
+        assert_eq!(region_chunks((0, 0, 1)).count(), 1024);
+        assert_eq!(region_chunks((1, -1, 0)).count(), 64);
+        assert!(region_chunks((1, -1, 0)).all(|c| region_of(c.0, c.1) == (1, -1, 0)));
+        assert!(region_chunks((1, -1, 1)).all(|c| big_region_of(c.0, c.1) == (1, -1, 1)));
         // Oyuncu bolgenin icindeyse en yakin uzaklik 0, yanindaysa 1
-        assert_eq!(region_near_d2((0, 0), 3, 3), 0);
-        assert_eq!(region_near_d2((1, 0), 7, 3), 1);
+        assert_eq!(region_near_d2((0, 0, 0), 3, 3), 0);
+        assert_eq!(region_near_d2((1, 0, 0), 7, 3), 1);
+        assert_eq!(region_near_d2((1, 0, 1), 7, 3), 25 * 25);
         // 64 chunk tek geometride; degistirilmis chunk kayittan cizilir
         let mut blocks = gen_chunk_data(8, 0, 5).blocks;
         // Dev bir direk (dunyanin tepesine kadar), en kaba LOD'un ornekledigi
@@ -481,7 +498,7 @@ mod tests {
         let job = RegionJob {
             world_id: 0,
             seed: 5,
-            rk: (1, 0),
+            rk: (1, 0, 0),
             version: 1,
             lod: 3,
             leaf_quality: 1,
@@ -493,6 +510,18 @@ mod tests {
         assert!(max_y >= CH - 1, "degistirilmis chunk'taki direk bolge mesh'inde olmali");
         // 500 blokluk duvar parcalara bolunur: hicbir UV bayttan tasmaz
         assert!(geom.vertices.iter().all(|v| v.tex[0] > 0 && v.tex[0] < 255 && v.tex[1] > 0 && v.tex[1] < 255));
+        // Buyuk bolge (32 x 32 chunk, 16'lik hucre): ayni direk, UV yine baytta
+        // (16'lik hucre chunk'in ortasini (8, 8) ornekler)
+        for y in 0..CH {
+            blocks[idx(8, y, 8)] = PLANKS;
+        }
+        let big = RegionJob { rk: (0, 0, 1), lod: MAX_LOD, modified: vec![((8, 0), rle_encode(&blocks))], ..job };
+        let (geom, max_y) = build_region(&big);
+        assert!(!geom.is_empty());
+        assert!(max_y >= CH - 1, "buyuk bolge degistirilmis chunk'i da cizer");
+        assert!(geom.vertices.iter().all(|v| v.tex[0] > 0 && v.tex[0] < 255 && v.tex[1] > 0 && v.tex[1] < 255));
+        // Buyuk bolgenin kaplami: tam ortasindaki bir chunk'in 16'lik hucresi
+        assert!(geom.vertices.iter().all(|v| v.pos[0] > -20.0 && v.pos[0] < 32.0 * 16.0 + 20.0));
     }
 
     /// Elle: bolge geometrisinin dagilimi (ust yuzey / duvar / agac)
@@ -500,11 +529,11 @@ mod tests {
     #[test]
     #[ignore]
     fn region_breakdown() {
-        for lod in 1..=3usize {
+        for lod in 1..=MAX_LOD as usize {
             let step = LOD_STEPS[lod];
             let (mut tops_v, mut walls_v, mut trees_v) = (0, 0, 0);
             for r in 0..6 {
-                let rk = (r * 3 - 7, r * 2 + 4);
+                let rk = (r * 3 - 7, r * 2 + 4, 0);
                 let n = 16 / step;
                 let size = REGION as usize * n;
                 let mut tops = vec![None; size * size];
@@ -534,7 +563,7 @@ mod tests {
     #[test]
     #[ignore]
     fn lod_mesh_timing() {
-        for step in [2usize, 4, 8] {
+        for step in [2usize, 4, 8, 16] {
             let started = std::time::Instant::now();
             let mut verts = 0;
             for i in 0..200 {

@@ -1,6 +1,6 @@
 use super::{
-    MAX_FPS_LIMIT, MAX_LOD_DISTANCE, MAX_VIEW_DISTANCE, MIN_FPS_LIMIT, MIN_LOD_DISTANCE,
-    MIN_VIEW_DISTANCE,
+    MAX_ENTITY_DISTANCE, MAX_FPS_LIMIT, MAX_LOD_DISTANCE, MAX_VIEW_DISTANCE, MIN_ENTITY_DISTANCE,
+    MIN_FPS_LIMIT, MIN_LOD_DISTANCE, MIN_VIEW_DISTANCE,
 };
 use macroquad::prelude::*;
 use std::path::PathBuf;
@@ -27,6 +27,8 @@ pub struct Settings {
     pub vsync: bool,
     pub fps_limit: u32,
     pub view_distance: i32,
+    /// Hayvanlarin cizildigi / islendigi yaricap (chunk)
+    pub entity_distance: i32,
     pub chunk_loading: usize,
     pub particles: bool,
     pub leaf_quality: usize,
@@ -72,6 +74,7 @@ impl Settings {
             vsync: false,
             fps_limit: 60,
             view_distance: 8,
+            entity_distance: 8,
             chunk_loading: 1,
             particles: true,
             leaf_quality: 1,
@@ -129,6 +132,11 @@ impl Settings {
                                 } else {
                                     n.clamp(MIN_FPS_LIMIT, MAX_FPS_LIMIT)
                                 };
+                            }
+                        }
+                        "entity_distance" => {
+                            if let Ok(n) = v.parse::<i32>() {
+                                s.entity_distance = n.clamp(MIN_ENTITY_DISTANCE, MAX_ENTITY_DISTANCE);
                             }
                         }
                         "view_distance" => {
@@ -327,8 +335,8 @@ impl Settings {
             key_name(self.drop)
         ));
         text.push_str(&format!(
-            "voice_volume={}\nmic_sensitivity={}\n",
-            self.voice_volume, self.mic_sensitivity
+            "voice_volume={}\nmic_sensitivity={}\nentity_distance={}\n",
+            self.voice_volume, self.mic_sensitivity, self.entity_distance
         ));
         let _ = std::fs::write(Settings::path(), text);
     }

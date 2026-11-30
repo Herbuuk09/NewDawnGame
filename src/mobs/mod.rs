@@ -9,12 +9,22 @@ use crate::character::ModelBuilder;
 use crate::protocol::{MobSnap, MOB_COW, MOB_FLAG_DYING, MOB_FLAG_HURT, MOB_SHEEP};
 use crate::world::World;
 use macroquad::prelude::*;
+use std::collections::HashMap;
 
 mod ai;
 mod render;
+mod save;
 mod spawn;
+mod store;
+
+use store::REFRESH_INTERVAL;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_save;
+
+pub use save::{decode as decode_saved, SavedMob, ANIMALS_FILE};
+pub use store::StoredMob;
 
 /// Vurulunca kizarma suresi (sn)
 pub const HURT_TIME: f32 = 0.35;
@@ -22,6 +32,8 @@ pub const HURT_TIME: f32 = 0.35;
 pub const DEATH_TIME: f32 = 0.6;
 /// Tanri modunda tek vurusta oldurur
 pub const GOD_DAMAGE: i32 = 100;
+/// Varsayilan varlik mesafesi (blok): 8 chunk
+pub const DEFAULT_ACTIVE_RADIUS: f32 = 128.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MobKind {
@@ -184,7 +196,18 @@ pub struct Corpse {
 }
 
 pub struct Mobs {
+    /// Etkin (simule edilen, cizilen) hayvanlar; host'ta yakindan uzaga sirali
     pub list: Vec<Mob>,
+    /// Saklanan hayvanlar (chunk'a gore): simule edilmez, cizilmez, kaydedilir
+    stored: HashMap<(i32, i32), Vec<StoredMob>>,
+    stored_count: usize,
+    /// Varlik mesafesi (blok, yatay): hayvanlar oyunculara bu kadar yakinsa
+    /// etkin, kameraya bu kadar yakinsa cizilir (Settings.entity_distance * 16)
+    pub active_radius: f32,
+    /// Etkin / saklanan ayriminin yenilenmesine kalan sure (sn)
+    refresh_timer: f32,
+    /// Kayitta yazilacak bir degisiklik oldu (dogma, olum, vurulma)
+    dirty: bool,
     next_id: u64,
     rng: u32,
     /// Sonraki dogurma denemesine kalan sure (sn)
@@ -203,6 +226,9 @@ pub struct Mobs {
     pub players_buf: Vec<Vec3>,
     pub snaps_buf: Vec<MobSnap>,
     corpses: Vec<Corpse>,
+    /// refresh_active tamponlari
+    cand_buf: Vec<(f32, (i32, i32), usize)>,
+    d2_buf: Vec<f32>,
     builder: ModelBuilder,
 }
 
@@ -210,6 +236,11 @@ impl Mobs {
     pub fn new() -> Mobs {
         Mobs {
             list: Vec::new(),
+            stored: HashMap::new(),
+            stored_count: 0,
+            active_radius: DEFAULT_ACTIVE_RADIUS,
+            refresh_timer: 0.0,
+            dirty: false,
             next_id: 1,
             rng: 0x2545_F491,
             spawn_timer: 1.0,
@@ -221,17 +252,33 @@ impl Mobs {
             players_buf: Vec::new(),
             snaps_buf: Vec::new(),
             corpses: Vec::new(),
+            cand_buf: Vec::new(),
+            d2_buf: Vec::new(),
             builder: ModelBuilder::new(),
         }
     }
 
-    /// Dunyadan cikis / yeni dunya: tum hayvanlar silinir
+    /// Dunyadan cikis / yeni dunya: tum hayvanlar (saklananlar dahil) silinir
     pub fn clear(&mut self) {
         self.list.clear();
+        self.stored.clear();
+        self.stored_count = 0;
+        self.refresh_timer = 0.0;
+        self.dirty = false;
         self.corpses.clear();
         self.pending_kill = None;
         self.spawn_timer = 1.0;
         self.snap_timer = 0.0;
+    }
+
+    /// Kayitta yazilacak degisiklik olduysa true doner ve bayragi sifirlar
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
+    }
+
+    /// Varlik mesafesi (chunk) -> etkinlik / cizim yaricapi (blok)
+    pub fn set_entity_distance(&mut self, chunks: i32) {
+        self.active_radius = (chunks.max(1) * 16) as f32;
     }
 
     /// Dunya degistiyse (baska World nesnesi) eski hayvanlari sil
@@ -266,6 +313,7 @@ impl Mobs {
         let mut mob = Mob::new(id, kind, pos, yaw);
         mob.ai_timer = self.rand_range(0.5, 3.0);
         self.list.push(mob);
+        self.dirty = true;
         id
     }
 
@@ -279,6 +327,7 @@ impl Mobs {
         };
         m.hp -= damage.max(1);
         m.hurt_flash = HURT_TIME;
+        self.dirty = true;
         let mut away = m.pos - from;
         away.y = 0.0;
         let away = away.normalize_or_zero();
@@ -327,7 +376,7 @@ impl Mobs {
         self.corpses.pop()
     }
 
-    /// Host / tek oyunculu: yapay zeka, fizik, dogma ve uzaklasani silme.
+    /// Host / tek oyunculu: yapay zeka, fizik, dogma ve etkin / saklanan ayrimi.
     /// `players`: oyuncularin ayak konumlari (yerel oyuncu dahil).
     pub fn tick(&mut self, world: &World, dt: f32, players: &[Vec3], allow_spawn: bool) {
         let dt = dt.min(0.1);
@@ -337,6 +386,7 @@ impl Mobs {
         }
         // Devrilmesi biten: listeden cikar, et dusurulsun
         let corpses = &mut self.corpses;
+        let before = corpses.len();
         self.list.retain(|m| match m.death_timer {
             Some(t) if t >= DEATH_TIME => {
                 corpses.push(Corpse { kind: m.kind, pos: m.pos, killed_by_local: m.killed_by_local });
@@ -344,7 +394,14 @@ impl Mobs {
             }
             _ => true,
         });
-        spawn::despawn_far(&mut self.list, players);
+        if self.corpses.len() != before {
+            self.dirty = true;
+        }
+        self.refresh_timer -= dt;
+        if self.refresh_timer <= 0.0 {
+            self.refresh_timer = REFRESH_INTERVAL;
+            self.refresh_active(world, players);
+        }
         if allow_spawn {
             self.spawn_timer -= dt;
             if self.spawn_timer <= 0.0 {

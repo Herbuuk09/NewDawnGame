@@ -21,6 +21,8 @@ impl App {
     pub(super) fn tick_mobs(&mut self, f: &mut Frame) {
         let g = &mut self.game;
         g.mobs.bind_world(g.world.id);
+        // Varlik mesafesi: etkinlik (host'ta tum oyuncularin cevresi) ve cizim
+        g.mobs.set_entity_distance(self.settings.entity_distance);
         if !self.world_ticking(f) {
             return;
         }
@@ -38,6 +40,10 @@ impl App {
         let allow_spawn = self.bench.is_none();
         g.mobs.tick(&g.world, f.dt, &players, allow_spawn);
         g.mobs.players_buf = players;
+        // Dogma / olum / vurulma kayda yazilsin (yurumek kayit istemez)
+        if g.mobs.take_dirty() {
+            g.world.unsaved_changes = true;
+        }
         // Devrilmesi biten hayvanlar: cig et (tek oyunculu yerel, host'ta ag esyasi)
         while let Some(c) = g.mobs.pop_corpse() {
             let count = g.mobs.roll_meat(c.kind);

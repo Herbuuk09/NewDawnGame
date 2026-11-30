@@ -61,6 +61,7 @@ pub mod tips {
         ama tam detaylı chunk eklemekten çok daha ucuzdur.";
     pub const LOD_DISTANCE_OFF: &str = "LOD mesafesi: tam detaylı alanın dışına eklenen düşük detaylı chunk sayısı. \
         LOD kapalı olduğu için şu an kullanılmıyor.";
+    pub const ENTITY_DISTANCE: &str = "Hayvanların görüldüğü ve hareket ettiği alanın yarıçapı, chunk cinsinden (1 chunk = 16 blok).         Hayvanlar sadece yüklü chunk'larda bulunur. Yüksek değer daha çok hayvanı işler ve çizer; FPS düşebilir.";
     pub const FPS_LIMIT: &str = "Saniyedeki en fazla kare sayısı. En sağa çekilince Sınırsız olur. \
         Düşük sınır ekran kartı ve işlemci yükünü, ısınmayı ve pil tüketimini azaltır.";
     pub const DISPLAY_MODE: &str = "Tam ekran: ekranı tamamen kaplar. \

@@ -138,13 +138,13 @@ pub struct MeshJob {
     pub(super) source: MeshSource,
 }
 
-/// Uzak arazi bolgesi: 64 chunk'in en kaba LOD mesh'i tek geometride
+/// Uzak arazi bolgesi: bolgenin butun chunk'larinin LOD mesh'i tek geometride
 pub struct RegionJob {
     pub(super) world_id: u32,
     pub(super) seed: u32,
-    pub(super) rk: (i32, i32),
+    pub(super) rk: RegionKey,
     pub(super) version: u32,
-    /// Detay seviyesi 1..3 (LOD adimi 2 / 4 / 8 blok)
+    /// Detay seviyesi 1..MAX_LOD (LOD adimi 2 / 4 / 8 / 16 blok)
     pub(super) lod: u8,
     pub(super) leaf_quality: usize,
     /// Oyuncunun degistirdigi chunk'lar (RLE); digerleri seed'den
@@ -177,7 +177,7 @@ pub(super) enum JobResult {
     },
     Region {
         world_id: u32,
-        rk: (i32, i32),
+        rk: RegionKey,
         version: u32,
         lod: u8,
         output: PackedGeometry,
@@ -224,7 +224,7 @@ pub(super) fn run_job(job: Job) -> JobResult {
                         MeshSource::Blocks(b) => Some(b.as_slice()),
                         _ => None,
                     };
-                    let step = LOD_STEPS[(lod as usize).clamp(1, 3)];
+                    let step = LOD_STEPS[(lod as usize).clamp(1, MAX_LOD as usize)];
                     let output = build_lod_mesh(blocks, job.cx, job.cz, job.seed, step, job.leaf_quality);
                     let bounds = match blocks {
                         Some(b) => chunk_bounds(b),

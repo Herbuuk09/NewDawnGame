@@ -123,6 +123,7 @@ impl App {
                 g.play_secs = 0.0;
                 g.god_mode = god_mode;
                 g.pvp = true;
+                g.mobs.load_saved(g.world.id, Vec::new());
             }
             PendingLoad::Existing(save) => {
                 g.loading_new = false;
@@ -133,6 +134,8 @@ impl App {
                         g.god_mode = loaded.god_mode;
                         g.pvp = loaded.pvp;
                         start_player = loaded.player;
+                        // Hayvanlar yeni World'e baglanir: bind_world silmez
+                        g.mobs.load_saved(g.world.id, loaded.animals);
                         g.world_info = SaveInfo {
                             folder: save.folder.clone(),
                             name: save.name.clone(),

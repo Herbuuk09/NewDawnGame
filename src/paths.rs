@@ -21,7 +21,8 @@ pub struct LaunchArgs {
 }
 
 /// `--bench <sn> --bench-out <dosya> [--bench-view N] [--bench-lod N] [--bench-quality 0..2]
-/// [--bench-shot world|inventory|back|front|settings|outline] [--bench-survival]`
+/// [--bench-shot world|inventory|back|front|settings|outline] [--bench-survival]
+/// [--bench-shot-at <sn>]`
 /// Sabit bir dunyada sabit bir rotada ucar, FPS ve RAM'i dosyaya yazip cikar.
 /// Hicbir sey kaydetmez (ayar, dunya, logo).
 #[derive(Clone)]
@@ -46,6 +47,9 @@ pub struct BenchArgs {
     /// Ayri bayrak: BenchShot'a yeni deger eklemek app/gameplay.rs'deki
     /// eksiksiz `match`i bozardi; gorunum birinci sahis dunyadir.
     pub outline: bool,
+    /// `--bench-shot-at <sn>`: ekran goruntusunun alinacagi saniye (uzak arazinin
+    /// yuklenmesini beklemek icin; varsayilan isinma icinde)
+    pub shot_at: Option<f32>,
 }
 
 /// Olcumde ekran goruntusunun neyi gosterecegi (gorsel kontrol)
@@ -96,6 +100,7 @@ pub fn launch_args() -> &'static LaunchArgs {
             shot: BenchShot::World,
             survival: false,
             outline: false,
+            shot_at: None,
         };
         let mut it = std::env::args().skip(1);
         while let Some(arg) = it.next() {
@@ -135,6 +140,7 @@ pub fn launch_args() -> &'static LaunchArgs {
                 "--bench-map" => bench.map = true,
                 "--bench-structure" => bench.structure = true,
                 "--bench-survival" => bench.survival = true,
+                "--bench-shot-at" => bench.shot_at = it.next().and_then(|v| v.parse::<f32>().ok()),
                 "--bench-shot" => {
                     match it.next() {
                         Some(v) if v.trim().eq_ignore_ascii_case("outline") => {
@@ -193,24 +199,60 @@ pub fn game_dir() -> PathBuf {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
 }
 
-/// RAM butcesine gore tam detay ve LOD yaricapini sinirlar.
-/// Tahmin: tam detayli chunk ~0.5 MB (blok + mesh), LOD chunk ~0.08 MB.
-pub fn ram_limited_distances(view: i32, lod: i32, lod_enabled: bool) -> (i32, i32) {
-    let Some(ram) = launch_args().ram_mb else {
-        return (view, lod);
-    };
+/// RAM butcesine gore tam detay ve LOD yaricapini sinirlar. `cap_full_detail`
+/// SONRASI cagrilir: tam detay zaten ekranla sinirli, butce once ufku (LOD) kisar.
+pub fn ram_limited_distances(view: i32, lod: i32, lod_enabled: bool, detail_r: i32) -> (i32, i32) {
+    match launch_args().ram_mb {
+        Some(ram) => fit_to_ram(view, lod, lod_enabled, detail_r, ram),
+        None => (view, lod),
+    }
+}
+
+/// Tahmini bellek (MB): tam detay chunk ~0.3 MB (mesh + yakinda blok verisi),
+/// LOD chunk'i seviyesine gore (bolge mesh'i + surucunun kopyasi; olculen:
+/// 64 + 64 ~220 MB, 256 + 256 ~590 MB halka). Her LOD seviyesinde hucre 4 kat
+/// buyur, chunk basina geometri kabaca 3-4 kat azalir.
+pub fn ram_cost_mb(view: i32, lod: i32, lod_enabled: bool, detail_r: i32) -> f32 {
+    const LOD_MB: [f32; 5] = [0.3, 0.02, 0.006, 0.002, 0.0004];
+    let full = std::f32::consts::PI * ((view + 3) * (view + 3)) as f32 * LOD_MB[0];
+    if !lod_enabled {
+        return full;
+    }
+    // Halka 1 chunk kalinliginda seritlerle: alan 2 pi d
+    let mut ring = 0.0;
+    for d in view + 1..=view + lod {
+        let level = crate::world::lod_level(d * d, view, true, lod, detail_r) as usize;
+        ring += std::f32::consts::TAU * d as f32 * LOD_MB[level.min(LOD_MB.len() - 1)];
+    }
+    full + ring
+}
+
+/// `ram` MB butceye sigan (gorus, LOD). Once LOD kisalir (ikili arama), tam
+/// detaya kadar inince ikisi sirayla.
+pub fn fit_to_ram(view: i32, lod: i32, lod_enabled: bool, detail_r: i32, ram: u32) -> (i32, i32) {
     // Motor, pencere, dokular vb. icin sabit pay
     let budget = (ram as f32 - 300.0).max(128.0);
-    let cost = |v: i32, l: i32| -> f32 {
-        let full = std::f32::consts::PI * ((v + 3) * (v + 3)) as f32;
-        let outer = if lod_enabled { v + l } else { v } + 3;
-        let ring = std::f32::consts::PI * (outer * outer) as f32 - full;
-        full * 0.5 + ring.max(0.0) * 0.08
-    };
+    let cost = |v: i32, l: i32| ram_cost_mb(v, l, lod_enabled, detail_r);
     let mut v = view;
-    let mut l = if lod_enabled { lod } else { 0 };
+    let mut l = if lod_enabled { lod.max(1) } else { 0 };
+    if cost(v, l) <= budget {
+        return (view, lod);
+    }
+    if lod_enabled && l > v {
+        // En buyuk l (v..=l araliginda) butceye sigan; sigmazsa l = v
+        let (mut lo, mut hi) = (v, l);
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2;
+            if cost(v, mid) <= budget {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        l = lo;
+    }
     while cost(v, l) > budget && (v > 2 || l > 1) {
-        if l > 1 && (l >= v || v <= 2) {
+        if lod_enabled && l > 1 && (l >= v || v <= 2) {
             l -= 1;
         } else if v > 2 {
             v -= 1;
@@ -234,5 +276,25 @@ mod tests {
         assert_eq!(BenchShot::parse("Settings"), Some(BenchShot::Settings));
         assert_eq!(BenchShot::parse("side"), None);
         assert_eq!(BenchShot::default(), BenchShot::World);
+    }
+
+    #[test]
+    fn ram_budget_shortens_horizon_first() {
+        // 720p (tam detay 19): 256 + 256 (ekrana gore 19 + 493) olculen ~1 GB, 2 GB'a sigar
+        let cost = ram_cost_mb(19, 493, true, 19);
+        assert!(cost > 600.0 && cost < 1400.0, "{cost}");
+        assert_eq!(fit_to_ram(19, 493, true, 19, 2048), (19, 493));
+        // Az RAM: once ufuk kisalir, tam detay korunur
+        let (v, l) = fit_to_ram(19, 493, true, 19, 1024);
+        assert_eq!(v, 19);
+        assert!(l < 493 && l >= 19, "{l}");
+        assert!(ram_cost_mb(v, l, true, 19) <= 1024.0 - 300.0);
+        // Cok az RAM: ikisi de kisalir ama sifira inmez
+        let (v, l) = fit_to_ram(19, 493, true, 19, 128);
+        assert!(v >= 2 && l >= 1 && v < 19);
+        // LOD kapali: sadece gorus kisalir, lod oldugu gibi
+        let (v, l) = fit_to_ram(64, 77, false, 19, 512);
+        assert!(v < 64);
+        assert_eq!(l, 77);
     }
 }

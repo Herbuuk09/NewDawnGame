@@ -9,7 +9,8 @@ use crate::settings::{binding_key, key_name, Settings, MAX_FOV, MAX_VOICE_VOLUME
 use crate::theme;
 use crate::ui::{button, centered_text, slider};
 use crate::{
-    CHUNK_LOADING_NAMES, FPS_SLIDER_MAX, MAX_LOD_DISTANCE, MAX_VIEW_DISTANCE, MIN_FPS_LIMIT,
+    CHUNK_LOADING_NAMES, FPS_SLIDER_MAX, MAX_ENTITY_DISTANCE, MAX_LOD_DISTANCE, MAX_VIEW_DISTANCE,
+    MIN_ENTITY_DISTANCE, MIN_FPS_LIMIT,
     MIN_LOD_DISTANCE, MIN_VIEW_DISTANCE, QUALITY_NAMES,
 };
 use macroquad::prelude::*;
@@ -60,6 +61,14 @@ impl SettingsScreen {
             panel_w,
             62.0,
             tips::FPS_LIMIT,
+        );
+        hover.track(
+            mouse,
+            left_x,
+            setting_y(3.85),
+            panel_w,
+            62.0,
+            tips::ENTITY_DISTANCE,
         );
         hover.track(
             mouse,
@@ -194,6 +203,28 @@ impl SettingsScreen {
         if fps_dragging {
             self.dragging_slider = Some(0);
         } else if self.dragging_slider == Some(0) {
+            self.dragging_slider = None;
+        }
+
+        let mut entity_value = settings.entity_distance as f32;
+        let mut entity_dragging = self.dragging_slider == Some(4);
+        if slider(
+            "Varlık mesafesi",
+            left_x,
+            setting_y(3.85),
+            panel_w,
+            MIN_ENTITY_DISTANCE as f32,
+            MAX_ENTITY_DISTANCE as f32,
+            &mut entity_value,
+            mouse,
+            &mut entity_dragging,
+        ) {
+            settings.entity_distance = entity_value.round() as i32;
+            settings.request_save();
+        }
+        if entity_dragging {
+            self.dragging_slider = Some(4);
+        } else if self.dragging_slider == Some(4) {
             self.dragging_slider = None;
         }
 

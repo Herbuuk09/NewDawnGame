@@ -14,8 +14,10 @@ pub const MOB_FLAG_HURT: u8 = 1;
 pub const MOB_FLAG_DYING: u8 = 2;
 /// Tek mesajdaki en fazla hayvan (fazlasi atilir)
 pub const MAX_MOB_SNAPS: usize = 64;
-/// Host bir istemciye sadece bu yatay uzakliktaki hayvanlari yollar
-pub const MOB_VIEW_RANGE: f32 = 96.0;
+/// Host bir istemciye sadece bu yatay uzakliktaki hayvanlari yollar (8 chunk).
+/// Host sadece etkin hayvanlari yollar (host'un varlik mesafesi icinde, yakindan
+/// uzaga sirali): istemcinin gordugu alan bu ikisinin kucugu.
+pub const MOB_VIEW_RANGE: f32 = 128.0;
 /// Hayvana vurus: saldiranin ve hayvanin ayak konumlari arasi en fazla
 /// uzaklik. Istemcideki erim 3.5 (gozden kutuya); hayvan boyu ve ag
 /// gecikmesi icin pay birakildi.
@@ -124,8 +126,8 @@ mod tests {
         assert!(mob_in_reach([0.0; 3], [3.0, 1.0, 0.0]));
         assert!(!mob_in_reach([0.0; 3], [6.0, 0.0, 0.0]));
         assert!(!mob_in_reach([f32::NAN, 0.0, 0.0], [0.0; 3]));
-        assert!(mob_in_view([0.0; 3], [90.0, 50.0, 0.0]));
-        assert!(!mob_in_view([0.0; 3], [70.0, 0.0, 70.0]));
+        assert!(mob_in_view([0.0; 3], [120.0, 50.0, 0.0]));
+        assert!(!mob_in_view([0.0; 3], [95.0, 0.0, 95.0]));
         let now = Instant::now();
         let alive = Some(Fighter::alive([0.0; 3]));
         assert!(mob_attack_allowed(alive, None, now));

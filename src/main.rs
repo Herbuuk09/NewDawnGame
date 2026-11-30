@@ -73,9 +73,12 @@ use world::*;
 const MIN_FPS_LIMIT: u32 = 30;
 const MAX_FPS_LIMIT: u32 = 240;
 const MIN_VIEW_DISTANCE: i32 = 2;
-const MAX_VIEW_DISTANCE: i32 = 64;
+const MAX_VIEW_DISTANCE: i32 = 256;
 const MIN_LOD_DISTANCE: i32 = 1;
-const MAX_LOD_DISTANCE: i32 = 64;
+const MAX_LOD_DISTANCE: i32 = 256;
+/// Varlik (hayvan) mesafesi, chunk
+const MIN_ENTITY_DISTANCE: i32 = 1;
+const MAX_ENTITY_DISTANCE: i32 = 256;
 const FPS_SLIDER_MAX: f32 = 241.0;
 const CHUNK_LOADING_NAMES: [&str; 3] = ["Düşük", "Orta", "Yüksek"];
 /// Hibrit grafikli dizustulerde guclu ekran kartini iste (bkz. build.rs).

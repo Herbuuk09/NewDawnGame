@@ -1,11 +1,11 @@
-use super::spawn::{find_spawn_surface, DESPAWN_DISTANCE, GLOBAL_CAP, LOCAL_CAP, LOCAL_RADIUS};
+use super::spawn::{find_spawn_surface, LOCAL_CAP, LOCAL_RADIUS};
 use super::*;
 use crate::protocol::MOB_FLAG_DYING;
 use crate::world::{idx, GEN_VOLUME};
 use crate::{GRASS, LEAVES, SAND, STONE, WATER, WOOD};
 
 /// Duz dunya: y 0..9 tas, y 10 cimen; chunk -3..=3 (x, z: -48..63) yuklu
-fn flat_world() -> World {
+pub(super) fn flat_world() -> World {
     let mut world = World::new(0);
     let mut blocks = vec![0u8; GEN_VOLUME];
     for z in 0..16 {
@@ -25,9 +25,9 @@ fn flat_world() -> World {
 }
 
 /// Cimenin ustunde duran ayak yuksekligi
-const GROUND: f32 = 10.5;
+pub(super) const GROUND: f32 = 10.5;
 
-fn run(mobs: &mut Mobs, world: &World, secs: f32, players: &[Vec3], spawn: bool) {
+pub(super) fn run(mobs: &mut Mobs, world: &World, secs: f32, players: &[Vec3], spawn: bool) {
     let mut t = 0.0;
     while t < secs {
         mobs.tick(world, 1.0 / 60.0, players, spawn);
@@ -79,22 +79,27 @@ fn cow_and_sheep_die_after_right_hits_and_drop_meat() {
 }
 
 #[test]
-fn far_mobs_despawn_and_near_ones_stay() {
+fn far_mobs_are_stored_and_come_back() {
     let world = flat_world();
     let mut mobs = Mobs::new();
+    mobs.set_entity_distance(2);
+    assert_eq!(mobs.active_radius, 32.0);
     let player = vec3(0.0, GROUND, 0.0);
-    let near = mobs.spawn(MobKind::Cow, vec3(40.0, GROUND, 0.0), 0.0);
-    let far = mobs.spawn(MobKind::Sheep, vec3(DESPAWN_DISTANCE + 5.0, GROUND, 0.0), 0.0);
+    let near = mobs.spawn(MobKind::Cow, vec3(20.0, GROUND, 0.0), 0.0);
+    let far = mobs.spawn(MobKind::Sheep, vec3(45.0, GROUND, 3.0), 0.0);
     run(&mut mobs, &world, 0.1, &[player], false);
     assert!(mobs.get(near).is_some());
-    assert!(mobs.get(far).is_none());
-    // Baska bir oyuncunun yakinindaysa kalir
-    let far = mobs.spawn(MobKind::Sheep, vec3(DESPAWN_DISTANCE + 5.0, GROUND, 0.0), 0.0);
-    run(&mut mobs, &world, 0.1, &[player, vec3(DESPAWN_DISTANCE, GROUND, 0.0)], false);
-    assert!(mobs.get(far).is_some());
-    // Hic oyuncu yoksa hepsi silinir
-    run(&mut mobs, &world, 0.1, &[], false);
+    assert!(mobs.get(far).is_none(), "menzil disi etkin degil");
+    assert_eq!(mobs.stored_len(), 1, "silinmez, saklanir");
+    // Baska bir oyuncunun menzilindeyse ayni numarayla geri gelir
+    run(&mut mobs, &world, 0.3, &[player, vec3(40.0, GROUND, 0.0)], false);
+    let back = mobs.get(far).expect("geri geldi");
+    assert_eq!(back.pos, vec3(45.0, GROUND, 3.0));
+    assert_eq!(mobs.stored_len(), 0);
+    // Hic oyuncu yoksa hepsi saklanir
+    run(&mut mobs, &world, 0.3, &[], false);
     assert!(mobs.list.is_empty());
+    assert_eq!(mobs.stored_len(), 2);
 }
 
 #[test]
@@ -120,9 +125,8 @@ fn spawning_fills_area_up_to_cap_on_grass_only() {
     let player = vec3(8.0, GROUND, 8.0);
     run(&mut mobs, &world, 120.0, &[player], true);
     assert!(!mobs.list.is_empty(), "hayvan dogmali");
-    // Sayilan alanda (LOCAL_RADIUS) en fazla LOCAL_CAP dogar; dolasip
-    // alandan cikanlarin yerine yenileri gelebilir (toplam GLOBAL_CAP)
-    assert!(mobs.list.len() <= GLOBAL_CAP);
+    // Sayilan alanda (LOCAL_RADIUS) en fazla LOCAL_CAP dogar (saklananlar dahil)
+    assert!(mobs.list.len() + mobs.stored_len() <= 40);
     let near = mobs
         .list
         .iter()
@@ -131,7 +135,7 @@ fn spawning_fills_area_up_to_cap_on_grass_only() {
     assert!(near <= LOCAL_CAP + 3, "{}", near);
     for m in &mobs.list {
         let d = vec2(m.pos.x - player.x, m.pos.z - player.z).length();
-        assert!(d <= DESPAWN_DISTANCE);
+        assert!(d <= mobs.active_radius);
         assert!((m.pos.y - GROUND).abs() < 0.01, "cimenin ustunde durur: {:?}", m.pos);
         assert!(!ai::collides(&world, m.pos, m.kind));
     }
@@ -176,7 +180,9 @@ fn physics_gravity_step_up_and_unloaded_freeze() {
     let at = vec3(500.0, 30.0, 500.0);
     let id = mobs.spawn(MobKind::Cow, at, 0.0);
     run(&mut mobs, &world, 1.0, &[at], false);
-    assert_eq!(mobs.get(id).unwrap().pos, at);
+    assert!(mobs.get(id).is_none(), "yuklu olmayan chunk'ta etkin degil");
+    let s = mobs.stored_iter().find(|s| s.id == id).unwrap();
+    assert_eq!(s.pos, at);
 }
 
 #[test]

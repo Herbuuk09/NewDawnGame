@@ -10,6 +10,7 @@
 //! ilk acilista otomatik olarak yeni formata cevrilir ve silinir. Cevirme kayipsizdir:
 //! uretilen haliyle birebir ayni olan chunk'lar zaten seed'den yeniden olusur.
 use crate::daytime;
+use crate::mobs::{SavedMob, ANIMALS_FILE};
 use crate::survival::{Furnace, INVENTORY_LAYOUT, MAX_FOOD, MAX_HEALTH};
 use crate::world::{gen_chunk_data, rle_decode_chunk, rle_encode, World, GEN_VOLUME};
 use macroquad::prelude::Vec3;
@@ -233,6 +234,8 @@ pub struct LoadedWorld {
     pub pvp: bool,
     /// Bu oyuncunun kaydi; None: bu ad bu dunyada yeni (bos envanter, dogus noktasi)
     pub player: Option<PlayerState>,
+    /// Kayitli hayvanlar (dosya yok / bozuk: bos)
+    pub animals: Vec<SavedMob>,
 }
 
 /// Eski kaydi bir kez yeni bicime cevirir (bkz. META_VERSION)
@@ -588,11 +591,15 @@ fn write_meta(dir: &Path, bytes: &[u8]) -> Result<(), String> {
     write_atomic(&dir.join(META_FILE), bytes)
 }
 
-fn write_save(dir: &Path, meta: &[u8], chunks: &[u8], map: &[u8]) -> Result<(), String> {
+/// `animals`: hayvan dosyasi; None: diskteki dokunulmaz
+fn write_save(dir: &Path, meta: &[u8], chunks: &[u8], map: &[u8], animals: Option<&[u8]>) -> Result<(), String> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     write_atomic(&dir.join(CHUNKS_FILE), chunks)?;
     write_atomic(&dir.join(MAP_FILE), map)?;
+    if let Some(animals) = animals {
+        write_atomic(&dir.join(ANIMALS_FILE), animals)?;
+    }
     write_meta(dir, meta)
 }
 
@@ -606,7 +613,8 @@ pub struct WorldFlags {
 }
 
 /// `player_name`: bu oyuncunun verisi bu adla (player_key) yazilir; kayittaki
-/// diger oyuncularin verisi korunur.
+/// diger oyuncularin verisi korunur. `animals`: hayvan dosyasi (Mobs::save_bytes).
+#[allow(clippy::too_many_arguments)]
 pub fn save_world(
     world: &World,
     spawn: Vec3,
@@ -614,6 +622,7 @@ pub fn save_world(
     player_name: &str,
     info: &SaveInfo,
     flags: WorldFlags,
+    animals: Vec<u8>,
     background: bool,
 ) -> Result<PathBuf, String> {
     // Istemci host'un dunyasini yazmaz (bkz. save_client_player)
@@ -639,7 +648,7 @@ pub fn save_world(
         let handle = std::thread::Builder::new()
             .name("save-writer".to_string())
             .spawn(move || {
-                if let Err(e) = write_save(&dir, &meta_bytes, &chunk_bytes, &map_bytes) {
+                if let Err(e) = write_save(&dir, &meta_bytes, &chunk_bytes, &map_bytes, Some(&animals)) {
                     eprintln!("Otomatik kayit basarisiz ({}): {}", dir.display(), e);
                     SAVE_FAILED.store(true, Ordering::Relaxed);
                 }
@@ -647,7 +656,7 @@ pub fn save_world(
             .map_err(|e| e.to_string())?;
         *LAST_BACKGROUND_SAVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
     } else {
-        write_save(&path, &meta_bytes, &chunk_bytes, &map_bytes)?;
+        write_save(&path, &meta_bytes, &chunk_bytes, &map_bytes, Some(&animals))?;
     }
     Ok(path)
 }
@@ -765,7 +774,7 @@ fn migrate_legacy(dir: &Path) -> Result<SaveMeta, String> {
     let meta_bytes = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
     // Eski kayitta kesif haritasi yok: bos harita
     let empty_map = crate::map::ExploredMap::default().encode();
-    write_save(dir, &meta_bytes, &encode_chunks(&modified), &empty_map)?;
+    write_save(dir, &meta_bytes, &encode_chunks(&modified), &empty_map, None)?;
 
     // Yazilani geri okuyup dogrula, ancak ondan sonra eski dosyayi sil.
     let check = std::fs::read(dir.join(CHUNKS_FILE)).map_err(|e| e.to_string())?;
@@ -1091,6 +1100,10 @@ pub fn load_world(summary: &SaveSummary, player_name: &str) -> Result<LoadedWorl
         world.time_of_day = daytime::from_24h(t);
     }
     world.day = meta.day.max(1);
+    // Hayvanlar (eski kayitlarda yok: hayvansiz)
+    let animals = std::fs::read(dir.join(ANIMALS_FILE))
+        .map(|b| crate::mobs::decode_saved(&b))
+        .unwrap_or_default();
     let player = claim_player(&dir, &mut meta, &player_key(player_name))
         .map(|p| player_from_save(&p, meta.god_mode));
     Ok(LoadedWorld {
@@ -1099,6 +1112,7 @@ pub fn load_world(summary: &SaveSummary, player_name: &str) -> Result<LoadedWorl
         god_mode: meta.god_mode,
         pvp: meta.pvp,
         player,
+        animals,
     })
 }
 
@@ -1290,7 +1304,7 @@ mod tests {
         let save = |p: &PlayerState| {
             let meta = build_meta(&world, Vec3::ZERO, p, "ali", &info, flags(false), read_meta(&dir));
             let bytes = serde_json::to_vec_pretty(&meta).unwrap();
-            write_save(&dir, &bytes, &encode_chunks(&[]), &[]).unwrap();
+            write_save(&dir, &bytes, &encode_chunks(&[]), &[], None).unwrap();
         };
         save(&p);
         save(&p);
@@ -1359,6 +1373,23 @@ mod tests {
         assert_eq!(decoded, vec![((1, 2), a), ((-4, 5), b)]);
     }
 
+    #[test]
+    fn animal_file_written_with_world_and_kept_when_absent() {
+        use crate::mobs::{decode_saved, MobKind, Mobs};
+        let dir = temp_dir("animals");
+        let mut mobs = Mobs::new();
+        mobs.spawn(MobKind::Cow, Vec3::new(1.0, 20.5, 2.0), 0.3);
+        mobs.spawn(MobKind::Sheep, Vec3::new(-7.0, 20.5, 9.0), -2.0);
+        let bytes = b"{}".to_vec();
+        write_save(&dir, &bytes, &encode_chunks(&[]), &[], Some(&mobs.save_bytes())).unwrap();
+        let back = decode_saved(&std::fs::read(dir.join(ANIMALS_FILE)).unwrap());
+        assert_eq!(back, mobs.saved());
+        // Hayvan verisi verilmeyen yazma (eski kayit cevirme) dosyaya dokunmaz
+        write_save(&dir, &bytes, &encode_chunks(&[]), &[], None).unwrap();
+        assert_eq!(decode_saved(&std::fs::read(dir.join(ANIMALS_FILE)).unwrap()).len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Istemci host'un dunyasini yazmaz: oyuncu verisi saves/ disinda, sunucu
     /// (seed) ve ada gore; eski surumun multiplayer_<seed> kopyasi listede
     /// gizli ama oyuncu verisi bir kez okunur.
@@ -1392,7 +1423,7 @@ mod tests {
         assert!(!is_legacy_client_folder("Paylasilan_Dunya_5") && !is_legacy_client_folder("Yeni_Dunya"));
         // Istemci SaveInfo ile dunya yazilamaz
         let client = SaveInfo { client_of: Some(5), ..Default::default() };
-        assert!(save_world(&world, Vec3::ZERO, &ali, "ali", &client, flags(false), false).is_err());
+        assert!(save_world(&world, Vec3::ZERO, &ali, "ali", &client, flags(false), Vec::new(), false).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 

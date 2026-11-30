@@ -229,7 +229,8 @@ impl Game {
             return save_client_player(seed, player_name, &self.player_save(), self.world_info.play_time);
         }
         let flags = WorldFlags { god_mode: self.god_mode, pvp: self.pvp };
-        save_world(&self.world, self.spawn, &self.player_save(), player_name, &self.world_info, flags, background)
+        let animals = self.mobs.save_bytes();
+        save_world(&self.world, self.spawn, &self.player_save(), player_name, &self.world_info, flags, animals, background)
     }
 
     /// Kayittaki oyuncu durumunu uygular (dunyaya giris). None: yeni oyuncu

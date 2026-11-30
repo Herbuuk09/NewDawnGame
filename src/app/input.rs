@@ -75,9 +75,11 @@ impl App {
         // Launcher'da secilen RAM miktari yukleme mesafesini sinirlar; tam detay
         // ise ekranda gorulebilecegi mesafeyle sinirlanir (ufuk ayni kalir).
         let s = &self.settings;
-        let (view_eff, lod_eff) =
-            paths::ram_limited_distances(s.view_distance, s.lod_distance, s.lod_enabled);
-        let (view_eff, lod_eff) = cap_full_detail(view_eff, lod_eff, s.lod_enabled, target_size.1, s.fov);
+        // Once ekran (kesilen tam detay LOD halkasina gecer), sonra RAM butcesi
+        // (once ufuk kisalir).
+        let (view_eff, lod_eff) = cap_full_detail(s.view_distance, s.lod_distance, s.lod_enabled, target_size.1, s.fov);
+        let detail_r = full_detail_radius(target_size.1, s.fov);
+        let (view_eff, lod_eff) = paths::ram_limited_distances(view_eff, lod_eff, s.lod_enabled, detail_r);
         let radius = view_eff + if s.lod_enabled { lod_eff } else { 0 };
 
         if playing && !self.chat.open && !self.game.inventory_open {

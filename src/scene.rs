@@ -1,7 +1,7 @@
 //! 3B dunya sahnesinin cizimi: gorunen chunk'larin secilmesi (culling),
 //! siralanmasi ve GPU'da cizilmesi.
 use super::render::{BlockAtlas, ChunkRenderer, DrawItem, Frustum, GpuMesh};
-use super::world::{chunk_face_hidden, compute_occlusion, region_of, FastSet, World, REGION};
+use super::world::{chunk_face_hidden, compute_occlusion, region_span, FastSet, World};
 use macroquad::miniquad;
 use macroquad::prelude::*;
 
@@ -9,7 +9,7 @@ use macroquad::prelude::*;
 #[derive(Default, Clone, Copy)]
 pub struct RenderStats {
     pub chunks: usize,
-    /// Cizilen uzak arazi bolgeleri (her biri 8x8 chunk)
+    /// Cizilen uzak arazi bolgeleri (8x8 chunk, en uzakta 32x32 chunk)
     pub regions: usize,
     pub lod_counts: [usize; 4],
     pub draw_calls: usize,
@@ -106,11 +106,7 @@ pub fn draw_chunks(
             continue;
         }
         // Yerini hazir bir uzak bolge mesh'i aldiysa (silinmeyi bekliyor) cizme
-        if world
-            .regions
-            .get(&region_of(cx, cz))
-            .map_or(false, |r| r.active && r.is_built())
-        {
+        if world.region_covers(cx, cz) {
             continue;
         }
         let dx = cx - center.0;
@@ -139,12 +135,17 @@ pub fn draw_chunks(
         visible.push((ddx * ddx + ddz * ddz, (cx, cz), c.max_y, mesh));
     }
     // Uzak arazi bolgeleri: aktif olanlar ve oyuncu yaklastiginda chunk'lari
-    // hazirlanana kadar pasif olanlar
-    let size = REGION as f32 * 16.0;
-    for (&(rx, rz), r) in world.regions.iter() {
+    // hazirlanana kadar pasif olanlar. Yerini hazir buyuk bolgesi alan kucuk
+    // bolge (silinmeyi bekliyor) cizilmez.
+    for (&rk, r) in world.regions.iter() {
         let Some(mesh) = r.mesh.as_ref() else {
             continue;
         };
+        if world.region_replaced(rk) {
+            continue;
+        }
+        let (rx, rz) = (rk.0, rk.1);
+        let size = region_span(rk) as f32 * 16.0;
         let (x0, z0) = (rx as f32 * size, rz as f32 * size);
         if culling.frustum {
             let min = vec3(x0 - 3.0, -1.0, z0 - 3.0);

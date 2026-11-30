@@ -532,6 +532,7 @@ impl App {
                 radius: f.radius,
                 lod_enabled: self.settings.lod_enabled,
                 lod_distance: f.lod_eff,
+                detail_radius: full_detail_radius(self.gfx.scene_target.size().1, self.settings.fov),
                 leaf_quality: self.settings.leaf_quality,
                 loading_speed: self.settings.chunk_loading,
             };

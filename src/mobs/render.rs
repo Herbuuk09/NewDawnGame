@@ -5,9 +5,6 @@ use crate::character::ModelBuilder;
 use macroquad::prelude::*;
 use std::f32::consts::FRAC_PI_2;
 
-/// Bundan uzaktaki hayvan cizilmez (blok)
-const DRAW_DISTANCE: f32 = 64.0;
-
 const fn rgb(r: f32, g: f32, b: f32) -> Color {
     Color::new(r, g, b, 1.0)
 }
@@ -26,21 +23,24 @@ const EYE_DARK: Color = rgb(0.06, 0.05, 0.05);
 const EYE_LIGHT: Color = rgb(0.85, 0.82, 0.75);
 
 impl Mobs {
-    /// Kameraya DRAW_DISTANCE'tan yakin hayvanlari ciz
+    /// Kameraya varlik mesafesinden (active_radius, yatay) yakin hayvanlari ciz
     pub fn draw(&mut self, camera: Vec3) {
         let b = &mut self.builder;
-        for m in &self.list {
-            if m.pos.distance_squared(camera) > DRAW_DISTANCE * DRAW_DISTANCE {
-                continue;
-            }
-            if m.death_timer.is_some_and(|t| t >= DEATH_TIME) {
-                continue;
-            }
+        for m in visible(&self.list, camera, self.active_radius) {
             draw_mob(b, m);
         }
         b.red = 0.0;
         b.flush();
     }
+}
+
+/// Cizilecek hayvanlar: kameraya `radius`tan (yatay) yakin, devrilmesi bitmemis
+pub(super) fn visible(list: &[Mob], camera: Vec3, radius: f32) -> impl Iterator<Item = &Mob> + '_ {
+    let r2 = radius * radius;
+    list.iter().filter(move |m| {
+        let (dx, dz) = (m.pos.x - camera.x, m.pos.z - camera.z);
+        dx * dx + dz * dz <= r2 && !m.death_timer.is_some_and(|t| t >= DEATH_TIME)
+    })
 }
 
 /// Hayvanin kok donusumu: konum, yon ve olurken yana devrilme

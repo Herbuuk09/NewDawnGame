@@ -161,7 +161,7 @@ impl Bench {
     /// goruntusu, sonuc dosyasinin yanina
     pub fn maybe_screenshot(&mut self) {
         // Yapi gorunumunde kamera uzaga isinlanir: etrafin yuklenmesini bekle
-        let at = if self.args.structure { 9.0 } else { 4.0 };
+        let at = self.args.shot_at.unwrap_or(if self.args.structure { 9.0 } else { 4.0 });
         if !self.shot_taken && self.elapsed() >= at {
             self.shot_taken = true;
             let path = self.args.out.with_extension("png");

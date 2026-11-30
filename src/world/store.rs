@@ -136,7 +136,7 @@ pub struct Region {
     /// Kurulu mesh'in surumu (None = henuz yok)
     pub built: Option<u32>,
     pub max_y: i32,
-    /// Istenen detay seviyesi (1..3, uzakliga gore) ve kurulu mesh'inki
+    /// Istenen detay seviyesi (1..MAX_LOD, uzakliga gore) ve kurulu mesh'inki
     pub lod: u8,
     pub built_lod: u8,
 }
@@ -177,8 +177,8 @@ pub struct World {
     /// Mesh'i yeni kurulan, GPU'ya yuklenmeyi bekleyen chunk'lar
     uploads: Vec<(i32, i32)>,
     /// Uzak arazi bolgeleri (bkz. REGION)
-    pub regions: FastMap<(i32, i32), Region>,
-    region_uploads: Vec<(i32, i32)>,
+    pub regions: FastMap<RegionKey, Region>,
+    region_uploads: Vec<RegionKey>,
     /// Oyuncunun kesfettigi yerler (M haritasi); dunyayla birlikte kaydedilir
     pub map: crate::map::ExploredMap,
 }
@@ -203,15 +203,32 @@ impl World {
         }
     }
 
-    /// Uzak bir chunk degisti: icinde bulundugu bolge yeniden uretilsin
+    /// Uzak bir chunk degisti: icinde bulundugu bolgeler yeniden uretilsin
     fn touch_region(&mut self, key: (i32, i32)) {
-        if let Some(r) = self.regions.get_mut(&region_of(key.0, key.1)) {
-            r.version = next_region_version();
+        for rk in [region_of(key.0, key.1), big_region_of(key.0, key.1)] {
+            if let Some(r) = self.regions.get_mut(&rk) {
+                r.version = next_region_version();
+            }
         }
     }
 
+    /// Bolge uzak halkada ve mesh'i hazir mi
+    fn region_ready(&self, rk: RegionKey) -> bool {
+        self.regions.get(&rk).map_or(false, |r| r.active && r.is_built())
+    }
+
+    /// Chunk'in yerini hazir bir uzak bolge mesh'i (kucuk ya da buyuk) aldi mi
+    pub fn region_covers(&self, cx: i32, cz: i32) -> bool {
+        self.region_ready(region_of(cx, cz)) || self.region_ready(big_region_of(cx, cz))
+    }
+
+    /// Kucuk bolgenin yerini hazir bir buyuk bolge aldi mi (cizilmez, silinir)
+    pub fn region_replaced(&self, rk: RegionKey) -> bool {
+        rk.2 == 0 && self.region_ready(region_parent(rk))
+    }
+
     /// Arka planda uretilen bolge mesh'ini kurar (surumu guncelse)
-    pub(super) fn install_region(&mut self, rk: (i32, i32), version: u32, lod: u8, geometry: PackedGeometry, max_y: i32) {
+    pub(super) fn install_region(&mut self, rk: RegionKey, version: u32, lod: u8, geometry: PackedGeometry, max_y: i32) {
         let Some(r) = self.regions.get_mut(&rk) else {
             return;
         };

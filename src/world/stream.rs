@@ -4,7 +4,7 @@ use super::store::{next_region_version, Region};
 
 /// Bolgenin detay seviyesi: en yakin chunk'inin LOD'u. 0 = bolge degil (icinde
 /// tam detay chunk var ya da ufkun disinda): chunk'lar tek tek islenir.
-fn region_lod(rk: (i32, i32), pcx: i32, pcz: i32, p: &StreamParams) -> u8 {
+fn region_lod(rk: RegionKey, pcx: i32, pcz: i32, p: &StreamParams) -> u8 {
     if !p.lod_enabled {
         return 0;
     }
@@ -12,12 +12,34 @@ fn region_lod(rk: (i32, i32), pcx: i32, pcz: i32, p: &StreamParams) -> u8 {
     if d2 > p.radius * p.radius {
         return 0;
     }
-    lod_level(d2, p.view, true, p.lod_distance)
+    lod_level(d2, p.view, true, p.lod_distance, p.detail_radius)
 }
 
-/// Bolge uzak arazide mi (tek mesh olarak cizilir)
-fn region_is_far(rk: (i32, i32), pcx: i32, pcz: i32, p: &StreamParams) -> bool {
-    region_lod(rk, pcx, pcz, p) > 0
+/// Buyuk bolge uzak halkada mi: butun chunk'lari en kaba LOD'da, tek mesh
+fn big_active(bk: RegionKey, pcx: i32, pcz: i32, p: &StreamParams) -> bool {
+    region_lod(bk, pcx, pcz, p) >= MAX_LOD
+}
+
+/// Kucuk bolge uzak arazide mi (tek mesh olarak cizilir). Buyuk bolgesi uzak
+/// halkadaysa onun mesh'i cizer.
+fn region_is_far(rk: RegionKey, pcx: i32, pcz: i32, p: &StreamParams) -> bool {
+    region_lod(rk, pcx, pcz, p) > 0 && !big_active(region_parent(rk), pcx, pcz, p)
+}
+
+/// Chunk tek tek degil bir bolge mesh'iyle mi cizilir
+fn chunk_in_region(cx: i32, cz: i32, pcx: i32, pcz: i32, p: &StreamParams) -> bool {
+    region_is_far(region_of(cx, cz), pcx, pcz, p) || big_active(big_region_of(cx, cz), pcx, pcz, p)
+}
+
+/// Chunk'in bolge mesh'i yerine tek tek islenebilecegi en buyuk uzaklik (chunk).
+/// Bolgenin en yakin chunk'i tam detay sinirini gectiyse bolge uzak sayilir;
+/// bolgenin icinde chunk ile en yakin nokta arasi en fazla (REGION-1)*kok2.
+fn chunk_scan_limit(p: &StreamParams) -> i32 {
+    if p.lod_enabled {
+        p.view + REGION + 2
+    } else {
+        i32::MAX
+    }
 }
 
 /// Chunk akisi icin ayarlar
@@ -28,6 +50,9 @@ pub struct StreamParams {
     pub radius: i32,
     pub lod_enabled: bool,
     pub lod_distance: i32,
+    /// Ekran cozunurlugune gore tam detayin anlamli oldugu yaricap
+    /// (bkz. full_detail_radius): uzak LOD seviyeleri bunun katlarina gore secilir.
+    pub detail_radius: i32,
     pub leaf_quality: usize,
     /// 0 = dusuk, 1 = orta, 2 = yuksek yukleme hizi
     pub loading_speed: usize,
@@ -53,25 +78,58 @@ pub fn full_detail_radius(render_height: u32, fov_deg: f32) -> i32 {
 /// LOD kapaliysa oyuncunun secimine dokunulmaz.
 pub fn cap_full_detail(view: i32, lod: i32, lod_enabled: bool, render_height: u32, fov_deg: f32) -> (i32, i32) {
     if !lod_enabled {
-        return (view, lod);
+        // LOD olmadan her chunk tam detay: 256'lik gorus 200 bin chunk demek.
+        // Eski en buyuk deger (64) ust sinir.
+        return (view.min(MAX_FULL_WITHOUT_LOD), lod);
     }
     let full = view.min(full_detail_radius(render_height, fov_deg));
     (full, lod + (view - full))
 }
 
-pub fn lod_level(distance_sq: i32, full_radius: i32, lod_enabled: bool, lod_distance: i32) -> u8 {
+/// Ekrana gore kabalasan LOD seviyeleri bu toplam yaricaptan (chunk) sonra
+/// devreye girer (eski normal en buyuk ayar: 32 + 32)
+pub const PIXEL_LOD_FROM_RADIUS: i32 = 64;
+
+/// LOD kapaliyken tam detay yaricapinin ust siniri (chunk)
+pub const MAX_FULL_WITHOUT_LOD: i32 = 64;
+
+/// Chunk'in hangi detayla cizilecegi: 0 = tam detay, 1..MAX_LOD giderek dusuk.
+/// LOD halkasi uce bolunur (1..3). Ayrica bir hucre (2^k blok) ekranda, tam
+/// detay sinirindaki bir bloktan (`detail_r`, bkz. full_detail_radius) buyuk
+/// gorunmeyecek kadar uzaktaysa daha kaba seviyeye gecilir; en kaba (MAX_LOD,
+/// 16'lik hucre) sadece bu yolla. Bu kural sadece toplam yaricap
+/// PIXEL_LOD_FROM_RADIUS'u gecince uygulanir: normal mesafelerde (32 + 32'ye
+/// kadar) davranis eskisiyle birebir ayni. Cok buyuk LOD mesafesinde (256)
+/// halkanin ilk ucte biri yuzlerce chunk boyunca 2'lik hucreyle cizilip
+/// GB'larca bellek istiyordu.
+pub fn lod_level(distance_sq: i32, full_radius: i32, lod_enabled: bool, lod_distance: i32, detail_r: i32) -> u8 {
     if !lod_enabled || distance_sq <= full_radius * full_radius {
         return 0;
     }
-    let extra = (distance_sq as f32).sqrt() - full_radius as f32;
+    let d = (distance_sq as f32).sqrt();
+    let extra = d - full_radius as f32;
     let part = (lod_distance.max(1) as f32 / 3.0).max(1.0);
-    if extra <= part {
+    let by_ring = if extra <= part {
         1
     } else if extra <= part * 2.0 {
         2
     } else {
         3
+    };
+    if full_radius + lod_distance <= PIXEL_LOD_FROM_RADIUS {
+        return by_ring;
     }
+    let base = detail_r.max(1) as f32;
+    let by_pixels = if d <= base * 2.0 {
+        1
+    } else if d <= base * 4.0 {
+        2
+    } else if d <= base * 8.0 {
+        3
+    } else {
+        MAX_LOD
+    };
+    by_ring.max(by_pixels)
 }
 
 pub struct ChunkWorker {
@@ -85,7 +143,7 @@ pub struct ChunkWorker {
     offsets: Vec<(i32, i32, i32)>,
     offsets_radius: i32,
     last_center: (i32, i32),
-    last_params: (i32, i32, bool, i32, usize),
+    last_params: (i32, i32, bool, i32, usize, i32),
     settled: bool,
     pub last_generation_ms: f32,
     pub last_mesh_ms: f32,
@@ -130,7 +188,7 @@ impl ChunkWorker {
             offsets: Vec::new(),
             offsets_radius: -1,
             last_center: (i32::MIN, i32::MIN),
-            last_params: (0, 0, false, 0, 0),
+            last_params: (0, 0, false, 0, 0, 0),
             settled: false,
             last_generation_ms: 0.0,
             last_mesh_ms: 0.0,
@@ -263,7 +321,9 @@ impl ChunkWorker {
         }
     }
 
-    /// Hangi bolgeler uzak halkada: bayraklari gunceller, yeni bolgeleri ekler
+    /// Hangi bolgeler uzak halkada: bayraklari gunceller, yeni bolgeleri ekler.
+    /// Once buyuk bolgeler: tamami en kaba LOD'daysa tek mesh; degilse icindeki
+    /// kucuk bolgeler tek tek.
     fn update_region_flags(world: &mut World, pcx: i32, pcz: i32, p: &StreamParams) {
         for r in world.regions.values_mut() {
             r.active = false;
@@ -271,34 +331,46 @@ impl ChunkWorker {
         if !p.lod_enabled {
             return;
         }
-        let reach = p.radius / REGION + 2;
-        let (prx, prz) = region_of(pcx, pcz);
-        for rz in prz - reach..=prz + reach {
-            for rx in prx - reach..=prx + reach {
-                let rk = (rx, rz);
-                if !region_is_far(rk, pcx, pcz, p) {
+        fn activate(world: &mut World, rk: RegionKey, lod: u8) {
+            let r = world.regions.entry(rk).or_insert_with(|| Region {
+                mesh: None,
+                active: false,
+                pending: false,
+                version: next_region_version(),
+                built: None,
+                max_y: CH - 1,
+                lod,
+                built_lod: 0,
+            });
+            r.active = true;
+            r.lod = lod;
+        }
+        let radius_sq = p.radius * p.radius;
+        let reach = p.radius / (REGION * BIG_REGION) + 2;
+        let (pbx, pbz, _) = big_region_of(pcx, pcz);
+        for bz in pbz - reach..=pbz + reach {
+            for bx in pbx - reach..=pbx + reach {
+                let bk = (bx, bz, 1);
+                if region_near_d2(bk, pcx, pcz) > radius_sq {
                     continue;
                 }
-                let lod = region_lod(rk, pcx, pcz, p);
-                let r = world.regions.entry(rk).or_insert_with(|| Region {
-                    mesh: None,
-                    active: false,
-                    pending: false,
-                    version: next_region_version(),
-                    built: None,
-                    max_y: CH - 1,
-                    lod,
-                    built_lod: 0,
-                });
-                r.active = true;
-                r.lod = lod;
+                if big_active(bk, pcx, pcz, p) {
+                    activate(world, bk, MAX_LOD);
+                    continue;
+                }
+                for rk in region_children(bk) {
+                    let lod = region_lod(rk, pcx, pcz, p);
+                    if lod > 0 {
+                        activate(world, rk, lod);
+                    }
+                }
             }
         }
     }
 
     /// Mesh'i eksik / eski bolgelere is dagitir. Yapilacak is kaldiysa true.
     fn dispatch_regions(&mut self, world: &mut World, p: &StreamParams, free: &mut usize) -> bool {
-        let mut todo: Vec<((i32, i32), u32)> = world
+        let mut todo: Vec<(RegionKey, u32)> = world
             .regions
             .iter()
             .filter(|(_, r)| r.active && !r.pending && (r.built != Some(r.version) || r.built_lod != r.lod))
@@ -331,7 +403,7 @@ impl ChunkWorker {
                 seed: world.seed,
                 rk: *rk,
                 version: *version,
-                lod: world.regions.get(rk).map_or(3, |r| r.lod),
+                lod: world.regions.get(rk).map_or(MAX_LOD, |r| r.lod),
                 leaf_quality: p.leaf_quality,
                 modified,
             };
@@ -345,26 +417,44 @@ impl ChunkWorker {
         false
     }
 
-    /// Oyuncunun yaklastigi bolgeler: icindeki chunk'larin hepsi cizilebilir
-    /// olunca silinir (o zamana kadar bolge mesh'i cizilir, bosluk olmaz).
-    /// Menzilden cikanlar hemen silinir.
+    /// Oyuncunun yaklastigi bolgeler: yerini alanlarin hepsi cizilebilir olunca
+    /// silinir (o zamana kadar bolge mesh'i cizilir, bosluk olmaz). Kucuk bolgenin
+    /// yerini chunk'lari ya da hazir buyuk bolgesi, buyuk bolgeninkini kucuk
+    /// bolgeleri (ya da onlarin chunk'lari) alir. Menzilden cikanlar hemen silinir.
     fn drop_covered_regions(world: &mut World, pcx: i32, pcz: i32, radius: i32) {
         let radius_sq = radius * radius;
-        let range = (radius + REGION) * (radius + REGION);
-        let World { regions, chunks, .. } = world;
-        regions.retain(|&rk, r| {
-            if r.active {
-                return true;
-            }
-            if region_near_d2(rk, pcx, pcz) > range || !r.is_built() {
-                return false;
-            }
-            let covered = region_chunks(rk).all(|(cx, cz)| {
+        let chunks_cover = |world: &World, rk: RegionKey| {
+            region_chunks(rk).all(|(cx, cz)| {
                 let (dx, dz) = (cx - pcx, cz - pcz);
-                dx * dx + dz * dz > radius_sq || chunks.get(&(cx, cz)).map_or(false, |c| c.has_mesh())
-            });
-            !covered
-        });
+                dx * dx + dz * dz > radius_sq || world.chunks.get(&(cx, cz)).map_or(false, |c| c.has_mesh())
+            })
+        };
+        let mut gone: Vec<RegionKey> = Vec::new();
+        for (&rk, r) in world.regions.iter() {
+            if r.active {
+                continue;
+            }
+            let range = (radius + region_span(rk)) * (radius + region_span(rk));
+            if region_near_d2(rk, pcx, pcz) > range || !r.is_built() {
+                gone.push(rk);
+                continue;
+            }
+            let covered = if rk.2 == 0 {
+                world.region_replaced(rk) || chunks_cover(world, rk)
+            } else {
+                region_children(rk).all(|ck| {
+                    region_near_d2(ck, pcx, pcz) > radius_sq
+                        || world.regions.get(&ck).map_or(false, |c| c.active && c.is_built())
+                        || chunks_cover(world, ck)
+                })
+            };
+            if covered {
+                gone.push(rk);
+            }
+        }
+        for rk in gone {
+            world.regions.remove(&rk);
+        }
     }
 
     /// Uzak chunk'lari bosalt: tam blok verisini birak ya da tamamen sil.
@@ -387,10 +477,9 @@ impl ChunkWorker {
             let dx = cx - pcx;
             let dz = cz - pcz;
             let d2 = dx * dx + dz * dz;
-            // Yerini hazir bir uzak bolge mesh'i aldi
-            let in_region = regions
-                .get(&region_of(cx, cz))
-                .map_or(false, |r| r.active && r.is_built());
+            // Yerini hazir bir uzak bolge mesh'i (kucuk ya da buyuk) aldi
+            let ready = |rk: RegionKey| regions.get(&rk).map_or(false, |r| r.active && r.is_built());
+            let in_region = ready(region_of(cx, cz)) || ready(big_region_of(cx, cz));
             if d2 > keep_any || in_region {
                 if c.is_full() && c.modified {
                     stored.insert((cx, cz), rle_encode_chunk(&c.blocks));
@@ -425,8 +514,10 @@ impl ChunkWorker {
         let full_r = p.view + 1;
         // Blok verisinin kalici tutuldugu yaricap (carpisma, kirma, betikler)
         let block_r = full_r.min(SIM_RADIUS);
-        let scan_r = p.radius.max(full_r);
-        let params = (p.view, p.radius, p.lod_enabled, p.lod_distance, p.leaf_quality);
+        // Bolge mesh'leriyle cizilen uzak halka taranmaz: 256 + 256'da 820 bin
+        // ofset yerine birkac bin
+        let scan_r = p.radius.max(full_r).min(chunk_scan_limit(p));
+        let params = (p.view, p.radius, p.lod_enabled, p.lod_distance, p.leaf_quality, p.detail_radius);
         let center_changed = (pcx, pcz) != self.last_center;
         if center_changed || params != self.last_params {
             if params.4 != self.last_params.4 {
@@ -494,11 +585,11 @@ impl ChunkWorker {
             let (dx, dz, d2) = self.offsets[i];
             let key = (pcx + dx, pcz + dz);
             // Uzak bolgedeki chunk'lar tek tek tutulmaz (bolge mesh'i cizer)
-            if region_is_far(region_of(key.0, key.1), pcx, pcz, p) {
+            if chunk_in_region(key.0, key.1, pcx, pcz, p) {
                 continue;
             }
             let in_view = d2 <= radius_sq;
-            let desired = lod_level(d2, p.view, p.lod_enabled, p.lod_distance);
+            let desired = lod_level(d2, p.view, p.lod_enabled, p.lod_distance, p.detail_radius);
             // Blok verisi gerekli mi: yakindaysa her zaman; uzaktaysa sadece tam
             // detay mesh'i (yeniden) uretilecekse.
             let needs_full_mesh = desired == 0
@@ -613,8 +704,81 @@ mod tests {
         assert_eq!(cap_full_detail(64, 64, true, 1440, 45.0), (37, 91));
         // Kucuk gorus mesafesine dokunulmaz
         assert_eq!(cap_full_detail(12, 16, true, 720, 45.0), (12, 16));
-        // LOD kapaliysa oyuncunun secimi aynen kalir
+        // LOD kapaliysa oyuncunun secimi aynen kalir (en fazla 64)
         assert_eq!(cap_full_detail(64, 64, false, 1440, 45.0), (64, 64));
+        assert_eq!(cap_full_detail(256, 256, false, 1440, 45.0), (64, 256));
+        // 256 + 256: tam detay ekranla sinirli, ufuk 512 kalir
+        assert_eq!(cap_full_detail(256, 256, true, 720, 45.0), (19, 493));
+    }
+
+    /// Normal mesafelerde (gorus ve LOD 8..32) LOD seviyeleri eskisiyle ayni;
+    /// cok buyuk LOD'da uzak halka kabalasir (en uzakta MAX_LOD).
+    #[test]
+    fn lod_levels_unchanged_at_normal_distances() {
+        let old = |d2: i32, full: i32, lod: i32| -> u8 {
+            if d2 <= full * full {
+                return 0;
+            }
+            let extra = (d2 as f32).sqrt() - full as f32;
+            let part = (lod.max(1) as f32 / 3.0).max(1.0);
+            if extra <= part {
+                1
+            } else if extra <= part * 2.0 {
+                2
+            } else {
+                3
+            }
+        };
+        for height in [540u32, 720, 1080, 1440] {
+            let detail = full_detail_radius(height, 45.0);
+            for view in 8..=32 {
+                for lod in 1..=32 {
+                    let (v, l) = cap_full_detail(view, lod, true, height, 45.0);
+                    let r = v + l;
+                    for d in 0..=r {
+                        let d2 = d * d;
+                        assert_eq!(lod_level(d2, v, true, l, detail), old(d2, v, l), "{height} {view}+{lod} d={d}");
+                    }
+                }
+            }
+        }
+        // 256 + 256 (720p): 19..38 LOD 1, sonra her katta bir seviye, 152'den sonra en kaba
+        let (v, l) = cap_full_detail(256, 256, true, 720, 45.0);
+        assert_eq!(lod_level(30 * 30, v, true, l, 19), 1);
+        assert_eq!(lod_level(60 * 60, v, true, l, 19), 2);
+        assert_eq!(lod_level(120 * 120, v, true, l, 19), 3);
+        assert_eq!(lod_level(500 * 500, v, true, l, 19), MAX_LOD);
+    }
+
+    /// 256 + 256'da bolge sayisi ve taranan chunk ofsetleri sinirli kalir
+    #[test]
+    fn huge_view_distance_stays_bounded() {
+        let mut world = World::new(5);
+        let p = StreamParams {
+            view: 19,
+            radius: 512,
+            lod_enabled: true,
+            lod_distance: 493,
+            detail_radius: 19,
+            leaf_quality: 1,
+            loading_speed: 2,
+        };
+        ChunkWorker::update_region_flags(&mut world, 3, -2, &p);
+        let big = world.regions.keys().filter(|k| k.2 == 1).count();
+        let small = world.regions.len() - big;
+        // Daire alani / bolge alani: ~800 buyuk, ~1000 kucuk (8x8'le 12 bin olurdu)
+        assert!(big > 500 && big < 1100, "buyuk {big}");
+        assert!(small > 500 && small < 1500, "kucuk {small}");
+        // Hicbir chunk hem kucuk hem buyuk bolgede aktif degil
+        for (&rk, r) in &world.regions {
+            if rk.2 == 0 && r.active {
+                assert!(!world.regions.get(&region_parent(rk)).map_or(false, |b| b.active), "{rk:?}");
+            }
+        }
+        assert!(chunk_scan_limit(&p) < 40);
+        let mut worker = ChunkWorker::new();
+        worker.tick(&mut world, 3, -2, &p);
+        assert!(worker.offsets.len() < 6000, "{}", worker.offsets.len());
     }
 
     #[test]
