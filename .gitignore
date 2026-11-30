@@ -8,5 +8,8 @@
 /ayarlar.txt
 /launcher.txt
 
-# Oyun surumleri GitHub Releases'ta dagitilir; launcher oradan indirir
+# Oyun surumleri ve exe'ler GitHub Releases'ta dagitilir; launcher oradan indirir
 /versions/
+/*.exe
+/*.old.exe
+/*.part

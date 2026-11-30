@@ -109,15 +109,55 @@ mod update {
 
     pub const REPO: &str = "Herbuuk09/NewDawnGame";
     const ASSET: &str = "NewDawn.exe";
+    const LAUNCHER_ASSET: &str = "NewDawnLauncher.exe";
+
+    #[derive(Clone, PartialEq, Debug)]
+    pub struct Asset {
+        pub url: String,
+        pub size: u64,
+    }
 
     #[derive(Clone, PartialEq, Debug)]
     pub enum State {
         Checking,
         UpToDate,
-        Available { id: String, url: String, size: u64 },
-        Downloading { id: String, part: PathBuf, size: u64 },
-        Installed { id: String },
+        /// game: oyun surumu yerelde yoksa; launcher: Release'teki launcher daha yeniyse
+        Available { id: String, game: Option<Asset>, launcher: Option<Asset> },
+        Downloading { label: String, part: PathBuf, size: u64 },
+        /// restart: launcher degisti, yeni haliyle yeniden acilmali
+        Installed { id: String, game: bool, restart: bool },
         Failed(String),
+    }
+
+    /// "0.4.7-pre-alpha" -> (0, 4, 7). Ek ("-pre-alpha") karsilastirmaya girmez.
+    pub fn numeric(v: &str) -> (u32, u32, u32) {
+        let core = v.trim_start_matches('v').split(['-', '+']).next().unwrap_or("");
+        let mut it = core.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+        (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
+    }
+
+    /// Calisan launcher'in yanindaki yedek: guncellemede eski exe buraya tasinir
+    fn old_launcher_path(exe: &Path) -> PathBuf {
+        let stem = exe.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "NewDawnLauncher".into());
+        exe.with_file_name(format!("{stem}.old.exe"))
+    }
+
+    /// Onceki guncellemeden kalan eski launcher'i siler (eski surec kapanana
+    /// kadar silinemeyebilir, birkac kez dener)
+    pub fn cleanup_old_launcher() {
+        let Ok(exe) = std::env::current_exe() else { return };
+        let old = old_launcher_path(&exe);
+        if !old.exists() {
+            return;
+        }
+        std::thread::spawn(move || {
+            for _ in 0..20 {
+                if std::fs::remove_file(&old).is_ok() || !old.exists() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        });
     }
 
     pub type Shared = Arc<Mutex<State>>;
@@ -181,8 +221,8 @@ mod update {
             && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
     }
 
-    /// GitHub "latest release" yanitini yorumlar
-    pub fn parse(json: &[u8], installed: &[String]) -> State {
+    /// GitHub "latest release" yanitini yorumlar. `own` = calisan launcher'in surumu.
+    pub fn parse(json: &[u8], installed: &[String], own: &str) -> State {
         let v: serde_json::Value = match serde_json::from_slice(json) {
             Ok(v) => v,
             Err(_) => return State::Failed("Güncelleme bilgisi okunamadı".into()),
@@ -191,17 +231,31 @@ mod update {
         if !valid_id(&id) {
             return State::Failed("Güncelleme bilgisi geçersiz".into());
         }
-        if installed.iter().any(|i| *i == id) {
-            return State::UpToDate;
-        }
-        let asset = v["assets"].as_array().and_then(|list| {
-            list.iter().find(|a| {
-                a["name"].as_str().map(|n| n.eq_ignore_ascii_case(ASSET)).unwrap_or(false)
+        let find = |name: &str| -> Option<Asset> {
+            v["assets"].as_array()?.iter().find_map(|a| {
+                let n = a["name"].as_str()?;
+                n.eq_ignore_ascii_case(name).then(|| Asset {
+                    url: a["url"].as_str().unwrap_or("").to_string(),
+                    size: a["size"].as_u64().unwrap_or(0),
+                })
             })
-        });
-        match asset.and_then(|a| a["url"].as_str().map(|u| (u.to_string(), a["size"].as_u64().unwrap_or(0)))) {
-            Some((url, size)) => State::Available { id, url, size },
-            None => State::Failed(format!("{} sürümünde {} yok", id, ASSET)),
+            .filter(|a| !a.url.is_empty())
+        };
+        let game = if installed.iter().any(|i| *i == id) {
+            None
+        } else {
+            match find(ASSET) {
+                Some(a) => Some(a),
+                None => return State::Failed(format!("{} sürümünde {} yok", id, ASSET)),
+            }
+        };
+        // Sadece daha yeni launcher indirilir (gelistirirken yerel launcher
+        // Release'ten yeni olabilir: geri indirilmez)
+        let launcher = if numeric(&id) > numeric(own) { find(LAUNCHER_ASSET) } else { None };
+        if game.is_none() && launcher.is_none() {
+            State::UpToDate
+        } else {
+            State::Available { id, game, launcher }
         }
     }
 
@@ -219,7 +273,7 @@ mod update {
             } else {
                 "Güncellemeye ulaşılamadı (internet bağlantısı?)".into()
             }),
-            Ok(o) => parse(&o.stdout, installed),
+            Ok(o) => parse(&o.stdout, installed, env!("CARGO_PKG_VERSION")),
         }
     }
 
@@ -232,40 +286,80 @@ mod update {
         });
     }
 
-    /// versions/<id>/NewDawn.exe olarak indirir. Once .part dosyasina yazar,
-    /// boyutu tutarsa yeniden adlandirir: yarim inen surum listede gorunmez.
-    pub fn download(root: &Path, id: String, url: String, size: u64, state: Shared) {
+    /// Bir Release ekini `part` dosyasina indirir; boyut tutmazsa siler
+    fn fetch(token: Option<&str>, asset: &Asset, part: &Path) -> Result<(), String> {
+        let ok = curl(token)
+            .args(["-H", "Accept: application/octet-stream", "-o"])
+            .arg(part)
+            .arg(&asset.url)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        let got = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+        if !ok || got == 0 || (asset.size > 0 && got != asset.size) {
+            let _ = std::fs::remove_file(part);
+            return Err("İndirme başarısız oldu, tekrar deneyin".into());
+        }
+        Ok(())
+    }
+
+    /// Calisan launcher'i yenisiyle degistirir. Windows calisan exe'nin
+    /// silinmesine izin vermez ama yeniden adlandirilmasina izin verir:
+    /// eski exe .old.exe olur (sonraki acilista silinir), yenisi yerine gecer.
+    fn replace_launcher(exe: &Path, part: &Path) -> Result<(), String> {
+        let old = old_launcher_path(exe);
+        let _ = std::fs::remove_file(&old);
+        std::fs::rename(exe, &old).map_err(|e| format!("Launcher değiştirilemedi: {e}"))?;
+        if let Err(e) = std::fs::rename(part, exe) {
+            let _ = std::fs::rename(&old, exe);
+            let _ = std::fs::remove_file(part);
+            return Err(format!("Launcher değiştirilemedi: {e}"));
+        }
+        Ok(())
+    }
+
+    /// Once oyunu (versions/<id>/NewDawn.exe), sonra gerekiyorsa launcher'i
+    /// indirir. Her dosya once .part'a iner, boyutu tutarsa yerine konur:
+    /// yarim inen surum listede gorunmez.
+    pub fn download(root: &Path, id: String, game: Option<Asset>, launcher: Option<Asset>, state: Shared) {
         if !valid_id(&id) {
             return;
         }
         let dir = root.join("versions").join(&id);
-        let part = dir.join("NewDawn.exe.part");
-        *state.lock().unwrap() = State::Downloading { id: id.clone(), part: part.clone(), size };
+        let label = super::theme::version_label(&id);
+        let set = |s: State| *state.lock().unwrap() = s;
+        set(State::Downloading { label: String::new(), part: PathBuf::new(), size: 0 });
+        let state = state.clone();
         std::thread::spawn(move || {
-            let result = (|| -> Result<(), String> {
-                std::fs::create_dir_all(&dir).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
-                let token = token();
-                let ok = curl(token.as_deref())
-                    .args(["-H", "Accept: application/octet-stream", "-o"])
-                    .arg(&part)
-                    .arg(&url)
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false);
-                let got = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-                if !ok || got == 0 || (size > 0 && got != size) {
-                    let _ = std::fs::remove_file(&part);
-                    return Err("İndirme başarısız oldu, tekrar deneyin".into());
+            let set = |s: State| *state.lock().unwrap() = s;
+            let token = token();
+            let result = (|| -> Result<(bool, bool), String> {
+                let mut got_game = false;
+                if let Some(a) = &game {
+                    std::fs::create_dir_all(&dir).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
+                    let part = dir.join("NewDawn.exe.part");
+                    set(State::Downloading { label: format!("New Dawn {label} indiriliyor..."), part: part.clone(), size: a.size });
+                    fetch(token.as_deref(), a, &part)?;
+                    std::fs::rename(&part, dir.join(ASSET)).map_err(|e| format!("Dosya yerleştirilemedi: {e}"))?;
+                    got_game = true;
                 }
-                std::fs::rename(&part, dir.join(ASSET)).map_err(|e| format!("Dosya yerleştirilemedi: {e}"))?;
-                Ok(())
+                let mut restart = false;
+                if let Some(a) = &launcher {
+                    let exe = std::env::current_exe().map_err(|e| format!("Launcher bulunamadı: {e}"))?;
+                    let part = exe.with_file_name("NewDawnLauncher.exe.part");
+                    set(State::Downloading { label: "Launcher güncelleniyor...".into(), part: part.clone(), size: a.size });
+                    fetch(token.as_deref(), a, &part)?;
+                    replace_launcher(&exe, &part)?;
+                    restart = true;
+                }
+                Ok((got_game, restart))
             })();
-            *state.lock().unwrap() = match result {
-                Ok(()) => State::Installed { id },
+            set(match result {
+                Ok((game, restart)) => State::Installed { id, game, restart },
                 Err(e) => State::Failed(e),
-            };
+            });
         });
     }
 
@@ -275,30 +369,74 @@ mod update {
 
         const JSON: &str = r#"{"tag_name":"0.4.7-pre-alpha","assets":[
             {"name":"notes.txt","url":"https://x/1","size":5},
+            {"name":"NewDawnLauncher.exe","url":"https://x/3","size":77},
             {"name":"NewDawn.exe","url":"https://api.github.com/repos/a/b/releases/assets/2","size":123}]}"#;
 
-        #[test]
-        fn new_release_is_available() {
-            let s = parse(JSON.as_bytes(), &["0.4.6-pre-alpha".into()]);
-            assert_eq!(
-                s,
-                State::Available {
-                    id: "0.4.7-pre-alpha".into(),
-                    url: "https://api.github.com/repos/a/b/releases/assets/2".into(),
-                    size: 123
-                }
-            );
+        fn game() -> Option<Asset> {
+            Some(Asset { url: "https://api.github.com/repos/a/b/releases/assets/2".into(), size: 123 })
+        }
+        fn launcher() -> Option<Asset> {
+            Some(Asset { url: "https://x/3".into(), size: 77 })
         }
 
         #[test]
-        fn installed_release_is_up_to_date() {
-            let s = parse(JSON.as_bytes(), &["0.4.7-pre-alpha".into()]);
+        fn new_release_updates_game_and_launcher() {
+            let s = parse(JSON.as_bytes(), &["0.4.6-pre-alpha".into()], "0.4.6-pre-alpha");
+            assert_eq!(s, State::Available { id: "0.4.7-pre-alpha".into(), game: game(), launcher: launcher() });
+        }
+
+        #[test]
+        fn same_launcher_version_only_updates_game() {
+            let s = parse(JSON.as_bytes(), &[], "0.4.7-pre-alpha");
+            assert_eq!(s, State::Available { id: "0.4.7-pre-alpha".into(), game: game(), launcher: None });
+        }
+
+        #[test]
+        fn old_launcher_with_installed_game_updates_launcher_only() {
+            let s = parse(JSON.as_bytes(), &["0.4.7-pre-alpha".into()], "0.4.6-pre-alpha");
+            assert_eq!(s, State::Available { id: "0.4.7-pre-alpha".into(), game: None, launcher: launcher() });
+        }
+
+        #[test]
+        fn newer_local_launcher_is_not_downgraded() {
+            let s = parse(JSON.as_bytes(), &["0.4.7-pre-alpha".into()], "0.4.8-pre-alpha");
             assert_eq!(s, State::UpToDate);
         }
 
         #[test]
+        fn installed_release_is_up_to_date() {
+            let s = parse(JSON.as_bytes(), &["0.4.7-pre-alpha".into()], "0.4.7-pre-alpha");
+            assert_eq!(s, State::UpToDate);
+        }
+
+        #[test]
+        fn version_numbers_compare_numerically() {
+            assert!(numeric("0.4.10-pre-alpha") > numeric("0.4.9-pre-alpha"));
+            assert_eq!(numeric("v1.2.3"), (1, 2, 3));
+            assert_eq!(numeric("0.4.6-pre-alpha"), numeric("0.4.6"));
+        }
+
+        #[test]
+        fn launcher_swap_keeps_backup_and_restores_on_failure() {
+            let dir = std::env::temp_dir().join(format!("nd_launcher_swap_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let exe = dir.join("NewDawnLauncher.exe");
+            let part = dir.join("NewDawnLauncher.exe.part");
+            std::fs::write(&exe, b"old").unwrap();
+            std::fs::write(&part, b"new").unwrap();
+            replace_launcher(&exe, &part).unwrap();
+            assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+            assert_eq!(std::fs::read(dir.join("NewDawnLauncher.old.exe")).unwrap(), b"old");
+            // .part yoksa eski exe yerine geri konur
+            assert!(replace_launcher(&exe, &part).is_err());
+            assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
         fn unsafe_tag_is_rejected() {
-            let s = parse(br#"{"tag_name":"../../evil","assets":[]}"#, &[]);
+            let s = parse(br#"{"tag_name":"../../evil","assets":[]}"#, &[], "0.0.0");
             assert!(matches!(s, State::Failed(_)));
             assert!(valid_id("v0.4.6-pre-alpha".trim_start_matches('v')));
             assert!(!valid_id("a/b"));
@@ -307,7 +445,7 @@ mod update {
 
         #[test]
         fn missing_asset_fails() {
-            let s = parse(br#"{"tag_name":"1.0.0","assets":[]}"#, &[]);
+            let s = parse(br#"{"tag_name":"1.0.0","assets":[]}"#, &[], "0.0.0");
             assert!(matches!(s, State::Failed(_)));
         }
     }
@@ -552,6 +690,7 @@ async fn main() {
     let mut dragging_ram = false;
     let mut launched_at: Option<f64> = None;
 
+    update::cleanup_old_launcher();
     let update_state: update::Shared = std::sync::Arc::new(std::sync::Mutex::new(update::State::Checking));
     update::check(versions.iter().map(|v| v.id.clone()).collect(), update_state.clone());
 
@@ -559,14 +698,26 @@ async fn main() {
         let now = get_time();
         let mut upd = update_state.lock().unwrap().clone();
         // Indirme bitti: listeyi yenile, yeni surumu sec
-        if let update::State::Installed { id } = &upd {
-            versions = scan_versions(&root);
-            if let Some(i) = versions.iter().position(|v| &v.id == id) {
-                selected_version = i;
-                config.version = id.clone();
-                config.save(&root);
+        if let update::State::Installed { id, game, restart } = &upd {
+            if *game {
+                versions = scan_versions(&root);
+                if let Some(i) = versions.iter().position(|v| &v.id == id) {
+                    selected_version = i;
+                    config.version = id.clone();
+                }
             }
-            message = Some((format!("New Dawn {} yüklendi!", theme::version_label(id)), false, now));
+            config.save(&root);
+            if *restart {
+                // Yeni launcher ayni yolda: onu ac, bu surec kapansin
+                if let Ok(exe) = std::env::current_exe() {
+                    if Command::new(&exe).current_dir(&root).spawn().is_ok() {
+                        break;
+                    }
+                }
+                message = Some(("Launcher güncellendi, yeniden açın".into(), false, now));
+            } else {
+                message = Some((format!("New Dawn {} yüklendi!", theme::version_label(id)), false, now));
+            }
             *update_state.lock().unwrap() = update::State::UpToDate;
             upd = update::State::UpToDate;
         }
@@ -671,19 +822,23 @@ async fn main() {
                 if update_row {
                     let r = Rect::new(px, y, panel_w, 44.0);
                     match &upd {
-                        update::State::Available { id, url, size } => {
-                            let label = format!("Güncelleme var: New Dawn {}  -  İNDİR", theme::version_label(id));
+                        update::State::Available { id, game, launcher } => {
+                            let label = if game.is_some() {
+                                format!("Güncelleme var: New Dawn {}  -  İNDİR", theme::version_label(id))
+                            } else {
+                                "Launcher güncellemesi var  -  İNDİR".to_string()
+                            };
                             if ui.button(&label, r, true, !dropdown_open && launched_at.is_none()) {
-                                update::download(&root, id.clone(), url.clone(), *size, update_state.clone());
+                                update::download(&root, id.clone(), game.clone(), launcher.clone(), update_state.clone());
                             }
                         }
-                        update::State::Downloading { id, part, size } => {
+                        update::State::Downloading { label, part, size } => {
                             let got = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
                             let f = if *size > 0 { (got as f32 / *size as f32).clamp(0.0, 1.0) } else { 0.0 };
                             ui.field_box(r, false);
                             draw_rectangle(r.x + 4.0, r.y + 4.0, (r.w - 8.0) * f, r.h - 8.0, Color::new(0.93, 0.50, 0.18, 0.85));
-                            let label = format!("New Dawn {} indiriliyor...  %{}", theme::version_label(id), (f * 100.0) as u32);
-                            ui.centered(&label, r.x + r.w / 2.0, r.y + 29.0, 20, WHITE);
+                            let text = if label.is_empty() { "İndirme başlıyor...".to_string() } else { format!("{}  %{}", label, (f * 100.0) as u32) };
+                            ui.centered(&text, r.x + r.w / 2.0, r.y + 29.0, 20, WHITE);
                         }
                         _ => {}
                     }

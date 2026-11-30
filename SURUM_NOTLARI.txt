@@ -2,6 +2,14 @@ NEW DAWN - SURUM NOTLARI
 (en yeni surum en ustte)
 
 
+=== Pre-Alpha v0.4.7 ===
+
+Yeni
+- Launcher GitHub'daki yeni surumleri denetler: "Guncelleme var - INDIR" ile oyunu indirir ve kurar.
+- Launcher kendini de gunceller: yeni launcher inince kendiliginden yeniden acilir.
+- Yeni oyuncular icin kucuk kurulum paketi (NewDawn.zip): launcher ve varsayilan doku paketi; oyunu launcher indirir.
+
+
 === Pre-Alpha v0.4.6 ===
 
 Duzeltilen
