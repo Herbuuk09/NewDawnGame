@@ -19,7 +19,17 @@ use std::process::Command;
 
 /// Launcher'in kendi surumu (oyun surumunden ayri). Launcher degisince
 /// yukseltilir; Release'e NewDawnLauncher-v<surum>.exe olarak yuklenir.
-const LAUNCHER_VERSION: &str = "0.2.0";
+const LAUNCHER_VERSION: &str = "0.2.1";
+
+#[cfg(test)]
+mod order_tests {
+    #[test]
+    fn installed_versions_sort_by_number_with_prototypes_last() {
+        let mut ids = vec!["0.3.0", "0.4.6-pre-alpha", "0.1.0-pre-alpha", "0.4.0", "0.5.0-pre-alpha", "0.4.10-pre-alpha"];
+        ids.sort_by(|a, b| super::version_order(a, b));
+        assert_eq!(ids, ["0.5.0-pre-alpha", "0.4.10-pre-alpha", "0.4.6-pre-alpha", "0.1.0-pre-alpha", "0.4.0", "0.3.0"]);
+    }
+}
 
 const MIN_RAM_MB: u32 = 512;
 const RAM_STEP_MB: u32 = 256;
@@ -599,15 +609,19 @@ fn scan_versions(root: &Path) -> Vec<Version> {
             }
         }
     }
-    // En yeni derlenen surum en ustte. (Numaraya gore siralanamaz: surum adlari
-    // "0.4.0" -> "0.1.0-pre-alpha" seklinde yeniden basladi.)
-    let built = |v: &Version| {
-        std::fs::metadata(&v.exe)
-            .and_then(|m| m.modified())
-            .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
-    };
-    list.sort_by(|a, b| built(b).cmp(&built(a)).then(b.id.cmp(&a.id)));
+    list.sort_by(|a, b| version_order(&a.id, &b.id));
     list
+}
+
+/// Surum numarasina gore yeniden eskiye. Ekli olmayan 0.x surumleri
+/// ("0.3.0", "0.4.0") numaralar "0.1.0-pre-alpha" ile yeniden baslamadan
+/// onceki prototiplerdir: en alta konur.
+fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
+    let legacy = |v: &str| !v.contains('-') && update::numeric(v).0 == 0;
+    legacy(a)
+        .cmp(&legacy(b))
+        .then(update::numeric(b).cmp(&update::numeric(a)))
+        .then(b.cmp(a))
 }
 
 /// Surumu siler: exe kaldirilir, klasor bossa (ya da sadece indirme
@@ -961,7 +975,7 @@ async fn main() {
                     match &upd {
                         update::State::Available { id, game, launcher } => {
                             let label = if game.is_some() {
-                                format!("Güncelleme var: New Dawn {}  -  İNDİR", theme::version_label(id))
+                                format!("New Dawn {} (en yeni)  -  İNDİR", theme::version_label(id))
                             } else {
                                 "Launcher güncellemesi var  -  İNDİR".to_string()
                             };
@@ -1027,8 +1041,7 @@ async fn main() {
                         } else if i == selected_version {
                             draw_rectangle(r.x, r.y, r.w, r.h, Color::new(1.0, 1.0, 1.0, 0.08));
                         }
-                        let tag = if i == 0 { "  (en yeni)" } else { "" };
-                        ui.text(&format!("New Dawn {}{}", theme::version_label(&v.id), tag), r.x + 12.0, r.y + 25.0, 20, WHITE);
+                        ui.text(&format!("New Dawn {}", theme::version_label(&v.id)), r.x + 12.0, r.y + 25.0, 20, WHITE);
                         if ui.hover(r) || on_del {
                             if ui.button("Sil", del, false, !busy) {
                                 pending_delete = Some(i);
@@ -1196,8 +1209,7 @@ async fn main() {
                                 draw_rectangle(r.x, r.y, r.w, r.h, Color::new(1.0, 1.0, 1.0, 0.04));
                             }
                             let latest = list_scroll + row == 0;
-                            let tag = if latest { "  (en yeni)" } else { "" };
-                            ui.text(&format!("New Dawn {}{}", theme::version_label(&rel.id), tag), r.x + 12.0, r.y + 27.0, 20, WHITE);
+                            ui.text(&format!("New Dawn {}", theme::version_label(&rel.id)), r.x + 12.0, r.y + 27.0, 20, WHITE);
                             let btn = Rect::new(r.x + r.w - 96.0, r.y + 5.0, 90.0, row_h - 10.0);
                             let installed = versions.iter().any(|v| v.id == rel.id);
                             match &busy {

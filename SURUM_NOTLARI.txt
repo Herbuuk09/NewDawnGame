@@ -5,6 +5,13 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Launcher v0.2.1 ===
+
+Duzeltilen
+- Eski bir surum indirilince listede "(en yeni)" yaziyordu. Artik "(en yeni)" sadece en yeni surum yuklu degilse indirme dugmesinde yazar.
+- Yuklu surumler indirilme zamanina gore degil, surum numarasina gore siralanir (yeniden eskiye).
+
+
 === Pre-Alpha v0.5.0 ===
 
 Kaldirilan
