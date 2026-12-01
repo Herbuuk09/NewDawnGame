@@ -5,6 +5,22 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.13.0 ===
+
+Degisen
+- NewDawn Engine yeni yerlesim (oyun motoru editorleri gibi):
+  - Ustte menu cubugu (Dosya, Duzen, Gorunum, Araclar, Yardim) ve arac cubugu (kaydet, geri al / yinele, model ice aktar, oyun klasoru, VS Code, oyunu baslat).
+  - Solda Hiyerarsi agaci: Kaynak Paketi, Canlilar, Oyun Degerleri, Degisiklikler.
+  - Ortada sekmeli belge alani: 3B Sahne ve Doku Editoru.
+  - Sagda Ozellikler: arama kutusu, mavi basliklı acilir kapanir bolumler.
+  - Altta Varliklar: kucuk resimli bloklar, canlilar, ikonlar ve arayuz parcalari; Degisiklikler ve Cikti sekmeleri.
+  - En altta durum cubugu. Paneller kenarlarindan surukleyerek boyutlanir, Gorunum menusunden gizlenir.
+- Oyun degerlerinde geri al / yinele (Ctrl+Z / Ctrl+Y).
+- Araclar > Oyunu baslat.
+
+Duzeltme
+- Suyun adi bloklar listesinde "Su" olarak gorunur.
+
 === Pre-Alpha v0.12.1 ===
 
 Degisen

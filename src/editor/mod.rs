@@ -419,6 +419,8 @@ pub struct TexEditor {
     /// NewDawn Engine'de: editorun cizildigi alan (None: tam ekran). Alan
     /// verilince "Geri" dugmesi ve Esc ile geri donus yoktur.
     area: Option<Rect>,
+    /// NewDawn Engine: klavye kisayollari kapali (Engine'in yazi kutusu odakta)
+    keys_off: bool,
 }
 
 impl Default for TexEditor {
@@ -467,6 +469,7 @@ impl Default for TexEditor {
             slider_drag: None,
             backspace: 0.0,
             area: None,
+            keys_off: false,
         }
     }
 }
@@ -966,7 +969,7 @@ impl TexEditor {
             if is_key_pressed(KeyCode::Escape) {
                 self.modal = Modal::None;
             }
-        } else {
+        } else if !self.keys_off {
             action = self.shortcuts();
         }
         let l = self.layout();
@@ -2342,6 +2345,181 @@ impl TexEditor {
         let area_y = l.center.y + 14.0 + (34.0 + 8.0) + (34.0 + 10.0) + 3.0 + RULER;
         let (fx, fy) = self.canvas.face_origin(NetFace::Front);
         vec2(area_x, area_y) + self.pan + vec2((fx + 5) as f32 + 0.5, (fy + 9) as f32 + 0.5) * self.zoom
+    }
+}
+
+/// NewDawn Engine panellerinin gordugu girdi bilgisi (blok, simge, arayuz)
+#[derive(Clone, Debug, PartialEq)]
+pub struct EntryInfo {
+    pub name: String,
+    /// Blok kimligi (yalnizca bloklarda)
+    pub block_id: Option<u8>,
+    /// Paketteki goreli dosya
+    pub file: String,
+    /// Paketin bu girdi icin kendi dosyasi var mi
+    pub own: bool,
+    /// Resim boyu (blokta bir yuzun boyu)
+    pub size: (u32, u32),
+}
+
+/// NewDawn Engine: editordeki paketin bilgisi
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PackSummary {
+    pub folder: String,
+    pub name: String,
+    pub author: String,
+    pub description: String,
+    pub version: String,
+    pub read_only: bool,
+}
+
+/// NewDawn Engine'in editoru barindirmasi icin (hiyerarsi, ozellikler,
+/// varlik gorunumu, menuler)
+impl TexEditor {
+    /// Gorunen bolum
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// Editorun kendi penceresi (kaydedilmemis degisiklik / yeni paket) acik mi
+    pub fn modal_open(&self) -> bool {
+        !matches!(self.modal, Modal::None)
+    }
+
+    /// Bolumdeki girdi sayisi (Paket Bilgisi'nde 0)
+    pub fn entry_count(&self, m: Mode) -> usize {
+        match m {
+            Mode::Blocks => self.blocks.len(),
+            Mode::Icons | Mode::Ui => m.flat_index().map_or(0, |k| self.flats[k].refs.len()),
+            Mode::Info => 0,
+        }
+    }
+
+    /// Bolumde secili (tuvalde acik ya da en son acilan) girdi
+    pub fn current_entry(&self, m: Mode) -> Option<usize> {
+        match m {
+            Mode::Blocks => (!self.blocks.is_empty()).then_some(self.block),
+            Mode::Icons | Mode::Ui => m.flat_index().filter(|&k| !self.flats[k].refs.is_empty()).map(|k| self.flats[k].sel),
+            Mode::Info => None,
+        }
+    }
+
+    /// Girdinin bilgisi
+    pub fn entry_info(&self, m: Mode, i: usize) -> Option<EntryInfo> {
+        match m {
+            Mode::Blocks => {
+                let b = self.blocks.get(i)?;
+                Some(EntryInfo {
+                    name: b.name.clone(),
+                    block_id: Some(b.id),
+                    file: format!("blocks/{}.png", b.file_key),
+                    own: self.own.get(i).copied().unwrap_or(false),
+                    size: (self.pack_n, self.pack_n),
+                })
+            }
+            Mode::Icons | Mode::Ui => {
+                let f = &self.flats[m.flat_index()?];
+                let r = f.refs.get(i)?;
+                let size = f.icons.pixels.get(i).map_or(r.size, |p| (p.0, p.1));
+                Some(EntryInfo {
+                    name: r.name.clone(),
+                    block_id: None,
+                    file: r.rel_path(),
+                    own: f.own.get(i).copied().unwrap_or(false),
+                    size,
+                })
+            }
+            Mode::Info => None,
+        }
+    }
+
+    /// Girdinin simgesi (x, y)'deki `s` boyundaki kareye
+    pub fn draw_entry_icon(&self, m: Mode, i: usize, x: f32, y: f32, s: f32) {
+        match m {
+            Mode::Blocks => self.icons.draw(i, x, y, s),
+            Mode::Icons | Mode::Ui => {
+                if let Some(k) = m.flat_index() {
+                    self.flats[k].icons.draw(i, x, y, s);
+                }
+            }
+            Mode::Info => {}
+        }
+    }
+
+    /// Editordeki paketin bilgisi (kaydedilmis hali)
+    pub fn pack_summary(&self) -> PackSummary {
+        if self.packs.is_empty() {
+            return PackSummary::default();
+        }
+        let p = self.pack_entry();
+        PackSummary {
+            folder: p.folder.clone(),
+            name: self.info_saved.name.clone(),
+            author: self.info_saved.author.clone(),
+            description: self.info_saved.description.clone(),
+            version: self.info_saved.version.clone(),
+            read_only: p.read_only(),
+        }
+    }
+
+    /// Engine'den bolum / girdi secimi. Tuvalde kaydedilmemis degisiklik
+    /// varsa editorun kendi sorusu acilir.
+    pub fn engine_select(&mut self, m: Mode, entry: Option<usize>) {
+        if !self.opened || !matches!(self.modal, Modal::None) {
+            return;
+        }
+        if m == Mode::Info {
+            self.mode = m;
+            self.info_focus = None;
+            return;
+        }
+        let len = self.entry_count(m);
+        let now = self.current_entry(m).unwrap_or(0);
+        let target = entry.unwrap_or(now).min(len.saturating_sub(1));
+        if m == self.canvas_mode && target == now {
+            self.mode = m;
+            self.info_focus = None;
+            return;
+        }
+        if self.canvas_dirty() {
+            self.modal = Modal::Unsaved(if m == self.canvas_mode { Nav::Block(target) } else { Nav::Mode(m) });
+            return;
+        }
+        self.mode = m;
+        self.canvas_mode = m;
+        self.info_focus = None;
+        match m.flat_index() {
+            Some(k) => self.flats[k].sel = target,
+            None => self.block = target,
+        }
+        self.load_current_block();
+    }
+
+    /// Kaydet (menu / arac cubugu)
+    pub fn engine_save(&mut self) -> EditorAction {
+        self.save()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    pub fn engine_undo(&mut self) {
+        self.undo();
+    }
+
+    pub fn engine_redo(&mut self) {
+        self.redo();
+    }
+
+    /// Klavye kisayollari (araclar B / E / I / G / L, Ctrl+Z ...) acik mi:
+    /// Engine'in yazi kutusu odaktayken kapatilir
+    pub fn set_keys_enabled(&mut self, on: bool) {
+        self.keys_off = !on;
     }
 }
 

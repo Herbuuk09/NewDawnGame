@@ -97,6 +97,7 @@ pub fn block_name(b: u8) -> &'static str {
         COAL_ORE => "Kömür Cevheri",
         COAL_BLOCK => "Kömür Bloğu",
         FURNACE => "Fırın",
+        WATER => "Su",
         COAL => "Kömür",
         WOODEN_PICKAXE => "Tahta Kazma",
         RAW_MEAT => "Çiğ Et",

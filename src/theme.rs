@@ -103,6 +103,27 @@ pub mod flat {
     pub const DANGER: Color = Color::new(0.56, 0.20, 0.20, 1.0);
     pub const DANGER_HOVER: Color = Color::new(0.68, 0.25, 0.25, 1.0);
     pub const RED_TEXT: Color = Color::new(0.95, 0.45, 0.42, 1.0);
+
+    // ---- NewDawn Engine yerlesimi (Stride / Xenko benzeri koyu gri)
+    /// Pencere ve menu zemini (#2D2D30)
+    pub const DOCK_BG: Color = g(0.176);
+    /// Panel ici (#3C3C3C)
+    pub const DOCK_PANEL: Color = g(0.235);
+    /// Panel baslik seridi
+    pub const DOCK_TITLE: Color = g(0.155);
+    /// Panel ve satir ayirici ince cizgi
+    pub const DOCK_LINE: Color = g(0.125);
+    /// Yazi / sayi kutusu zemini
+    pub const DOCK_FIELD: Color = g(0.165);
+    /// Fare ustundeki satir
+    pub const DOCK_HOVER: Color = Color::new(1.0, 1.0, 1.0, 0.07);
+    /// Secili satir / kutucuk
+    pub const DOCK_SELECT: Color = Color::new(0.20, 0.42, 0.63, 1.0);
+    /// Ozellik bolumu basligi (mavi serit)
+    pub const SECTION: Color = Color::new(0.16, 0.37, 0.56, 1.0);
+    pub const SECTION_HOVER: Color = Color::new(0.20, 0.44, 0.65, 1.0);
+    /// Durum noktasi: hazir / kendi dosyasi
+    pub const STATUS_OK: Color = Color::new(0.33, 0.78, 0.33, 1.0);
 }
 
 fn near(a: Color, b: Color) -> bool {

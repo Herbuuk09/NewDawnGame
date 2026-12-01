@@ -157,7 +157,8 @@ pub fn get() -> Tuning {
     if let Some(t) = CURRENT.read().ok().and_then(|c| *c) {
         return t;
     }
-    let t = load_file();
+    // Testler oyuncunun ayar dosyasindan etkilenmez: hep varsayilan
+    let t = if cfg!(test) { Tuning::default() } else { load_file() };
     if let Ok(mut c) = CURRENT.write() {
         *c = Some(t);
     }

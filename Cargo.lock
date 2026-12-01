@@ -866,7 +866,7 @@ dependencies = [
 
 [[package]]
 name = "new_dawn"
-version = "0.12.1-pre-alpha"
+version = "0.13.0-pre-alpha"
 dependencies = [
  "cpal",
  "fontdue",
