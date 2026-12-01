@@ -14,11 +14,13 @@
 //! | `history.rs` | geri al / yinele                                         |
 //! | `ruler.rs`   | cetvel cizgileri                                         |
 //! | `color.rs`   | RGB / HSV, palet                                         |
+//! | `color_panel.rs` | sag paneldeki renk secimi (basit / detayli), yerlesim |
 //! | `packs.rs`   | paket listesi, yeni paket / kopya, okuma ve kaydetme     |
 //! | `png.rs`     | PNG yazici                                               |
 //! | `preview.rs` | 3B onizleme (render hedefi, fareyle dondurme)            |
 mod canvas;
 mod color;
+mod color_panel;
 mod history;
 mod packs;
 pub(crate) mod png;
@@ -257,7 +259,12 @@ impl Layout {
         let m = 12.0;
         let top_h = 60.0;
         let left_w = (sw * 0.18).clamp(200.0, 270.0);
-        let right_w = (sw * 0.23).clamp(260.0, 340.0);
+        let mut right_w = (sw * 0.23).clamp(260.0, 340.0);
+        // Dar alanda (NewDawn Engine sekmesi) sag panel biraz daralir, tuval sigsin
+        let center_w = sw - 4.0 * m - left_w - right_w;
+        if center_w < 260.0 {
+            right_w = (right_w - (260.0 - center_w)).max(220.0);
+        }
         let y0 = m + top_h + m;
         let h = (sh - y0 - m).max(200.0);
         let left = Rect::new(ox + m, oy + y0, left_w, h);
@@ -397,6 +404,12 @@ pub struct TexEditor {
     /// Rengin HSV hali (gri renkte ton kaybolmasin diye ayri tutulur)
     hsv: (f32, f32, f32),
     recent: Vec<Rgba>,
+    /// Renk bolumu: detayli surguler acik mi, kaydirma, onceki renk ve
+    /// suren tiklama / surukleme baslamadan onceki renk
+    color_detail: bool,
+    color_scroll: f32,
+    color_prev: Rgba,
+    pick_start: Option<Rgba>,
     zoom: f32,
     pan: Vec2,
     fit: bool,
@@ -454,6 +467,10 @@ impl Default for TexEditor {
             color,
             hsv: color::rgb_to_hsv(color),
             recent: Vec::new(),
+            color_detail: false,
+            color_scroll: 0.0,
+            color_prev: color,
+            pick_start: None,
             zoom: 8.0,
             pan: Vec2::ZERO,
             fit: true,
@@ -1745,19 +1762,13 @@ impl TexEditor {
         let x = r.x + 14.0;
         let w = r.w - 28.0;
         // Renk bolumunun yuksekligi once hesaplanir; onizleme kalan yeri alir
-        let sw_cell = 24.0;
-        let pal_cols = (((w - 64.0) / sw_cell).floor() as usize).clamp(6, 12);
-        let pal_rows = color::PALETTE.len().div_ceil(pal_cols);
-        let slider_h = 22.0;
-        let color_h = 28.0 + (pal_rows as f32 * sw_cell).max(56.0) + 10.0 + 7.0 * slider_h + 10.0 + 24.0 + 8.0;
-        let prev_top = r.y + 30.0;
-        let tools_h = 64.0;
-        let size = (r.h - 30.0 - color_h - tools_h - 18.0).min(w).max(80.0);
+        let rl = color_panel::right_layout(r, self.color_detail);
+        let tools_h = color_panel::TOOLS_H;
         let flat = self.canvas.is_flat();
         section_label(if flat { "Önizleme" } else { "3B Önizleme" }, x, r.y + 28.0);
-        let pr = Rect::new(x + (w - size) / 2.0, prev_top + 8.0, size, size);
+        let pr = rl.preview;
         inner_box(pr);
-        let ty = pr.y + pr.h + 8.0;
+        let ty = rl.tools_y;
         let tile = tools_h - 8.0;
         if flat {
             self.draw_flat_preview(pr, m, tip);
@@ -1842,108 +1853,7 @@ impl TexEditor {
         }
 
         // ---- Renk
-        let mut y = ty + tools_h + 6.0;
-        section_label("Renk", x, y + 14.0);
-        y += 24.0;
-        // Secili renk kutusu
-        let big = 52.0;
-        checker(Rect::new(x, y, big, big), vec2(x, y), 6.0, theme::tone(Color::new(0.8, 0.8, 0.82, 1.0)), theme::tone(Color::new(0.6, 0.6, 0.63, 1.0)));
-        draw_rectangle(x, y, big, big, rgba_color(self.color));
-        draw_rectangle_lines(x, y, big, big, 2.0, theme::tone(theme::MAROON));
-        if hit(m, x, y, big, big) {
-            *tip = Some(format!("Seçili renk {}", color::hex(self.color)));
-        }
-        // Palet
-        let px0 = x + big + 10.0;
-        for (i, c) in color::PALETTE.iter().enumerate() {
-            let (col, row) = ((i % pal_cols) as f32, (i / pal_cols) as f32);
-            let (bx, by) = (px0 + col * sw_cell, y + row * sw_cell);
-            let s = sw_cell - 3.0;
-            draw_rectangle(bx, by, s, s, rgba_color(*c));
-            let sel = *c == self.color;
-            draw_rectangle_lines(bx, by, s, s, if sel { 2.0 } else { 1.0 }, if sel { WHITE } else { theme::tone(Color::new(0.0, 0.0, 0.0, 0.6)) });
-            if hit(m, bx, by, s, s) {
-                *tip = Some(color::hex(*c));
-                if click {
-                    self.set_color(*c);
-                }
-            }
-        }
-        y += (pal_rows as f32 * sw_cell).max(big) + 10.0;
-        // Surguler: R G B, H S V, A
-        let (h, s, v) = self.hsv;
-        let c = self.color;
-        let rows: [(&str, &str, f32); 7] = [
-            ("R", "Kırmızı", c[0] as f32 / 255.0),
-            ("G", "Yeşil", c[1] as f32 / 255.0),
-            ("B", "Mavi", c[2] as f32 / 255.0),
-            ("H", "Ton", h / 360.0),
-            ("S", "Doygunluk", s),
-            ("V", "Parlaklık", v),
-            ("A", "Saydamlık: 0 tamamen saydam, 255 tamamen opak.", c[3] as f32 / 255.0),
-        ];
-        for (i, (label, help, t)) in rows.iter().enumerate() {
-            let sy = y + i as f32 * slider_h;
-            let grad = |k: f32| -> Color {
-                let k = k.clamp(0.0, 1.0);
-                match i {
-                    0 => rgba_color([(k * 255.0) as u8, c[1], c[2], 255]),
-                    1 => rgba_color([c[0], (k * 255.0) as u8, c[2], 255]),
-                    2 => rgba_color([c[0], c[1], (k * 255.0) as u8, 255]),
-                    3 => rgba_color(color::hsv_to_rgb(k * 360.0, 1.0, 1.0, 255)),
-                    4 => rgba_color(color::hsv_to_rgb(h, k, v.max(0.2), 255)),
-                    5 => rgba_color(color::hsv_to_rgb(h, s, k, 255)),
-                    _ => rgba_color([c[0], c[1], c[2], (k * 255.0) as u8]),
-                }
-            };
-            let value = match i {
-                3 => format!("{}", h.round() as i32),
-                4 | 5 => format!("{}", (t * 100.0).round() as i32),
-                _ => format!("{}", (t * 255.0).round() as i32),
-            };
-            if let Some(nt) = self.color_slider(i, label, &value, x, sy, w, slider_h - 4.0, *t, m, grad) {
-                let b = (nt * 255.0).round() as u8;
-                match i {
-                    0..=2 => {
-                        let mut nc = self.color;
-                        nc[i] = b;
-                        self.set_color(nc);
-                    }
-                    3..=5 => {
-                        let (mut h2, mut s2, mut v2) = self.hsv;
-                        match i {
-                            3 => h2 = nt * 360.0,
-                            4 => s2 = nt,
-                            _ => v2 = nt,
-                        }
-                        self.hsv = (h2, s2, v2);
-                        self.color = color::hsv_to_rgb(h2, s2, v2, self.color[3]);
-                    }
-                    _ => self.color[3] = b,
-                }
-            }
-            if hit(m, x, sy, w, slider_h) && self.slider_drag.is_none() {
-                *tip = Some((*help).into());
-            }
-        }
-        y += 7.0 * slider_h + 10.0;
-        // Son kullanilan renkler
-        let rs = 22.0;
-        for (i, c) in self.recent.clone().iter().enumerate() {
-            let bx = x + i as f32 * (rs + 2.0);
-            if bx + rs > x + w {
-                break;
-            }
-            checker(Rect::new(bx, y, rs, rs), vec2(bx, y), 5.5, theme::tone(Color::new(0.8, 0.8, 0.82, 1.0)), theme::tone(Color::new(0.6, 0.6, 0.63, 1.0)));
-            draw_rectangle(bx, y, rs, rs, rgba_color(*c));
-            draw_rectangle_lines(bx, y, rs, rs, 1.0, theme::tone(Color::new(0.0, 0.0, 0.0, 0.6)));
-            if hit(m, bx, y, rs, rs) {
-                *tip = Some(format!("Son kullanılan renk {}", color::hex(*c)));
-                if click {
-                    self.set_color(*c);
-                }
-            }
-        }
+        self.draw_color(r, &rl, m, click, tip);
     }
 
     /// Duz resim onizlemesi: ustte resmin tamami, altta oyundaki hali (9
@@ -2327,6 +2237,16 @@ impl TexEditor {
             self.remember_color();
         }
         self.set_color([245, 140, 40, 255]);
+        // NEW_DAWN_BENCH_EDITOR_AREA=900x600: editor o boyda bir alanda
+        // (NewDawn Engine sekmesi gibi); NEW_DAWN_BENCH_EDITOR_DETAIL=1:
+        // renk bolumu detayli
+        if let Some((w, h)) = std::env::var("NEW_DAWN_BENCH_EDITOR_AREA").ok().and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some((w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?))
+        }) {
+            self.area = Some(Rect::new(0.0, 0.0, w, h));
+        }
+        self.color_detail = std::env::var("NEW_DAWN_BENCH_EDITOR_DETAIL").is_ok_and(|v| v == "1");
         match variant {
             "editor_copy" => self.open_copy_modal(self.modal_n()),
             "editor_zoom" => {

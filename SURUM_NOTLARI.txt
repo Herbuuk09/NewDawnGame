@@ -5,6 +5,15 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.16.0 ===
+
+Yeni
+- Doku editorunde basit renk secimi: buyuk renk alaninda ve renk seridinde fareyle surukleyerek secilir; son kullanilan renkler ve hazir palet. "Detayli" dugmesi eski kaydiricilari (R G B, H S V, A) acar.
+
+Duzeltme
+- Doku editorunun renk bolumu pencereden tasmiyor (kucuk pencerede kayar).
+- Gelistirme aracina gomulu oyunda fare kilidi guclendirildi.
+
 === Pre-Alpha v0.15.0 ===
 
 Yeni

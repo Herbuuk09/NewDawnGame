@@ -33,6 +33,7 @@ mod win {
         pub fn GetClientRect(h: isize, r: *mut Rect) -> i32;
         pub fn ClientToScreen(h: isize, p: *mut Point) -> i32;
         pub fn ClipCursor(r: *const Rect) -> i32;
+        pub fn SetCursorPos(x: i32, y: i32) -> i32;
     }
 }
 
@@ -63,7 +64,12 @@ pub fn keep_cursor_inside(want: bool) {
             }
             let screen = win::Rect { left: a.x, top: a.y, right: b.x, bottom: b.y };
             if screen.right > screen.left && screen.bottom > screen.top {
-                unsafe { win::ClipCursor(&screen) };
+                // Kilit + imleci ortada tut: Windows kilidi kaldirsa da fare
+                // disari kacmaz; bakis ham fare hareketinden okunur
+                unsafe {
+                    win::ClipCursor(&screen);
+                    win::SetCursorPos((screen.left + screen.right) / 2, (screen.top + screen.bottom) / 2);
+                }
                 CLIPPED.store(true, Ordering::Relaxed);
             }
             return;
