@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn builtin_files_match_generator() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("mobs");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("models");
         for (file, text) in builtin_files() {
             if std::env::var_os("ND_WRITE_MODELS").is_some() {
                 std::fs::write(dir.join(file), &text).unwrap();
@@ -467,7 +467,7 @@ mod tests {
         assert_eq!(cell(&a, P_SKIN), cell(&b, P_SKIN));
         assert_ne!(cell(&a, P_SHIRT), cell(&b, P_SHIRT));
         // Gomulu dosyanin dokusu varsayilan gorunumun paleti
-        let m = parse(include_bytes!("player.bbmodel"), "player").unwrap();
+        let m = parse(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/models/player.bbmodel")).unwrap(), "player").unwrap();
         let png = crate::editor::png::encode_rgba(PALETTE_SIDE, PALETTE_SIDE, &a).unwrap();
         assert_eq!(m.png.as_deref(), Some(&png[..]));
     }

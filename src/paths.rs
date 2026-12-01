@@ -21,6 +21,8 @@ pub struct LaunchArgs {
     /// `--direct`: menuleri atla, en son oynanan dunyaya gir (yoksa yeni
     /// test dunyasi). NewDawn Engine'in Oyun sekmesi kullanir.
     pub direct: bool,
+    /// `--embedded`: oyun NewDawn Engine'in icine gomulu (fare oyun alaninda tutulur)
+    pub embedded: bool,
 }
 
 /// `--bench <sn> --bench-out <dosya> [--bench-view N] [--bench-lod N] [--bench-quality 0..2]
@@ -124,6 +126,7 @@ pub fn launch_args() -> &'static LaunchArgs {
                 "--height" => height = it.next().and_then(|v| v.parse::<u32>().ok()),
                 "--fullscreen" => a.fullscreen = true,
                 "--direct" => a.direct = true,
+                "--embedded" => a.embedded = true,
                 "--ram" => a.ram_mb = it.next().and_then(|v| v.parse::<u32>().ok()),
                 "--bench" => bench_secs = it.next().and_then(|v| v.parse::<f32>().ok()),
                 "--bench-out" => {

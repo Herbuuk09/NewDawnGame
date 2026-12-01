@@ -11,6 +11,7 @@ mod display;
 // Engine destek kodu: engine ozelligi olmadan bir kismi kullanilmaz
 #[cfg_attr(not(feature = "engine"), allow(dead_code))]
 mod editor;
+mod embed_clip;
 #[cfg(feature = "engine")]
 mod engine;
 // Engine destek kodu: engine ozelligi olmadan bir kismi kullanilmaz

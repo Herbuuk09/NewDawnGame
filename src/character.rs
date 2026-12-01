@@ -402,14 +402,16 @@ fn player_texture(def: &ModelDef, look: &Look) -> Option<Texture2D> {
 /// Sag elde tutulan esyanin donusumunu dondurur (esya cizimi icin).
 pub fn draw_character(feet: Vec3, pose: &Pose, look: &Look, brightness: f32) -> Mat4 {
     let reg = models::registry();
-    let Some(def) = reg.get(models::PLAYER as usize) else {
+    // Oyuncu modeli (assets/models/player.bbmodel); silindiyse cizilmez
+    let Some(pi) = models::index_in(&reg, models::PLAYER_NAME) else {
         return Mat4::from_translation(feet);
     };
+    let def = &reg[pi as usize];
     let mats = player_mats(def, feet, pose);
     let texture = player_texture(def, look);
     let all: Vec<Option<Mat4>> = mats.iter().copied().map(Some).collect();
     let mut batch = CubeBatch::new();
-    models::add_parts(&mut batch, models::PLAYER, &all, pose.hurt, brightness, texture.as_ref());
+    models::add_parts(&mut batch, pi, &all, pose.hurt, brightness, texture.as_ref());
     batch.flush();
     hand_matrix(def, &mats)
 }
@@ -678,11 +680,12 @@ pub fn draw_first_person_hand(
 
     // Sag kol (ve alt gruplari) oyuncu modelinden: omuz = `arm` orijini
     let reg = models::registry();
-    if let Some((def, i)) = reg.get(models::PLAYER as usize).and_then(|d| Some((d, d.part("arm_right")?))) {
+    let pi = models::index_in(&reg, models::PLAYER_NAME);
+    if let Some((pi, def, i)) = pi.and_then(|pi| reg.get(pi as usize).and_then(|d| Some((pi, d, d.part("arm_right")?)))) {
         let mats = models::subtree(def, i, arm * Mat4::from_translation(-def.parts[i].pivot));
         let texture = player_texture(def, look);
         let mut batch = CubeBatch::new();
-        models::add_parts(&mut batch, models::PLAYER, &mats, 0.0, brightness, texture.as_ref());
+        models::add_parts(&mut batch, pi, &mats, 0.0, brightness, texture.as_ref());
         batch.flush();
     }
     if let Some(id) = held {
@@ -879,7 +882,7 @@ mod tests {
 
     #[test]
     fn player_model_poses_like_old_box_model() {
-        let def = models::parse(include_bytes!("mobs/player.bbmodel"), "player").unwrap();
+        let def = models::parse(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/models/player.bbmodel")).unwrap(), "player").unwrap();
         let feet = vec3(3.0, 20.0, -7.0);
         for crouch in [false, true] {
             let pose = Pose { body_yaw: 0.7, head_yaw: 0.3, head_pitch: -0.4, walk_phase: 1.1, walk_amount: 0.9, swing: 0.4, crouch, hurt: 0.0 };

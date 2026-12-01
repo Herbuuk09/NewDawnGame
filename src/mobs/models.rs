@@ -21,19 +21,13 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-/// Gomulu test canlisi (kullanicinin ilk modeli)
-const TEST_BLOCK: &[u8] = include_bytes!("test_block.bbmodel");
-const PLAYER_FILE: &[u8] = include_bytes!("player.bbmodel");
-const COW_FILE: &[u8] = include_bytes!("cow.bbmodel");
-const SHEEP_FILE: &[u8] = include_bytes!("sheep.bbmodel");
-/// Gomulu test canlisinin adi
+/// Test canlisinin adi (assets/models/test_block.bbmodel)
+#[cfg(test)]
 pub const TEST_BLOCK_NAME: &str = "test_block";
-/// Gomulu modellerin kayittaki sabit sirasi
-pub const PLAYER: u8 = 1;
-pub const COW: u8 = 2;
-pub const SHEEP: u8 = 3;
-/// Gomulu modeller (ad, dosya), kayit sirasiyla
-const BUILTINS: [(&str, &[u8]); 4] = [(TEST_BLOCK_NAME, TEST_BLOCK), ("player", PLAYER_FILE), ("cow", COW_FILE), ("sheep", SHEEP_FILE)];
+/// Oyunun kendi canlilarinin model adlari (dosya adlari)
+pub const PLAYER_NAME: &str = "player";
+pub const COW_NAME: &str = "cow";
+pub const SHEEP_NAME: &str = "sheep";
 /// En fazla canli turu (ag numarasi u8: CUSTOM_WIRE_BASE + sira)
 pub const MAX_MODELS: usize = 200;
 
@@ -93,18 +87,6 @@ impl ModelDef {
         Mat4::from_translation(vec3(-self.offset.x, 0.0, -self.offset.z))
     }
 
-    fn empty(name: &str) -> ModelDef {
-        ModelDef {
-            name: name.to_string(),
-            tris: Vec::new(),
-            parts: vec![Part { name: String::new(), pivot: Vec3::ZERO, parent: None, tris: Vec::new() }],
-            png: None,
-            min: Vec3::ZERO,
-            max: Vec3::ZERO,
-            offset: Vec3::ZERO,
-            default_texture: false,
-        }
-    }
 }
 
 fn vec3_of(v: &serde_json::Value) -> Option<Vec3> {
@@ -365,66 +347,37 @@ pub fn parse(bytes: &[u8], name: &str) -> Option<ModelDef> {
     })
 }
 
-/// Modellerin arandigi klasorler. Engine yeni modeli `models/` icine koyar.
+/// Modellerin klasoru: `<oyun klasoru>/assets/models`. Butun modeller
+/// (oyuncu, inek, koyun dahil) buradadir; exe'ye gomulu model yoktur, silinen
+/// model oyundan da gider.
 pub fn model_dirs() -> Vec<PathBuf> {
-    let base = crate::paths::game_dir();
-    vec![base.join("assets").join("models"), base.join("models")]
+    vec![user_model_dir()]
 }
 
-/// Engine'in yeni model kopyaladigi klasor
+/// Engine'in yeni model kopyaladigi klasor (model_dirs ile ayni)
 pub fn user_model_dir() -> PathBuf {
-    crate::paths::game_dir().join("models")
+    crate::paths::game_dir().join("assets").join("models")
 }
 
-/// Bir .bbmodel dosyasi gomulu test modeliyle ayni mi (tekrar eklenmez)
-pub fn is_embedded_test(bytes: &[u8]) -> bool {
-    bytes == TEST_BLOCK
-}
-
-/// Gomulu modellerin dosyalari (player, cow, sheep, test_block) hicbir model
-/// klasorunde yoksa `models/` icine yazar. Var olan dosyaya dokunmaz.
-pub fn ensure_default_files() {
-    let dir = user_model_dir();
-    let dirs = model_dirs();
-    write_missing(&dir, &dirs);
-}
-
-fn write_missing(dir: &std::path::Path, dirs: &[PathBuf]) {
-    for (name, bytes) in BUILTINS {
-        let file = format!("{name}.bbmodel");
-        if dirs.iter().any(|d| d.join(&file).exists()) {
-            continue;
-        }
-        if std::fs::create_dir_all(dir).is_ok() {
-            if let Err(e) = std::fs::write(dir.join(&file), bytes) {
-                eprintln!("Model yazilamadi: {} ({e})", dir.join(&file).display());
-            }
-        }
-    }
+/// Eski surum uyumu: exe'ye gomulu model artik yok
+pub fn is_embedded_test(_bytes: &[u8]) -> bool {
+    false
 }
 
 static REGISTRY: RwLock<Option<Arc<Vec<ModelDef>>>> = RwLock::new(None);
 /// Her yeniden yuklemede artar (GPU doku onbellegi tazelensin)
 static GENERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Modelleri diskten yeniden okur (engine yeni model ekleyince / silince).
-/// Gomulu modeller hep ayni sirada (0..3); digerleri dosya adina gore.
+/// Modelleri diskten yeniden okur (engine yeni model ekleyince / silince)
 pub fn reload() {
-    // Ilk yuklemede eksik varsayilan dosyalari yaz (testlerde diske dokunma)
-    #[cfg(not(test))]
-    {
-        static DEFAULTS: std::sync::Once = std::sync::Once::new();
-        DEFAULTS.call_once(ensure_default_files);
-    }
-    let fresh = Arc::new(scan(&model_dirs(), &user_model_dir()));
+    let fresh = Arc::new(scan(&model_dirs()));
     if let Ok(mut r) = REGISTRY.write() {
         *r = Some(fresh);
     }
     GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Butun modeller (ilk cagrida okunur). Sira sabit: gomulu modeller
-/// (test_block, player, cow, sheep), sonra dosya adina gore.
+/// Butun modeller (ilk cagrida okunur), dosya adina gore sirali
 pub fn registry() -> Arc<Vec<ModelDef>> {
     if let Some(r) = REGISTRY.read().ok().and_then(|r| r.clone()) {
         return r;
@@ -437,9 +390,19 @@ fn stem_of(p: &std::path::Path) -> String {
     p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
-/// Model dosyalarini tarar ve okur. `user_dir`deki dosya ayni adli diger
-/// klasordekinden once gelir (gomulu modelin yerine gecerken).
-fn scan(dirs: &[PathBuf], user_dir: &std::path::Path) -> Vec<ModelDef> {
+/// Oyuncunun dokusu ureticinin varsayilan paleti mi? (o zaman oyuncunun
+/// gorunum renkleriyle boyanir). Pikseller karsilastirilir: Blockbench
+/// dosyayi yeniden kaydedip PNG'yi farkli sikistirsa da tanir.
+fn is_default_player_texture(png: &[u8]) -> bool {
+    let Ok(img) = Image::from_file_with_format(png, Some(ImageFormat::Png)) else {
+        return false;
+    };
+    let def = super::builtin::palette_rgba(&super::builtin::player_palette(&crate::character::Look::local()));
+    img.bytes == def
+}
+
+/// Model dosyalarini tarar ve okur (dosya adina gore, ayni ad bir kez)
+fn scan(dirs: &[PathBuf]) -> Vec<ModelDef> {
     let mut files: Vec<PathBuf> = dirs
         .iter()
         .filter_map(|d| std::fs::read_dir(d).ok())
@@ -448,31 +411,6 @@ fn scan(dirs: &[PathBuf], user_dir: &std::path::Path) -> Vec<ModelDef> {
         .collect();
     files.sort();
     let mut out: Vec<ModelDef> = Vec::new();
-    // Gomulu modeller: gecerli dosya varsa o, yoksa exe'deki
-    for (name, bytes) in BUILTINS {
-        let builtin = parse(bytes, name);
-        let mut candidates: Vec<&PathBuf> = files.iter().filter(|p| stem_of(p) == name).collect();
-        candidates.sort_by_key(|p| !p.starts_with(user_dir));
-        let from_file = candidates.into_iter().find_map(|path| {
-            let m = std::fs::read(path).ok().and_then(|b| parse(&b, name));
-            if m.is_none() {
-                eprintln!("Model okunamadi: {}", path.display());
-            }
-            m
-        });
-        let def = match (from_file, builtin) {
-            (Some(mut m), b) => {
-                m.default_texture = m.png.is_some() && b.is_some_and(|b| b.png == m.png);
-                m
-            }
-            (None, Some(mut b)) => {
-                b.default_texture = true;
-                b
-            }
-            (None, None) => ModelDef::empty(name),
-        };
-        out.push(def);
-    }
     for path in files {
         let name = stem_of(&path);
         if name.is_empty() || out.iter().any(|m| m.name == name) || out.len() >= MAX_MODELS {
@@ -481,15 +419,22 @@ fn scan(dirs: &[PathBuf], user_dir: &std::path::Path) -> Vec<ModelDef> {
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
-        if bytes == TEST_BLOCK {
-            continue;
-        }
         match parse(&bytes, &name) {
-            Some(m) => out.push(m),
+            Some(mut m) => {
+                if name == PLAYER_NAME {
+                    m.default_texture = m.png.as_deref().is_some_and(is_default_player_texture);
+                }
+                out.push(m)
+            }
             None => eprintln!("Model okunamadi: {}", path.display()),
         }
     }
     out
+}
+
+/// Listede ada gore sira
+pub fn index_in(reg: &[ModelDef], name: &str) -> Option<u8> {
+    reg.iter().position(|m| m.name.eq_ignore_ascii_case(name)).map(|i| i as u8)
 }
 
 /// Ada gore canli turu (sirasi)
@@ -629,9 +574,15 @@ pub fn subtree(def: &ModelDef, part: usize, m: Mat4) -> Vec<Option<Mat4>> {
 mod tests {
     use super::*;
 
+    /// Depodaki model dosyasi (assets/models)
+    fn repo_model(name: &str) -> Vec<u8> {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("models").join(format!("{name}.bbmodel"));
+        std::fs::read(p).expect("model dosyasi")
+    }
+
     #[test]
     fn test_block_model_parses_and_sits_on_ground() {
-        let m = parse(TEST_BLOCK, TEST_BLOCK_NAME).expect("gomulu model okunmali");
+        let m = parse(&repo_model(TEST_BLOCK_NAME), TEST_BLOCK_NAME).expect("model okunmali");
         assert!(m.tris.len() > 20);
         assert!(m.png.is_some(), "gomulu doku");
         assert!(m.min.y.abs() < 1e-4, "taban yerde");
@@ -725,31 +676,21 @@ mod tests {
     }
 
     #[test]
-    fn file_overrides_builtin_and_defaults_are_written() {
+    fn scan_reads_folder_only_and_deleted_models_are_gone() {
         let dir = std::env::temp_dir().join(format!("nd_models_{}", std::process::id()));
-        let user = dir.join("models");
-        let assets = dir.join("assets").join("models");
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&assets).unwrap();
-        let dirs = vec![assets.clone(), user.clone()];
-        // Yoksa yazilir, varsa dokunulmaz (assets'teki inek de sayilir)
-        std::fs::write(assets.join("cow.bbmodel"), arm_model(false)).unwrap();
-        write_missing(&user, &dirs);
-        assert_eq!(std::fs::read(user.join("player.bbmodel")).unwrap(), PLAYER_FILE);
-        assert!(!user.join("cow.bbmodel").exists());
-        std::fs::write(user.join("sheep.bbmodel"), b"bozuk").unwrap();
-        write_missing(&user, &dirs);
-        assert_eq!(std::fs::read(user.join("sheep.bbmodel")).unwrap(), b"bozuk");
-        std::fs::write(user.join("tavuk.bbmodel"), arm_model(true)).unwrap();
-
-        let reg = scan(&dirs, &user);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("player.bbmodel"), repo_model(PLAYER_NAME)).unwrap();
+        std::fs::write(dir.join("cow.bbmodel"), arm_model(false)).unwrap();
+        std::fs::write(dir.join("bozuk.bbmodel"), b"bozuk").unwrap();
+        let reg = scan(&[dir.clone()]);
         let names: Vec<&str> = reg.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(names, ["test_block", "player", "cow", "sheep", "tavuk"]);
-        // Dosyadaki inek gomuluyu ezer; bozuk koyun dosyasi yerine gomulu
-        assert_eq!(reg[COW as usize].tris.len(), 36);
-        assert!(!reg[COW as usize].default_texture);
-        assert_eq!(reg[SHEEP as usize].tris.len(), parse(SHEEP_FILE, "sheep").unwrap().tris.len());
-        assert!(reg[SHEEP as usize].default_texture && reg[PLAYER as usize].default_texture);
+        assert_eq!(names, ["cow", "player"], "bozuk dosya atlanir, gomulu model yok");
+        assert!(reg[1].default_texture, "uretilen oyuncu dokusu taninir");
+        assert!(!reg[0].default_texture);
+        // Silinen model gider
+        std::fs::remove_file(dir.join("cow.bbmodel")).unwrap();
+        assert_eq!(scan(&[dir.clone()]).iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["player"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

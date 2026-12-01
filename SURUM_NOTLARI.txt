@@ -5,6 +5,23 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.14.0 ===
+
+Degisen
+- Butun canli modelleri (oyuncu, inek, koyun, test_block ve eklenenler) oyun klasorundeki assets/models/ icinde. Exe'ye gomulu model yok: bir modeli silersen oyundan da gider (o canli gorunmez).
+- Eski models/ klasoru artik kullanilmiyor.
+
+Yeni
+- Launcher oyunu indirirken modelleri de indirir (models.zip); sadece eksik model dosyalarini yazar, degistirdigin modellere dokunmaz.
+
+Duzeltme
+- Gelistirme aracina gomulu oyunda fare oyun alanindan disari kacmiyor (oynarken alana kilitlenir; ESC, envanter ya da baska yere tiklayinca serbest).
+
+Launcher v0.4.0
+- Modelleri indirir (assets/models).
+
+Not: cok oyunculu protokol degisti; herkes 0.14.0 kullanmali.
+
 === Pre-Alpha v0.13.0 ===
 
 Yeni

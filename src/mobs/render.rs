@@ -57,19 +57,21 @@ fn draw_mob(batch: &mut CubeBatch, m: &Mob) {
     let red = (m.hurt_flash / HURT_TIME).clamp(0.0, 1.0);
     let root = root_matrix(m);
     let swing = m.walk_phase.sin() * 0.6 * m.walk_amount.min(1.0);
-    let index = match m.kind {
-        MobKind::Cow => models::COW,
-        MobKind::Sheep => models::SHEEP,
+    let reg = models::registry();
+    // Inek / koyun modeli (assets/models); silindiyse cizilmez
+    let found = match m.kind {
+        MobKind::Cow => models::index_in(&reg, models::COW_NAME),
+        MobKind::Sheep => models::index_in(&reg, models::SHEEP_NAME),
         MobKind::Custom(i) => {
             models::add_model_posed(batch, i, &root, |_| None, red, 1.0, None);
             return;
         }
     };
     // Inek / koyun: Blockbench'teki (0, 0, 0) ayak ortasi
-    let reg = models::registry();
-    let Some(def) = reg.get(index as usize) else {
+    let Some(index) = found else {
         return;
     };
+    let def = &reg[index as usize];
     let root = root * def.anchor();
     models::add_model_posed(batch, index, &root, |n| leg_pose(n, swing), red, 1.0, None);
 }
@@ -90,7 +92,7 @@ mod tests {
 
     #[test]
     fn cow_legs_swing_in_diagonal_pairs_about_hips() {
-        let def = models::parse(include_bytes!("cow.bbmodel"), "cow").unwrap();
+        let def = models::parse(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/models/cow.bbmodel")).unwrap(), "cow").unwrap();
         let mats = models::pose_parts(&def, &def.anchor(), |n| leg_pose(n, 0.5));
         let foot = |name: &str| {
             let i = def.part(name).unwrap();

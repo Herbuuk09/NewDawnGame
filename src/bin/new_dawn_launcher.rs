@@ -19,7 +19,7 @@ use std::process::Command;
 
 /// Launcher'in kendi surumu (oyun surumunden ayri). Launcher degisince
 /// yukseltilir; Release'e NewDawnLauncher-v<surum>.exe olarak yuklenir.
-const LAUNCHER_VERSION: &str = "0.3.1";
+const LAUNCHER_VERSION: &str = "0.4.0";
 
 #[cfg(test)]
 mod order_tests {
@@ -123,6 +123,9 @@ mod update {
 
     pub const REPO: &str = "Herbuuk09/NewDawnGame";
     const ASSET: &str = "NewDawn.exe";
+    /// Release'teki canli modelleri (oyuncu, inek, koyun...): oyun klasorunun
+    /// assets/models/ klasorune acilir, sadece eksik dosyalar yazilir
+    const MODELS_ASSET: &str = "models.zip";
     /// Release'teki launcher: NewDawnLauncher-v<launcher surumu>.exe
     const LAUNCHER_PREFIX: &str = "NewDawnLauncher-v";
 
@@ -137,7 +140,7 @@ mod update {
         Checking,
         UpToDate,
         /// game: oyun surumu yerelde yoksa; launcher: Release'teki launcher daha yeniyse
-        Available { id: String, game: Option<Asset>, launcher: Option<Asset> },
+        Available { id: String, game: Option<Asset>, launcher: Option<Asset>, models: Option<Asset> },
         Downloading { id: String, label: String, part: PathBuf, size: u64 },
         /// restart: launcher degisti, yeni haliyle yeniden acilmali
         Installed { id: String, game: bool, restart: bool },
@@ -250,6 +253,7 @@ mod update {
     pub struct Release {
         pub id: String,
         pub game: Asset,
+        pub models: Option<Asset>,
     }
 
     /// "Surum Indir" ekraninin listesi
@@ -274,7 +278,7 @@ mod update {
                 if !valid_id(&id) {
                     return None;
                 }
-                Some(Release { id, game: find_asset(r, ASSET)? })
+                Some(Release { id, game: find_asset(r, ASSET)?, models: find_asset(r, MODELS_ASSET) })
             })
             .collect();
         out.sort_by(|a, b| numeric(&b.id).cmp(&numeric(&a.id)).then(b.id.cmp(&a.id)));
@@ -341,10 +345,11 @@ mod update {
             .filter(|(ver, _)| *ver > numeric(own))
             .max_by_key(|(ver, _)| *ver)
             .map(|(_, a)| a);
+        let models = game.as_ref().and_then(|_| find_asset(&v, MODELS_ASSET));
         if game.is_none() && launcher.is_none() {
             State::UpToDate
         } else {
-            State::Available { id, game, launcher }
+            State::Available { id, game, launcher, models }
         }
     }
 
@@ -412,11 +417,49 @@ mod update {
     /// Once oyunu (versions/<id>/NewDawn.exe), sonra gerekiyorsa launcher'i
     /// indirir. Her dosya once .part'a iner, boyutu tutarsa yerine konur:
     /// yarim inen surum listede gorunmez.
-    pub fn download(root: &Path, id: String, game: Option<Asset>, launcher: Option<Asset>, state: Shared) {
+    /// Indirilen models.zip'i assets/models/ klasorune acar: sadece eksik
+    /// .bbmodel dosyalari yazilir (oyuncunun degistirdigi / sildigi modele
+    /// dokunulmaz: silinen model yeni surumle geri gelir, degistirilen ezilmez).
+    fn install_models(root: &Path, zip: &Path) -> Result<(), String> {
+        let tmp = root.join("assets").join(".models_tmp");
+        let _ = std::fs::remove_dir_all(&tmp);
+        let ok = hidden(Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command"]).arg(format!(
+            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+            zip.display().to_string().replace('\'', "''"),
+            tmp.display().to_string().replace('\'', "''")
+        )))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+        let dest = root.join("assets").join("models");
+        let result = if ok {
+            std::fs::create_dir_all(&dest).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
+            for e in std::fs::read_dir(&tmp).map_err(|e| e.to_string())?.flatten() {
+                let path = e.path();
+                let is_model = path.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("bbmodel"));
+                if let (true, Some(name)) = (is_model, path.file_name()) {
+                    if !dest.join(name).exists() {
+                        let _ = std::fs::copy(&path, dest.join(name));
+                    }
+                }
+            }
+            Ok(())
+        } else {
+            Err("Modeller açılamadı".to_string())
+        };
+        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = std::fs::remove_file(zip);
+        result
+    }
+
+    pub fn download(root: &Path, id: String, game: Option<Asset>, launcher: Option<Asset>, models: Option<Asset>, state: Shared) {
         if !valid_id(&id) {
             return;
         }
         let dir = root.join("versions").join(&id);
+        let root = root.to_path_buf();
         let label = super::theme::version_label(&id);
         let set = |s: State| *state.lock().unwrap() = s;
         set(State::Downloading { id: id.clone(), label: String::new(), part: PathBuf::new(), size: 0 });
@@ -433,6 +476,15 @@ mod update {
                     fetch(token.as_deref(), a, &part)?;
                     std::fs::rename(&part, dir.join(ASSET)).map_err(|e| format!("Dosya yerleştirilemedi: {e}"))?;
                     got_game = true;
+                }
+                // Canli modelleri (oyuncu, inek, koyun...): eksik olanlar
+                if let Some(a) = &models {
+                    let assets = root.join("assets");
+                    std::fs::create_dir_all(&assets).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
+                    let part = assets.join("models.zip.part");
+                    set(State::Downloading { id: id.clone(), label: "Modeller indiriliyor...".into(), part: part.clone(), size: a.size });
+                    fetch(token.as_deref(), a, &part)?;
+                    install_models(&root, &part)?;
                 }
                 let mut restart = false;
                 if let Some(a) = &launcher {
@@ -456,6 +508,31 @@ mod update {
     mod tests {
         use super::*;
 
+        #[test]
+        fn models_zip_fills_only_missing_files() {
+            let root = std::env::temp_dir().join(format!("nd_launcher_models_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let src = root.join("src");
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::write(src.join("cow.bbmodel"), "yeni inek").unwrap();
+            std::fs::write(src.join("player.bbmodel"), "oyuncu").unwrap();
+            let zip = root.join("m.zip");
+            let made = Command::new("powershell")
+                .args(["-NoProfile", "-Command"])
+                .arg(format!("Compress-Archive -Path '{}' -DestinationPath '{}'", src.join("*").display(), zip.display()))
+                .status()
+                .unwrap();
+            assert!(made.success());
+            let dest = root.join("assets").join("models");
+            std::fs::create_dir_all(&dest).unwrap();
+            std::fs::write(dest.join("cow.bbmodel"), "duzenlenmis inek").unwrap();
+            install_models(&root, &zip).unwrap();
+            assert_eq!(std::fs::read_to_string(dest.join("cow.bbmodel")).unwrap(), "duzenlenmis inek", "var olana dokunulmaz");
+            assert_eq!(std::fs::read_to_string(dest.join("player.bbmodel")).unwrap(), "oyuncu", "eksik yazilir");
+            assert!(!zip.exists() && !root.join("assets").join(".models_tmp").exists());
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
         const JSON: &str = r#"{"tag_name":"0.4.7-pre-alpha","assets":[
             {"name":"notes.txt","url":"https://x/1","size":5},
             {"name":"NewDawnLauncher.exe","url":"https://x/old","size":1},
@@ -472,19 +549,19 @@ mod update {
         #[test]
         fn new_release_updates_game_and_launcher() {
             let s = parse(JSON.as_bytes(), &["0.4.6-pre-alpha".into()], "0.1.0");
-            assert_eq!(s, State::Available { id: "0.4.7-pre-alpha".into(), game: game(), launcher: launcher() });
+            assert_eq!(s, State::Available { id: "0.4.7-pre-alpha".into(), game: game(), launcher: launcher(), models: None });
         }
 
         #[test]
         fn same_launcher_version_only_updates_game() {
             let s = parse(JSON.as_bytes(), &[], "0.2.0");
-            assert_eq!(s, State::Available { id: "0.4.7-pre-alpha".into(), game: game(), launcher: None });
+            assert_eq!(s, State::Available { id: "0.4.7-pre-alpha".into(), game: game(), launcher: None, models: None });
         }
 
         #[test]
         fn old_launcher_with_installed_game_updates_launcher_only() {
             let s = parse(JSON.as_bytes(), &["0.4.7-pre-alpha".into()], "0.1.0");
-            assert_eq!(s, State::Available { id: "0.4.7-pre-alpha".into(), game: None, launcher: launcher() });
+            assert_eq!(s, State::Available { id: "0.4.7-pre-alpha".into(), game: None, launcher: launcher(), models: None });
         }
 
         #[test]
@@ -521,7 +598,7 @@ mod update {
                 {"name":"NewDawnLauncher-v0.2.0.exe","url":"l2","size":2},
                 {"name":"NewDawnLauncher-v0.3.0.exe","url":"l3","size":3}]}"#;
             let s = parse(json, &["0.4.8".into()], "0.1.0");
-            assert_eq!(s, State::Available { id: "0.4.8".into(), game: None, launcher: Some(Asset { url: "l3".into(), size: 3 }) });
+            assert_eq!(s, State::Available { id: "0.4.8".into(), game: None, launcher: Some(Asset { url: "l3".into(), size: 3 }), models: None });
         }
 
         #[test]
@@ -973,14 +1050,14 @@ async fn main() {
                 if update_row {
                     let r = Rect::new(px, y, panel_w, 44.0);
                     match &upd {
-                        update::State::Available { id, game, launcher } => {
+                        update::State::Available { id, game, launcher, models } => {
                             let label = if game.is_some() {
                                 format!("New Dawn {} (en yeni)  -  İNDİR", theme::version_label(id))
                             } else {
                                 "Launcher güncellemesi var  -  İNDİR".to_string()
                             };
                             if ui.button(&label, r, true, !dropdown_open && launched_at.is_none()) {
-                                update::download(&root, id.clone(), game.clone(), launcher.clone(), update_state.clone());
+                                update::download(&root, id.clone(), game.clone(), launcher.clone(), models.clone(), update_state.clone());
                             }
                         }
                         update::State::Downloading { label, part, size, .. } => {
@@ -1225,7 +1302,7 @@ async fn main() {
                                 }
                                 _ => {
                                     if ui.button("İndir", btn, latest, busy.is_none()) {
-                                        update::download(&root, rel.id.clone(), Some(rel.game.clone()), None, update_state.clone());
+                                        update::download(&root, rel.id.clone(), Some(rel.game.clone()), None, rel.models.clone(), update_state.clone());
                                     }
                                 }
                             }

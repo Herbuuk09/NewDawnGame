@@ -556,6 +556,17 @@ impl App {
         self.tick_hunger(&mut f);
         self.reload_mods_if_requested().await;
         self.poll_engine().await;
+        // Engine'e gomuluyken fare oyun alanindan kacmasin
+        if paths::launch_args().embedded {
+            let g = &self.game;
+            let playing = g.in_game
+                && self.state == State::Playing
+                && !self.chat.open
+                && !g.inventory_open
+                && !g.map_open
+                && !g.health.dead;
+            crate::embed_clip::keep_cursor_inside(playing);
+        }
         self.tick_mods(&f);
         self.tick_items(&f);
         self.stream_chunks(&mut f);
