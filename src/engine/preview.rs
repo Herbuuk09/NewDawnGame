@@ -79,7 +79,7 @@ impl ScenePreview {
         self.orbit.handle(vr, input);
         out.tip_if(input.mouse, vr, tips::PREVIEW_VIEW);
         let grid = ((span / 2.0).ceil() as i32 + 3).clamp(4, 60);
-        let m = view3d::render(VIEW_SLOT, vr, &self.orbit, Color::new(0.10, 0.07, 0.08, 1.0), || {
+        let m = view3d::render(VIEW_SLOT, vr, &self.orbit, theme::flat::SCENE, || {
             view3d::ground_grid(grid);
             for (k, id) in ids.iter().enumerate() {
                 if let Some(t) = crate::character::block_cube_textures(textures, *id) {
@@ -103,10 +103,10 @@ impl ScenePreview {
             }
         };
         for (k, id) in ids.iter().enumerate() {
-            label(vec3(block_x[k], 1.35, BLOCK_ROW_Z), crate::blocks::block_name(*id), 16.0, theme::CREAM);
+            label(vec3(block_x[k], 1.35, BLOCK_ROW_Z), crate::blocks::block_name(*id), 16.0, theme::tone(theme::CREAM));
         }
         for (k, def) in reg.iter().enumerate() {
-            label(vec3(model_x[k], def.max.y - def.min.y + 0.35, 0.0), &def.name, 18.0, theme::GOLD);
+            label(vec3(model_x[k], def.max.y - def.min.y + 0.35, 0.0), &def.name, 18.0, theme::tone(theme::GOLD));
         }
         theme::end_text_batch();
     }

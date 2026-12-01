@@ -70,16 +70,16 @@ pub fn slider_bar(r: Rect, t: f32, hover: bool) {
     let t = t.clamp(0.0, 1.0);
     let (tx, ty, tw, th) = (r.x + 8.0, r.y + r.h / 2.0 - 4.0, r.w - 16.0, 8.0);
     if !theme::draw_skin("slider_track", tx, ty, tw, th) {
-        draw_rectangle(tx, ty, tw, th, theme::MAROON);
+        draw_rectangle(tx, ty, tw, th, theme::tone(theme::MAROON));
     }
     if t > 0.0 && !theme::draw_skin("slider_fill", tx, ty, tw * t, th) {
-        draw_rectangle(tx, ty, tw * t, th, theme::GOLD);
+        draw_rectangle(tx, ty, tw * t, th, theme::tone(theme::GOLD));
     }
     let kx = tx + tw * t;
     let (kw, kh) = (14.0, 22.0);
     if !theme::draw_skin("slider_knob", kx - kw / 2.0, r.y + (r.h - kh) / 2.0, kw, kh) {
-        draw_rectangle(kx - kw / 2.0, r.y + (r.h - kh) / 2.0, kw, kh, theme::MAROON);
-        let c = if hover { WHITE } else { theme::CREAM };
+        draw_rectangle(kx - kw / 2.0, r.y + (r.h - kh) / 2.0, kw, kh, theme::tone(theme::MAROON));
+        let c = if hover { WHITE } else { theme::tone(theme::CREAM) };
         draw_rectangle(kx - 4.0, r.y + (r.h - kh) / 2.0 + 3.0, 8.0, kh - 6.0, c);
     }
 }
@@ -105,11 +105,11 @@ pub fn slider(r: Rect, t: &mut f32, input: &Input, dragging: &mut bool) -> bool 
 /// Ekrani karartip ortada panel cizer; panelin alani
 pub fn modal_frame(title: &str, w: f32, h: f32) -> Rect {
     let (sw, sh) = (screen_width(), screen_height());
-    draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, 0.6));
+    draw_rectangle(0.0, 0.0, sw, sh, theme::tone(Color::new(0.0, 0.0, 0.0, 0.6)));
     let pw = w.min(sw - 40.0);
     let r = Rect::new((sw - pw) / 2.0, (sh - h) / 2.0, pw, h);
     panel(r.x, r.y, r.w, r.h);
-    draw_rectangle(r.x, r.y, r.w, 3.0, UI_ACCENT);
+    draw_rectangle(r.x, r.y, r.w, 3.0, theme::tone(UI_ACCENT));
     theme::shadow_text(&theme::fit_text(title, r.w - 48.0, 28.0), r.x + 24.0, r.y + 48.0, 28.0, WHITE);
     r
 }

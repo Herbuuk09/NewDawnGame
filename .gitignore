@@ -13,3 +13,8 @@
 /*.exe
 /*.old.exe
 /*.part
+/engine_degisiklikler.log
+/engine_sinyal.txt
+/oyun_ayarlari.json
+/engine.txt
+/models/

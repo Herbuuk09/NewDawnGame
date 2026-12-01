@@ -129,12 +129,12 @@ pub fn draw_block(x: f32, y: f32, w: f32, h: f32, orbit: &Orbit, tiles: &[Textur
     let rt = target(tw, th);
     let camera = orbit.camera(tw as f32 / th as f32, Some(rt.clone()));
     set_camera(&camera);
-    clear_background(Color::new(0.0, 0.0, 0.0, 0.0));
+    clear_background(theme::tone(Color::new(0.0, 0.0, 0.0, 0.0)));
     // Kup yuzlerinin sirasi: +X, -X, ust, alt, +Z, -Z
     let faces = [&tiles[2], &tiles[3], &tiles[0], &tiles[1], &tiles[4], &tiles[5]];
     crate::character::draw_block_cube_faces(Vec3::ZERO, Vec3::ONE, faces, WHITE);
     // Tamamen saydam yuz de blogun sinirini gostersin
-    draw_cube_wires(Vec3::ZERO, Vec3::splat(1.004), Color::new(1.0, 0.9, 0.6, 0.35));
+    draw_cube_wires(Vec3::ZERO, Vec3::splat(1.004), theme::tone(Color::new(1.0, 0.9, 0.6, 0.35)));
     set_default_camera();
     draw_texture_ex(
         &rt.texture,
@@ -169,7 +169,7 @@ pub fn draw_block(x: f32, y: f32, w: f32, h: f32, orbit: &Orbit, tiles: &[Textur
         let size = 18.0;
         let tw = theme::text_width(label, size);
         let a = ((facing - 0.25) / 0.35).clamp(0.0, 1.0);
-        draw_rectangle(sx - tw / 2.0 - 5.0, sy - 12.0, tw + 10.0, 20.0, Color::new(0.0, 0.0, 0.0, 0.55 * a));
+        draw_rectangle(sx - tw / 2.0 - 5.0, sy - 12.0, tw + 10.0, 20.0, theme::tone(Color::new(0.0, 0.0, 0.0, 0.55 * a)));
         draw_rectangle_lines(sx - tw / 2.0 - 5.0, sy - 12.0, tw + 10.0, 20.0, 2.0, Color::from_rgba(k[0], k[1], k[2], (255.0 * a) as u8));
         theme::text(label, sx - tw / 2.0, sy + 4.0, size, Color::new(1.0, 1.0, 1.0, a));
     }

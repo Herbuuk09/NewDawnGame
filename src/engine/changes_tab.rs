@@ -79,20 +79,20 @@ impl ChangesTab {
         for (k, e) in rows.iter().enumerate().skip(self.scroll).take(visible) {
             let y = ly + (k - self.scroll) as f32 * ROW_H;
             if k % 2 == 0 {
-                draw_rectangle(inner.x, y, inner.w, ROW_H - 2.0, Color::new(0.0, 0.0, 0.0, 0.18));
+                draw_rectangle(inner.x, y, inner.w, ROW_H - 2.0, theme::tone(Color::new(0.0, 0.0, 0.0, 0.18)));
             }
             let base = y + ROW_H / 2.0 + 6.0;
             theme::text(&crate::saves::format_date(e.secs), cols[0], base, 18.0, UI_MUTED);
             let kc = match e.kind {
-                Kind::Added => Color::new(0.55, 0.95, 0.55, 1.0),
-                Kind::Modified => theme::GOLD,
-                Kind::Removed => Color::new(1.0, 0.5, 0.45, 1.0),
+                Kind::Added => theme::tone(Color::new(0.55, 0.95, 0.55, 1.0)),
+                Kind::Modified => theme::tone(theme::GOLD),
+                Kind::Removed => theme::tone(Color::new(1.0, 0.5, 0.45, 1.0)),
             };
             theme::text(e.kind.label(), cols[1], base, 18.0, kc);
             theme::text(e.category().map_or("", |c| c.label()), cols[2], base, 18.0, theme::CREAM);
             let path = theme::fit_text(&e.path, cols[4] - cols[3] - 12.0, 18.0);
             theme::text(&path, cols[3], base, 18.0, WHITE);
-            let sc = if e.source == Source::Engine { theme::GOLD } else { theme::CREAM };
+            let sc = if e.source == Source::Engine { theme::tone(theme::GOLD) } else { theme::tone(theme::CREAM) };
             theme::text(e.source.label(), cols[4], base, 18.0, sc);
             if hit(inp.mouse, inner.x, y, inner.w, ROW_H) {
                 out.tip = Some(if e.source == Source::Engine {
@@ -106,7 +106,7 @@ impl ChangesTab {
         if rows.len() > visible {
             let bar_h = lh * visible as f32 / rows.len() as f32;
             let t = self.scroll as f32 / max_scroll.max(1) as f32;
-            draw_rectangle(body.x + body.w - 9.0, ly + (lh - bar_h) * t, 4.0, bar_h, Color::new(1.0, 0.85, 0.6, 0.4));
+            draw_rectangle(body.x + body.w - 9.0, ly + (lh - bar_h) * t, 4.0, bar_h, theme::tone(Color::new(1.0, 0.85, 0.6, 0.4)));
         }
 
         if self.confirm_clear {

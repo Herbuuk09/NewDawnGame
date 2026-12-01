@@ -152,7 +152,7 @@ impl TuningTab {
         let status = if dirty { "Kaydedilmedi *" } else { "Kayıtlı" };
         let sx = top.x + 18.0 + title_w + 24.0;
         if bx - sx > 60.0 {
-            let c = if dirty { UI_ACCENT } else { UI_MUTED };
+            let c = if dirty { theme::tone(UI_ACCENT) } else { theme::tone(UI_MUTED) };
             theme::shadow_text(&theme::fit_text(status, bx - sx - 10.0, 22.0), sx, top.y + 40.0, 22.0, c);
         }
 
@@ -194,11 +194,11 @@ impl TuningTab {
             let d = def.value(f.key).unwrap_or(0.0);
             let s = self.saved.value(f.key).unwrap_or(0.0);
             if i % 2 == 0 {
-                draw_rectangle(inner.x, y + 2.0, inner.w, ROW_H - 4.0, Color::new(0.0, 0.0, 0.0, 0.15));
+                draw_rectangle(inner.x, y + 2.0, inner.w, ROW_H - 4.0, theme::tone(Color::new(0.0, 0.0, 0.0, 0.15)));
             }
             let mid = y + ROW_H / 2.0;
             let changed = (v - s).abs() > 1e-6;
-            let label_c = if changed { UI_ACCENT } else { WHITE };
+            let label_c = if changed { theme::tone(UI_ACCENT) } else { WHITE };
             let label = if changed { format!("{} *", f.label) } else { f.label.to_string() };
             theme::shadow_text(&theme::fit_text(&label, label_w, 22.0), inner.x + 8.0, mid + 8.0, 22.0, label_c);
             out.tip_if(inp.mouse, Rect::new(inner.x, y, label_w, ROW_H), f.tip);
@@ -254,7 +254,7 @@ impl TuningTab {
         if max_scroll > 0.0 {
             let bar_h = inner.h * inner.h / content_h;
             let t = self.scroll / max_scroll;
-            draw_rectangle(body.x + body.w - 9.0, inner.y + (inner.h - bar_h) * t, 4.0, bar_h, Color::new(1.0, 0.85, 0.6, 0.4));
+            draw_rectangle(body.x + body.w - 9.0, inner.y + (inner.h - bar_h) * t, 4.0, bar_h, theme::tone(Color::new(1.0, 0.85, 0.6, 0.4)));
         }
         // Sayi kutusuna tiklandi: yazmaya basla; baska yere tiklandi: uygula
         if let Some(i) = clicked_value {

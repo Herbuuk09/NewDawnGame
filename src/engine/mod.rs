@@ -150,8 +150,11 @@ struct Engine {
 /// Engine'in ana dongusu
 pub async fn run() {
     let settings = Settings::load();
+    // Unity benzeri duz gri gorunum ve sade font (yoksa oyunun fontu)
+    theme::set_engine_style(true);
     theme::set_font_dir(crate::paths::game_dir().join("fonts"));
-    theme::set_ui_font(&settings.font);
+    let sans = theme::font_choices().into_iter().any(|(n, _)| n == "Segoe UI");
+    theme::set_ui_font(if sans { "Segoe UI" } else { &settings.font });
     // Pencere kapatilinca once kaydedilmemis degisiklik sorulur
     prevent_quit();
     let mut engine = Engine::new(settings).await;
@@ -284,7 +287,7 @@ impl Engine {
         self.poll_changes().await;
         self.poll_source_picker();
 
-        clear_background(Color::new(0.07, 0.05, 0.07, 1.0));
+        clear_background(theme::flat::WINDOW);
         let (sw, sh) = (screen_width(), screen_height());
         let modal = self.modal != Modal::None;
         let blocked = input.blocked();
@@ -502,7 +505,7 @@ impl Engine {
         let y = area.y + area.h - h - 16.0;
         let a = (left as f32 / 0.3).clamp(0.0, 1.0);
         theme::draw_panel_keyed("tooltip", x, y, w, h);
-        let c = if t.error { UI_DANGER } else { theme::GOLD };
+        let c = if t.error { theme::tone(UI_DANGER) } else { theme::tone(theme::GOLD) };
         theme::shadow_text(&text, x + 24.0, y + h / 2.0 + 8.0, size, Color::new(c.r, c.g, c.b, a));
     }
 }

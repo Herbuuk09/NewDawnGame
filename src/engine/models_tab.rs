@@ -350,18 +350,18 @@ impl ModelsTab {
             let over = hit(input.mouse, rr.x, rr.y, rr.w, rr.h);
             let selected = row.name == self.selected;
             let bg = if selected {
-                Color::new(1.0, 0.84, 0.45, 0.22)
+                theme::tone(Color::new(1.0, 0.84, 0.45, 0.22))
             } else if over {
-                Color::new(1.0, 1.0, 1.0, 0.07)
+                theme::tone(Color::new(1.0, 1.0, 1.0, 0.07))
             } else {
-                Color::new(0.0, 0.0, 0.0, 0.18)
+                theme::tone(Color::new(0.0, 0.0, 0.0, 0.18))
             };
             draw_rectangle(rr.x, rr.y, rr.w, rr.h, bg);
             if selected {
-                draw_rectangle_lines(rr.x, rr.y, rr.w, rr.h, 2.0, UI_ACCENT);
+                draw_rectangle_lines(rr.x, rr.y, rr.w, rr.h, 2.0, theme::tone(UI_ACCENT));
             }
             let base = y + ROW_H / 2.0 + 5.0;
-            let name_c = if row.index.is_none() { UI_DANGER } else { WHITE };
+            let name_c = if row.index.is_none() { theme::tone(UI_DANGER) } else { WHITE };
             theme::text(&theme::fit_text(&row.name, cols[1] - cols[0] - 10.0, 20.0), cols[0], base, 20.0, name_c);
             if row.index.is_some() {
                 theme::text(&row.tris.to_string(), cols[1], base, 20.0, theme::CREAM);
@@ -386,7 +386,7 @@ impl ModelsTab {
         if self.rows.len() > visible {
             let bar_h = lh * visible as f32 / self.rows.len() as f32;
             let t = self.scroll as f32 / max_scroll.max(1) as f32;
-            draw_rectangle(r.x + r.w - 9.0, ly + (lh - bar_h) * t, 4.0, bar_h, Color::new(1.0, 0.85, 0.6, 0.4));
+            draw_rectangle(r.x + r.w - 9.0, ly + (lh - bar_h) * t, 4.0, bar_h, theme::tone(Color::new(1.0, 0.85, 0.6, 0.4)));
         }
     }
 
@@ -415,7 +415,7 @@ impl ModelsTab {
         let cube_x = size.x.max(2.0 * hw) * 0.5 + 1.2;
         let grid = (size.max_element().ceil() as i32 + 3).clamp(3, 30);
         let ref_tex = crate::character::block_cube_textures(textures, crate::blocks::GRASS);
-        let m = view3d::render(VIEW_SLOT, vr, &self.orbit, Color::new(0.10, 0.07, 0.08, 1.0), || {
+        let m = view3d::render(VIEW_SLOT, vr, &self.orbit, theme::flat::SCENE, || {
             view3d::ground_grid(grid);
             models::draw_model(index, &Mat4::IDENTITY, 0.0, 1.0);
             // 1 blokluk olcu kupu
@@ -423,14 +423,14 @@ impl ModelsTab {
             if let Some(t) = ref_tex {
                 crate::character::draw_block_cube_faces(c, Vec3::ONE, t, WHITE);
             } else {
-                draw_cube(c, Vec3::ONE, None, Color::new(0.5, 0.5, 0.5, 1.0));
+                draw_cube(c, Vec3::ONE, None, theme::tone(Color::new(0.5, 0.5, 0.5, 1.0)));
             }
-            draw_cube_wires(c, Vec3::splat(1.003), Color::new(1.0, 0.9, 0.6, 0.5));
+            draw_cube_wires(c, Vec3::splat(1.003), theme::tone(Color::new(1.0, 0.9, 0.6, 0.5)));
             // Carpisma kutusu
-            draw_cube_wires(vec3(0.0, height / 2.0, 0.0), vec3(hw * 2.0, height, hw * 2.0), Color::new(0.35, 0.95, 0.45, 0.9));
+            draw_cube_wires(vec3(0.0, height / 2.0, 0.0), vec3(hw * 2.0, height, hw * 2.0), theme::tone(Color::new(0.35, 0.95, 0.45, 0.9)));
             // On yonu (+Z)
             let z0 = size.z * 0.5 + 0.1;
-            view3d::arrow(vec3(0.0, 0.03, z0), vec3(0.0, 0.03, z0 + 1.0), Color::new(1.0, 0.35, 0.3, 1.0));
+            view3d::arrow(vec3(0.0, 0.03, z0), vec3(0.0, 0.03, z0 + 1.0), theme::tone(Color::new(1.0, 0.35, 0.3, 1.0)));
         });
         // Etiketler
         let z0 = size.z * 0.5 + 0.1;

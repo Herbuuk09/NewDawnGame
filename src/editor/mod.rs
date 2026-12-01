@@ -328,8 +328,8 @@ fn checker(r: Rect, origin: Vec2, s: f32, light: Color, dark: Color) {
 /// Ic kutu zemini (paket "editor_canvas" verebilir)
 fn inner_box(r: Rect) {
     if !theme::draw_skin("editor_canvas", r.x, r.y, r.w, r.h) {
-        draw_rectangle(r.x, r.y, r.w, r.h, theme::MAROON);
-        draw_rectangle(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0, Color::new(0.09, 0.06, 0.07, 1.0));
+        draw_rectangle(r.x, r.y, r.w, r.h, theme::tone(theme::MAROON));
+        draw_rectangle(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0, theme::tone(Color::new(0.09, 0.06, 0.07, 1.0)));
     }
 }
 
@@ -958,7 +958,7 @@ impl TexEditor {
         let m = if modal { vec2(-1.0e5, -1.0e5) } else { mouse };
         let click = clicked && !modal;
         let bg = self.area.unwrap_or_else(|| Rect::new(0.0, 0.0, screen_width(), screen_height()));
-        draw_rectangle(bg.x, bg.y, bg.w, bg.h, Color::new(0.07, 0.05, 0.07, 0.86));
+        draw_rectangle(bg.x, bg.y, bg.w, bg.h, theme::tone(Color::new(0.07, 0.05, 0.07, 0.86)));
 
         let mut action = EditorAction::None;
         let mut tip: Option<String> = None;
@@ -1110,7 +1110,7 @@ impl TexEditor {
         let room = bx - 16.0 - ix;
         if room > 60.0 {
             if self.message.1 > 0.0 && !self.message.0.is_empty() {
-                let c = if self.message.2 { UI_DANGER } else { UI_ACCENT };
+                let c = if self.message.2 { theme::tone(UI_DANGER) } else { theme::tone(UI_ACCENT) };
                 let s = theme::fit_text(&self.message.0, room, 20.0);
                 theme::shadow_text(&s, ix, base - 2.0, 20.0, c);
             } else {
@@ -1271,14 +1271,14 @@ impl TexEditor {
             let (rx, rw) = (list.x + 4.0, list.w - 8.0);
             let hover = hit(m, rx, ry, rw, row_h - 2.0);
             if i == sel {
-                draw_rectangle(rx, ry, rw, row_h - 2.0, Color::new(0.85, 0.55, 0.30, 0.35));
-                draw_rectangle_lines(rx, ry, rw, row_h - 2.0, 2.0, theme::GOLD);
+                draw_rectangle(rx, ry, rw, row_h - 2.0, theme::tone(Color::new(0.85, 0.55, 0.30, 0.35)));
+                draw_rectangle_lines(rx, ry, rw, row_h - 2.0, 2.0, theme::tone(theme::GOLD));
             } else if hover {
-                draw_rectangle(rx, ry, rw, row_h - 2.0, Color::new(1.0, 1.0, 1.0, 0.08));
+                draw_rectangle(rx, ry, rw, row_h - 2.0, theme::tone(Color::new(1.0, 1.0, 1.0, 0.08)));
             }
             let s = 28.0;
             let (ix, iy) = (rx + 5.0, ry + (row_h - 2.0 - s) / 2.0);
-            draw_rectangle(ix - 1.0, iy - 1.0, s + 2.0, s + 2.0, theme::MAROON);
+            draw_rectangle(ix - 1.0, iy - 1.0, s + 2.0, s + 2.0, theme::tone(theme::MAROON));
             icon_spots.push((i, ix, iy, s));
             let (name, own) = match self.mode.flat_index() {
                 Some(k) => (self.flats[k].refs[i].name.as_str(), self.flats[k].own.get(i).copied().unwrap_or(false)),
@@ -1287,7 +1287,7 @@ impl TexEditor {
             let fitted = theme::fit_text(name, rw - s - 30.0, 20.0);
             theme::text(&fitted, ix + s + 10.0, ry + 25.0, 20.0, if i == sel { WHITE } else { theme::CREAM });
             if own {
-                draw_rectangle(rx + rw - 12.0, ry + (row_h - 2.0) / 2.0 - 3.0, 6.0, 6.0, theme::GOLD);
+                draw_rectangle(rx + rw - 12.0, ry + (row_h - 2.0) / 2.0 - 3.0, 6.0, 6.0, theme::tone(theme::GOLD));
             }
             if hover {
                 *tip = Some(match self.mode.flat_index() {
@@ -1326,7 +1326,7 @@ impl TexEditor {
             let th = list.h - 8.0;
             let bar_h = (th * visible as f32 / len as f32).max(20.0);
             let t = scroll as f32 / max_scroll.max(1) as f32;
-            draw_rectangle(list.x + list.w - 6.0, list.y + 4.0 + (th - bar_h) * t, 3.0, bar_h, Color::new(1.0, 0.85, 0.6, 0.5));
+            draw_rectangle(list.x + list.w - 6.0, list.y + 4.0 + (th - bar_h) * t, 3.0, bar_h, theme::tone(Color::new(1.0, 0.85, 0.6, 0.5)));
         }
         if let Some(i) = pick {
             action = self.request(Nav::Block(i));
@@ -1546,12 +1546,12 @@ impl TexEditor {
 
         // -- tuval cizimi (alana kirpili)
         clip(Some(area));
-        draw_rectangle(area.x, area.y, area.w, area.h, Color::new(0.05, 0.04, 0.05, 1.0));
+        draw_rectangle(area.x, area.y, area.w, area.h, theme::tone(Color::new(0.05, 0.04, 0.05, 1.0)));
         let cell = n as f32 * z;
         if flat {
             let rect = Rect::new(o.x, o.y, nw as f32 * z, nh as f32 * z);
             if let Some(vis) = intersect(rect, area) {
-                checker(vis, vec2(rect.x, rect.y), 8.0, Color::new(0.80, 0.80, 0.82, 1.0), Color::new(0.64, 0.64, 0.67, 1.0));
+                checker(vis, vec2(rect.x, rect.y), 8.0, theme::tone(Color::new(0.80, 0.80, 0.82, 1.0)), theme::tone(Color::new(0.64, 0.64, 0.67, 1.0)));
             }
         }
         for row in 0..if flat { 0 } else { 4u32 } {
@@ -1562,15 +1562,15 @@ impl TexEditor {
                 };
                 let face = FACES.iter().find(|f| f.cell() == (col, row));
                 if face.is_some() {
-                    checker(vis, vec2(rect.x, rect.y), 8.0, Color::new(0.80, 0.80, 0.82, 1.0), Color::new(0.64, 0.64, 0.67, 1.0));
+                    checker(vis, vec2(rect.x, rect.y), 8.0, theme::tone(Color::new(0.80, 0.80, 0.82, 1.0)), theme::tone(Color::new(0.64, 0.64, 0.67, 1.0)));
                 } else {
                     // Bos hucre: koyu dama + capraz taramalar
-                    checker(vis, vec2(rect.x, rect.y), 8.0, Color::new(0.16, 0.14, 0.16, 1.0), Color::new(0.12, 0.10, 0.12, 1.0));
+                    checker(vis, vec2(rect.x, rect.y), 8.0, theme::tone(Color::new(0.16, 0.14, 0.16, 1.0)), theme::tone(Color::new(0.12, 0.10, 0.12, 1.0)));
                     let mut k = -cell;
                     while k < cell {
                         let (x0, y0) = (rect.x + k.max(0.0), rect.y + (-k).max(0.0));
                         let len = cell - k.abs();
-                        draw_line(x0, y0, x0 + len, y0 + len, 1.0, Color::new(1.0, 1.0, 1.0, 0.05));
+                        draw_line(x0, y0, x0 + len, y0 + len, 1.0, theme::tone(Color::new(1.0, 1.0, 1.0, 0.05)));
                         k += 12.0;
                     }
                 }
@@ -1581,41 +1581,41 @@ impl TexEditor {
         }
         // Piksel izgarasi (duz resimde butun resim)
         if flat && self.grid && z >= 5.0 {
-            let c = Color::new(0.55, 0.55, 0.58, 0.35);
+            let c = theme::tone(Color::new(0.55, 0.55, 0.58, 0.35));
             let (rx, ry) = (o.x.round(), o.y.round());
             let (fw, fh) = (nw as f32 * z, nh as f32 * z);
             for i in 1..nw {
                 let d = i as f32 * z + 0.5;
-                let c = if i % 4 == 0 { Color::new(0.85, 0.8, 0.7, 0.5) } else { c };
+                let c = if i % 4 == 0 { theme::tone(Color::new(0.85, 0.8, 0.7, 0.5)) } else { c };
                 draw_line(rx + d, ry, rx + d, ry + fh, 1.0, c);
             }
             for i in 1..nh {
                 let d = i as f32 * z + 0.5;
-                let c = if i % 4 == 0 { Color::new(0.85, 0.8, 0.7, 0.5) } else { c };
+                let c = if i % 4 == 0 { theme::tone(Color::new(0.85, 0.8, 0.7, 0.5)) } else { c };
                 draw_line(rx, ry + d, rx + fw, ry + d, 1.0, c);
             }
         }
         if flat {
-            draw_rectangle_lines(o.x - 1.0, o.y - 1.0, nw as f32 * z + 2.0, nh as f32 * z + 2.0, 2.0, theme::GOLD);
+            draw_rectangle_lines(o.x - 1.0, o.y - 1.0, nw as f32 * z + 2.0, nh as f32 * z + 2.0, 2.0, theme::tone(theme::GOLD));
         }
         // Piksel izgarasi (sadece yuz hucrelerinde)
         if !flat && self.grid && z >= 5.0 {
             // Orta gri: hem acik hem koyu piksellerde gorunur
-            let c = Color::new(0.55, 0.55, 0.58, 0.35);
+            let c = theme::tone(Color::new(0.55, 0.55, 0.58, 0.35));
             for face in FACES {
                 let (fx, fy) = self.canvas.face_origin(face);
                 let (rx, ry) = ((o.x + fx as f32 * z).round(), (o.y + fy as f32 * z).round());
                 for i in 1..n {
                     let d = i as f32 * z + 0.5;
                     let strong = i % 4 == 0;
-                    let c = if strong { Color::new(0.85, 0.8, 0.7, 0.5) } else { c };
+                    let c = if strong { theme::tone(Color::new(0.85, 0.8, 0.7, 0.5)) } else { c };
                     draw_line(rx + d, ry, rx + d, ry + cell, 1.0, c);
                     draw_line(rx, ry + d, rx + cell, ry + d, 1.0, c);
                 }
             }
         }
         // Acinim cizgileri (sablondaki gibi butun hucre sinirlari)
-        let edge = Color::new(1.0, 0.92, 0.75, 0.22);
+        let edge = theme::tone(Color::new(1.0, 0.92, 0.75, 0.22));
         for col in 0..if flat { 0 } else { 4 } {
             let lx = o.x + col as f32 * cell;
             draw_line(lx, o.y, lx, o.y + 4.0 * cell, 1.0, edge);
@@ -1678,8 +1678,8 @@ impl TexEditor {
         draw_ruler(top, true, o.x, z, nw, ruler_cell, mx);
         draw_ruler(left, false, o.y, z, nh, ruler_cell, my);
         // Kose: cetvellerin sifir noktasi
-        draw_rectangle(cx, cy, RULER, RULER, Color::new(0.20, 0.13, 0.12, 1.0));
-        draw_rectangle_lines(cx, cy, RULER, RULER, 1.0, Color::new(1.0, 0.9, 0.6, 0.35));
+        draw_rectangle(cx, cy, RULER, RULER, theme::tone(Color::new(0.20, 0.13, 0.12, 1.0)));
+        draw_rectangle_lines(cx, cy, RULER, RULER, 1.0, theme::tone(Color::new(1.0, 0.9, 0.6, 0.35)));
         if (hit(m, top.x, top.y, top.w, top.h) || hit(m, left.x, left.y, left.w, left.h)) && !modal {
             *tip = Some(if flat {
                 format!("Cetvel: doku pikseli ölçeği. Kısa çizgi her piksel, uzunlar 4 ve 8 piksel, numaralılar {ruler_cell} pikselde. Resim cetvelin sıfırına dayalıdır.")
@@ -1839,9 +1839,9 @@ impl TexEditor {
         y += 24.0;
         // Secili renk kutusu
         let big = 52.0;
-        checker(Rect::new(x, y, big, big), vec2(x, y), 6.0, Color::new(0.8, 0.8, 0.82, 1.0), Color::new(0.6, 0.6, 0.63, 1.0));
+        checker(Rect::new(x, y, big, big), vec2(x, y), 6.0, theme::tone(Color::new(0.8, 0.8, 0.82, 1.0)), theme::tone(Color::new(0.6, 0.6, 0.63, 1.0)));
         draw_rectangle(x, y, big, big, rgba_color(self.color));
-        draw_rectangle_lines(x, y, big, big, 2.0, theme::MAROON);
+        draw_rectangle_lines(x, y, big, big, 2.0, theme::tone(theme::MAROON));
         if hit(m, x, y, big, big) {
             *tip = Some(format!("Seçili renk {}", color::hex(self.color)));
         }
@@ -1853,7 +1853,7 @@ impl TexEditor {
             let s = sw_cell - 3.0;
             draw_rectangle(bx, by, s, s, rgba_color(*c));
             let sel = *c == self.color;
-            draw_rectangle_lines(bx, by, s, s, if sel { 2.0 } else { 1.0 }, if sel { WHITE } else { Color::new(0.0, 0.0, 0.0, 0.6) });
+            draw_rectangle_lines(bx, by, s, s, if sel { 2.0 } else { 1.0 }, if sel { WHITE } else { theme::tone(Color::new(0.0, 0.0, 0.0, 0.6)) });
             if hit(m, bx, by, s, s) {
                 *tip = Some(color::hex(*c));
                 if click {
@@ -1926,9 +1926,9 @@ impl TexEditor {
             if bx + rs > x + w {
                 break;
             }
-            checker(Rect::new(bx, y, rs, rs), vec2(bx, y), 5.5, Color::new(0.8, 0.8, 0.82, 1.0), Color::new(0.6, 0.6, 0.63, 1.0));
+            checker(Rect::new(bx, y, rs, rs), vec2(bx, y), 5.5, theme::tone(Color::new(0.8, 0.8, 0.82, 1.0)), theme::tone(Color::new(0.6, 0.6, 0.63, 1.0)));
             draw_rectangle(bx, y, rs, rs, rgba_color(*c));
-            draw_rectangle_lines(bx, y, rs, rs, 1.0, Color::new(0.0, 0.0, 0.0, 0.6));
+            draw_rectangle_lines(bx, y, rs, rs, 1.0, theme::tone(Color::new(0.0, 0.0, 0.0, 0.6)));
             if hit(m, bx, y, rs, rs) {
                 *tip = Some(format!("Son kullanılan renk {}", color::hex(*c)));
                 if click {
@@ -1946,9 +1946,9 @@ impl TexEditor {
         };
         let inner = Rect::new(pr.x + 3.0, pr.y + 3.0, pr.w - 6.0, pr.h - 6.0);
         match self.preview_bg {
-            0 => checker(inner, vec2(inner.x, inner.y), 10.0, Color::new(0.80, 0.80, 0.82, 1.0), Color::new(0.64, 0.64, 0.67, 1.0)),
-            1 => draw_rectangle(inner.x, inner.y, inner.w, inner.h, Color::new(0.10, 0.12, 0.16, 1.0)),
-            _ => draw_rectangle(inner.x, inner.y, inner.w, inner.h, Color::new(0.62, 0.78, 0.92, 1.0)),
+            0 => checker(inner, vec2(inner.x, inner.y), 10.0, theme::tone(Color::new(0.80, 0.80, 0.82, 1.0)), theme::tone(Color::new(0.64, 0.64, 0.67, 1.0))),
+            1 => draw_rectangle(inner.x, inner.y, inner.w, inner.h, theme::tone(Color::new(0.10, 0.12, 0.16, 1.0))),
+            _ => draw_rectangle(inner.x, inner.y, inner.w, inner.h, theme::tone(Color::new(0.62, 0.78, 0.92, 1.0))),
         }
         let (w, h) = (g.w as f32, g.h as f32);
         let half = inner.h * 0.5;
@@ -1965,7 +1965,7 @@ impl TexEditor {
             WHITE,
             DrawTextureParams { dest_size: Some(vec2(dw, dh)), ..Default::default() },
         );
-        draw_line(inner.x + 8.0, bottom.y, inner.x + inner.w - 8.0, bottom.y, 1.0, Color::new(0.5, 0.5, 0.5, 0.5));
+        draw_line(inner.x + 8.0, bottom.y, inner.x + inner.w - 8.0, bottom.y, 1.0, theme::tone(Color::new(0.5, 0.5, 0.5, 0.5)));
         let border = self.flat_border.filter(|b| theme::valid_border(w, h, *b));
         let help;
         if let Some(b) = border {
@@ -2092,9 +2092,9 @@ impl TexEditor {
         if hit(m, tx, y, tw, h) && is_mouse_button_pressed(MouseButton::Left) {
             self.slider_drag = Some(id);
         }
-        draw_rectangle(tx - 1.0, y - 1.0, tw + 2.0, h + 2.0, theme::MAROON);
+        draw_rectangle(tx - 1.0, y - 1.0, tw + 2.0, h + 2.0, theme::tone(theme::MAROON));
         if id == 6 {
-            checker(Rect::new(tx, y, tw, h), vec2(tx, y), h / 2.0, Color::new(0.8, 0.8, 0.82, 1.0), Color::new(0.6, 0.6, 0.63, 1.0));
+            checker(Rect::new(tx, y, tw, h), vec2(tx, y), h / 2.0, theme::tone(Color::new(0.8, 0.8, 0.82, 1.0)), theme::tone(Color::new(0.6, 0.6, 0.63, 1.0)));
         }
         let steps = 32;
         for k in 0..steps {
@@ -2103,7 +2103,7 @@ impl TexEditor {
             draw_rectangle(tx + a * tw, y, tw / steps as f32 + 0.5, h, c);
         }
         let kx = tx + t.clamp(0.0, 1.0) * tw;
-        draw_rectangle(kx - 3.0, y - 3.0, 6.0, h + 6.0, theme::MAROON);
+        draw_rectangle(kx - 3.0, y - 3.0, 6.0, h + 6.0, theme::tone(theme::MAROON));
         draw_rectangle(kx - 1.5, y - 1.0, 3.0, h + 2.0, WHITE);
         if self.slider_drag == Some(id) && is_mouse_button_down(MouseButton::Left) {
             let nt = ((m.x - tx) / tw).clamp(0.0, 1.0);
@@ -2116,7 +2116,7 @@ impl TexEditor {
 
     fn draw_modal(&mut self, mouse: Vec2, clicked: bool) -> EditorAction {
         let (sw, sh) = (screen_width(), screen_height());
-        draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, 0.6));
+        draw_rectangle(0.0, 0.0, sw, sh, theme::tone(Color::new(0.0, 0.0, 0.0, 0.6)));
         match &self.modal {
             Modal::None => EditorAction::None,
             Modal::Unsaved(nav) => {
@@ -2124,7 +2124,7 @@ impl TexEditor {
                 let (pw, ph) = (600.0f32.min(sw - 40.0), 170.0);
                 let (px, py) = ((sw - pw) / 2.0, (sh - ph) / 2.0);
                 panel(px, py, pw, ph);
-                draw_rectangle(px, py, pw, 3.0, UI_ACCENT);
+                draw_rectangle(px, py, pw, 3.0, theme::tone(UI_ACCENT));
                 theme::shadow_text("Kaydedilmemiş değişiklikler var", px + 24.0, py + 50.0, 28.0, WHITE);
                 let bw = (pw - 48.0 - 24.0) / 3.0;
                 let by = py + ph - 64.0;
@@ -2165,7 +2165,7 @@ impl TexEditor {
                 let (pw, ph) = (560.0f32.min(sw - 40.0), 300.0);
                 let (px, py) = ((sw - pw) / 2.0, (sh - ph) / 2.0);
                 panel(px, py, pw, ph);
-                draw_rectangle(px, py, pw, 3.0, UI_ACCENT);
+                draw_rectangle(px, py, pw, 3.0, theme::tone(UI_ACCENT));
                 let title = if copy { "Kopya Oluştur" } else { "Yeni Paket" };
                 theme::shadow_text(title, px + 24.0, py + 48.0, 30.0, theme::GOLD);
                 let fx = px + 24.0;
@@ -2356,7 +2356,7 @@ fn merge(a: EditorAction, b: EditorAction) -> EditorAction {
 /// pikselinin ekrandaki yeri, `z` bir pikselin boyu, `len` piksel sayisi.
 fn draw_ruler(strip: Rect, horizontal: bool, origin: f32, z: f32, len: u32, cell: u32, mouse: Option<f32>) {
     if !theme::draw_skin("editor_ruler", strip.x, strip.y, strip.w, strip.h) {
-        draw_rectangle(strip.x, strip.y, strip.w, strip.h, Color::new(0.20, 0.13, 0.12, 1.0));
+        draw_rectangle(strip.x, strip.y, strip.w, strip.h, theme::tone(Color::new(0.20, 0.13, 0.12, 1.0)));
     }
     clip(Some(strip));
     let thick = if horizontal { strip.h } else { strip.w } - 2.0;
@@ -2368,10 +2368,10 @@ fn draw_ruler(strip: Rect, horizontal: bool, origin: f32, z: f32, len: u32, cell
         }
         let l = ruler::tick_length(t.kind) * thick;
         let (c, width) = match t.kind {
-            ruler::TickKind::Cell => (theme::GOLD, 2.0),
-            ruler::TickKind::Eight => (Color::new(1.0, 0.9, 0.58, 0.95), 1.0),
-            ruler::TickKind::Four => (Color::new(1.0, 0.9, 0.58, 0.75), 1.0),
-            ruler::TickKind::Pixel => (Color::new(1.0, 0.9, 0.58, 0.45), 1.0),
+            ruler::TickKind::Cell => (theme::tone(theme::GOLD), 2.0),
+            ruler::TickKind::Eight => (theme::tone(Color::new(1.0, 0.9, 0.58, 0.95)), 1.0),
+            ruler::TickKind::Four => (theme::tone(Color::new(1.0, 0.9, 0.58, 0.75)), 1.0),
+            ruler::TickKind::Pixel => (theme::tone(Color::new(1.0, 0.9, 0.58, 0.45)), 1.0),
         };
         if horizontal {
             let b = strip.y + strip.h;
@@ -2390,7 +2390,7 @@ fn draw_ruler(strip: Rect, horizontal: bool, origin: f32, z: f32, len: u32, cell
         }
     }
     if let Some(mp) = mouse {
-        let c = Color::new(1.0, 1.0, 1.0, 0.9);
+        let c = theme::tone(Color::new(1.0, 1.0, 1.0, 0.9));
         if horizontal {
             draw_line(mp, strip.y, mp, strip.y + strip.h, 1.0, c);
         } else {
@@ -2399,7 +2399,7 @@ fn draw_ruler(strip: Rect, horizontal: bool, origin: f32, z: f32, len: u32, cell
     }
     clip(None);
     // Tuvale bakan kenar
-    let e = Color::new(1.0, 0.9, 0.6, 0.35);
+    let e = theme::tone(Color::new(1.0, 0.9, 0.6, 0.35));
     if horizontal {
         draw_line(strip.x, strip.y + strip.h, strip.x + strip.w, strip.y + strip.h, 1.0, e);
     } else {

@@ -55,6 +55,99 @@ pub const GOLD: Color = Color::new(1.0, 0.84, 0.45, 1.0);
 /// Yazi golgesi
 pub const TEXT_SHADOW: Color = Color::new(0.24, 0.08, 0.07, 1.0);
 
+// ======================= ENGINE GORUNUMU =======================
+// NewDawn Engine, Unity benzeri duz koyu gri arayuz kullanir. Bayrak aciksa
+// dugmeler, paneller, yazi kutulari ve ipuclari duz gri cizilir, paket
+// dokulari (skin) kullanilmaz, sicak renkler griye, altin vurgu maviye doner.
+// Oyunun kendi gorunumu degismez (bayrak sadece engine'de acilir).
+
+static ENGINE_STYLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Engine gorunumunu ac / kapat (engine::run baslarken acar)
+pub fn set_engine_style(on: bool) {
+    ENGINE_STYLE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn engine_style() -> bool {
+    ENGINE_STYLE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Unity benzeri gri palet
+pub mod flat {
+    use macroquad::prelude::Color;
+    const fn g(v: f32) -> Color {
+        Color::new(v, v, v, 1.0)
+    }
+    /// Pencere zemini
+    pub const WINDOW: Color = g(0.157);
+    /// Panel ici
+    pub const PANEL: Color = g(0.22);
+    /// Baslik / arac cubugu seridi
+    pub const HEADER: Color = g(0.235);
+    /// Kenar cizgisi
+    pub const BORDER: Color = g(0.10);
+    pub const BUTTON: Color = g(0.345);
+    pub const BUTTON_HOVER: Color = g(0.405);
+    pub const BUTTON_PRESSED: Color = g(0.275);
+    pub const BUTTON_DISABLED: Color = g(0.26);
+    /// Yazi kutusu zemini
+    pub const FIELD: Color = g(0.165);
+    /// 3B sahne zemini
+    pub const SCENE: Color = g(0.28);
+    pub const TEXT: Color = g(0.82);
+    pub const TEXT_BRIGHT: Color = g(0.94);
+    pub const TEXT_MUTED: Color = g(0.58);
+    /// Secim / ana eylem mavisi
+    pub const ACCENT: Color = Color::new(0.173, 0.365, 0.529, 1.0);
+    pub const ACCENT_HOVER: Color = Color::new(0.227, 0.475, 0.733, 1.0);
+    pub const DANGER: Color = Color::new(0.56, 0.20, 0.20, 1.0);
+    pub const DANGER_HOVER: Color = Color::new(0.68, 0.25, 0.25, 1.0);
+    pub const RED_TEXT: Color = Color::new(0.95, 0.45, 0.42, 1.0);
+}
+
+fn near(a: Color, b: Color) -> bool {
+    (a.r - b.r).abs() < 0.02 && (a.g - b.g).abs() < 0.02 && (a.b - b.b).abs() < 0.02
+}
+
+/// Engine gorunumunde zemin / cizgi rengi: altin vurgu maviye, kirmizi ve
+/// yesil korunur, digerleri (kahve, bordo, krem) griye doner. Oyunda aynen.
+pub fn tone(c: Color) -> Color {
+    if !engine_style() {
+        return c;
+    }
+    if near(c, GOLD) {
+        return Color { a: c.a, ..flat::ACCENT_HOVER };
+    }
+    if c.r > 0.6 && c.r - c.g.max(c.b) > 0.35 {
+        return Color { a: c.a, ..flat::RED_TEXT };
+    }
+    if c.g > 0.6 && c.g - c.r.max(c.b) > 0.3 {
+        return c;
+    }
+    let mut l = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+    // Cok koyu opak zeminler Unity pencere grisine
+    if c.a >= 0.8 && l < flat::WINDOW.r {
+        l = flat::WINDOW.r;
+    }
+    Color::new(l, l, l, c.a)
+}
+
+/// Engine gorunumunde yazi rengi: vurgu (altin / mavi) parlak beyaz, kirmizi /
+/// yesil korunur, digerleri biraz kisik gri
+fn text_tone(c: Color) -> Color {
+    if !engine_style() {
+        return c;
+    }
+    if near(c, GOLD) || near(c, flat::ACCENT_HOVER) || near(c, flat::ACCENT) {
+        return Color { a: c.a, ..flat::TEXT_BRIGHT };
+    }
+    if (c.r > 0.6 && c.r - c.g.max(c.b) > 0.35) || (c.g > 0.6 && c.g - c.r.max(c.b) > 0.3) {
+        return c;
+    }
+    let l = (0.299 * c.r + 0.587 * c.g + 0.114 * c.b) * 0.9;
+    Color::new(l, l, l, c.a)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Style {
     /// Turuncu (normal)
@@ -314,6 +407,10 @@ pub fn draw_part(p: &SkinPart, x: f32, y: f32, w: f32, h: f32, color: Color) {
 
 /// Paket bu parcayi veriyorsa cizer ve true doner; yoksa cagiran kodla cizer.
 pub fn draw_skin(key: &str, x: f32, y: f32, w: f32, h: f32) -> bool {
+    // Engine: paket dokulari yok, her sey duz gri
+    if engine_style() {
+        return false;
+    }
     match skin_part(key) {
         Some((_, p)) => {
             draw_part(&p, x, y, w, h, WHITE);
@@ -789,6 +886,7 @@ pub fn text(s: &str, x: f32, y: f32, size: f32, color: Color) -> TextDimensions 
 }
 
 fn draw_text_now(s: &str, x: f32, y: f32, size: f32, color: Color) -> TextDimensions {
+    let color = text_tone(color);
     with_font(|font| {
         draw_text_ex(
             s,
@@ -837,6 +935,11 @@ pub fn fit_text(s: &str, max_w: f32, size: f32) -> String {
 
 /// Golgeli yazi
 pub fn shadow_text(s: &str, x: f32, y: f32, size: f32, color: Color) {
+    // Engine: duz yazi (golgesiz)
+    if engine_style() {
+        text(s, x, y, size, color);
+        return;
+    }
     let off = (size / 12.0).max(1.5).round();
     text(s, x + off, y + off, size, TEXT_SHADOW);
     text(s, x, y, size, color);
@@ -913,6 +1016,23 @@ pub fn button_key(prefix: &str, style: Style, enabled: bool, hover: bool, presse
 /// Ayarlar sekmesi: dugme gibi, secili olan cerceveli. Tiklandiysa true.
 pub fn draw_tab_button(label: &str, x: f32, y: f32, w: f32, h: f32, mouse: Vec2, clicked: bool, selected: bool) -> bool {
     let hover = mouse.x >= x && mouse.x <= x + w && mouse.y >= y && mouse.y <= y + h;
+    if engine_style() {
+        // Unity sekmesi: secili olan acik zemin + mavi ust cizgi
+        let bg = if selected {
+            flat::PANEL
+        } else if hover {
+            flat::BUTTON_PRESSED
+        } else {
+            flat::HEADER
+        };
+        draw_rectangle(x, y, w, h, bg);
+        draw_rectangle_lines(x, y, w, h, 1.0, flat::BORDER);
+        if selected {
+            draw_rectangle(x, y, w, 2.0, flat::ACCENT_HOVER);
+        }
+        flat_label(label, x, y, w, h, if selected { flat::TEXT_BRIGHT } else { flat::TEXT });
+        return hover && clicked;
+    }
     let key = button_key("tab", Style::Normal, true, hover, false);
     draw_button_with(key, label, x, y, w, h, Style::Normal, true, hover);
     if selected && !draw_skin("tab_selected", x - 3.0, y - 3.0, w + 6.0, h + 6.0) {
@@ -932,6 +1052,10 @@ fn draw_button_with(
     enabled: bool,
     hover: bool,
 ) {
+    if engine_style() {
+        draw_flat_button(label, x, y, w, h, style, enabled, hover);
+        return;
+    }
     let bottom = (h * 0.09).clamp(3.0, 6.0);
     let inset = 3.0 + 3.0;
     match skin_part(key) {
@@ -963,6 +1087,40 @@ fn draw_button_with(
         size,
         color,
     );
+}
+
+/// Engine dugme yazisi: kucuk, ortali, golgesiz
+fn flat_label(label: &str, x: f32, y: f32, w: f32, h: f32, color: Color) {
+    let mut size = (h * 0.44).clamp(14.0, 20.0);
+    let mut d = measure(label, size);
+    while d.width > w - 12.0 && size > 11.0 {
+        size -= 1.0;
+        d = measure(label, size);
+    }
+    text(label, (x + (w - d.width) / 2.0).round(), (y + h / 2.0 + cap_height(size) / 2.0).round(), size, color);
+}
+
+/// Unity benzeri duz dugme: gri yuz, ince koyu kenar, ustte ince parlak cizgi
+#[allow(clippy::too_many_arguments)]
+fn draw_flat_button(label: &str, x: f32, y: f32, w: f32, h: f32, style: Style, enabled: bool, hover: bool) {
+    let pressed = hover && is_mouse_button_down(MouseButton::Left);
+    let face = match (style, enabled) {
+        (_, false) => flat::BUTTON_DISABLED,
+        (Style::Primary, _) if hover => flat::ACCENT_HOVER,
+        (Style::Primary, _) => flat::ACCENT,
+        (Style::Danger, _) if hover => flat::DANGER_HOVER,
+        (Style::Danger, _) => flat::DANGER,
+        _ if pressed => flat::BUTTON_PRESSED,
+        _ if hover => flat::BUTTON_HOVER,
+        _ => flat::BUTTON,
+    };
+    draw_rectangle(x, y, w, h, flat::BORDER);
+    draw_rectangle(x + 1.0, y + 1.0, w - 2.0, h - 2.0, face);
+    if enabled && !pressed {
+        draw_rectangle(x + 1.0, y + 1.0, w - 2.0, 1.0, Color::new(1.0, 1.0, 1.0, 0.08));
+    }
+    let tc = if enabled { flat::TEXT_BRIGHT } else { flat::TEXT_MUTED };
+    flat_label(label, x, y, w, h, tc);
 }
 
 /// Kodla cizilen dugme (paket dokusu yoksa)
@@ -1014,6 +1172,13 @@ pub fn draw_panel(x: f32, y: f32, w: f32, h: f32) {
 
 /// Panel; paket `key` parcasini verdiyse onu cizer (or. "tooltip")
 pub fn draw_panel_keyed(key: &str, x: f32, y: f32, w: f32, h: f32) {
+    if engine_style() {
+        // Ipucu: koyu kutu; panel: gri zemin, ince koyu kenar
+        let fill = if key == "tooltip" { Color::new(0.11, 0.11, 0.11, 0.97) } else { flat::PANEL };
+        draw_rectangle(x, y, w, h, flat::BORDER);
+        draw_rectangle(x + 1.0, y + 1.0, w - 2.0, h - 2.0, fill);
+        return;
+    }
     if draw_skin(key, x, y, w, h) {
         return;
     }
@@ -1025,6 +1190,18 @@ pub fn draw_panel_keyed(key: &str, x: f32, y: f32, w: f32, h: f32) {
 
 /// Yazi kutusu zemini
 pub fn draw_field(x: f32, y: f32, w: f32, h: f32, focused: bool, hover: bool) {
+    if engine_style() {
+        let edge = if focused {
+            flat::ACCENT_HOVER
+        } else if hover {
+            flat::BUTTON_HOVER
+        } else {
+            flat::BORDER
+        };
+        draw_rectangle(x, y, w, h, edge);
+        draw_rectangle(x + 1.0, y + 1.0, w - 2.0, h - 2.0, flat::FIELD);
+        return;
+    }
     let key = if focused {
         "field_focused"
     } else if hover {

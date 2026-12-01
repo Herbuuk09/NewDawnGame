@@ -133,11 +133,11 @@ pub fn project(m: &Mat4, p: Vec3, r: Rect) -> Option<Vec2> {
 
 /// Yer izgarasi (y = 0, blok cizgileri)
 pub fn ground_grid(half: i32) {
-    let c = Color::new(1.0, 0.85, 0.6, 0.16);
+    let c = crate::theme::tone(Color::new(1.0, 0.85, 0.6, 0.16));
     let h = half as f32;
     for i in -half..=half {
         let f = i as f32;
-        let col = if i == 0 { Color::new(1.0, 0.85, 0.6, 0.35) } else { c };
+        let col = if i == 0 { crate::theme::tone(Color::new(1.0, 0.85, 0.6, 0.35)) } else { c };
         draw_line_3d(vec3(f, 0.0, -h), vec3(f, 0.0, h), col);
         draw_line_3d(vec3(-h, 0.0, f), vec3(h, 0.0, f), col);
     }
