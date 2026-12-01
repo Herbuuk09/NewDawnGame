@@ -274,6 +274,33 @@ impl App {
                     Some(e) => format!("  {} HATA: {}", m.id, e),
                 });
             }
+        } else if (name == "/summon" || name == "/cagir" || name == "/çağır") && self.game.in_game {
+            // /summon <canli>: .bbmodel modelli (ya da inek / koyun) canli cagirir
+            let models = crate::mobs::models::registry();
+            let arg = message.split_whitespace().nth(1).map(|a| a.to_lowercase());
+            let kind = match arg.as_deref() {
+                Some("cow" | "inek") => Some(crate::mobs::MobKind::Cow),
+                Some("sheep" | "koyun") => Some(crate::mobs::MobKind::Sheep),
+                Some(a) => crate::mobs::models::find(a).map(crate::mobs::MobKind::Custom),
+                None => None,
+            };
+            let is_client = self.net.session.as_ref().is_some_and(|s| !s.is_host());
+            match kind {
+                _ if is_client => self.chat.push("[Sistem] Canlıları sadece sunucuyu açan kişi çağırabilir."),
+                Some(kind) => {
+                    let g = &mut self.game;
+                    let f = g.player.front();
+                    let dir = vec3(f.x, 0.0, f.z).normalize_or_zero();
+                    let pos = g.player.pos + dir * 2.5 + vec3(0.0, 0.5, 0.0);
+                    let yaw = (-dir.z).atan2(-dir.x);
+                    g.mobs.spawn(kind, pos, yaw);
+                    self.chat.push(format!("[Sistem] Çağrıldı: {}", arg.unwrap_or_default()));
+                }
+                None => {
+                    let names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
+                    self.chat.push(format!("[Sistem] Kullanım: /summon <canlı>  (inek, koyun, {})", names.join(", ")));
+                }
+            }
         } else if name == "/pvp" && self.game.in_game {
             // /pvp on | off (sadece host / tek oyunculu); arguman yoksa durumu yazar
             let arg = message.split_whitespace().nth(1).map(|a| a.to_lowercase());

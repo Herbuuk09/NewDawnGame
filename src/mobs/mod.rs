@@ -6,12 +6,13 @@
 //! Konum her zaman AYAK (kutunun alt ortasi); bloklar tamsayi koordinata
 //! ortali oldugu icin y = h blogunun ustunde duran hayvanin ayagi h + 0.5.
 use crate::character::ModelBuilder;
-use crate::protocol::{MobSnap, MOB_COW, MOB_FLAG_DYING, MOB_FLAG_HURT, MOB_SHEEP};
+use crate::protocol::{MobSnap, MOB_COW, MOB_CUSTOM_BASE, MOB_FLAG_DYING, MOB_FLAG_HURT, MOB_SHEEP};
 use crate::world::World;
 use macroquad::prelude::*;
 use std::collections::HashMap;
 
 mod ai;
+pub mod models;
 mod render;
 mod save;
 mod spawn;
@@ -39,6 +40,8 @@ pub const DEFAULT_ACTIVE_RADIUS: f32 = 128.0;
 pub enum MobKind {
     Cow,
     Sheep,
+    /// .bbmodel modelli canli (models::registry sirasi)
+    Custom(u8),
 }
 
 impl MobKind {
@@ -46,12 +49,16 @@ impl MobKind {
         match self {
             MobKind::Cow => 4,
             MobKind::Sheep => 3,
+            MobKind::Custom(_) => 4,
         }
     }
 
     /// Carpisma kutusunun yari genisligi
     pub fn half_width(self) -> f32 {
-        0.45
+        match self {
+            MobKind::Custom(i) => models::registry().get(i as usize).map_or(0.45, |m| m.half_width()),
+            _ => 0.45,
+        }
     }
 
     /// Carpisma kutusunun boyu
@@ -59,6 +66,7 @@ impl MobKind {
         match self {
             MobKind::Cow => 1.3,
             MobKind::Sheep => 1.2,
+            MobKind::Custom(i) => models::registry().get(i as usize).map_or(1.0, |m| m.height()),
         }
     }
 
@@ -67,6 +75,7 @@ impl MobKind {
         match self {
             MobKind::Cow => (1, 3),
             MobKind::Sheep => (1, 2),
+            MobKind::Custom(_) => (1, 1),
         }
     }
 
@@ -74,6 +83,7 @@ impl MobKind {
         match self {
             MobKind::Cow => MOB_COW,
             MobKind::Sheep => MOB_SHEEP,
+            MobKind::Custom(i) => MOB_CUSTOM_BASE + i,
         }
     }
 
@@ -81,6 +91,9 @@ impl MobKind {
         match kind {
             MOB_COW => Some(MobKind::Cow),
             MOB_SHEEP => Some(MobKind::Sheep),
+            k if k >= MOB_CUSTOM_BASE && ((k - MOB_CUSTOM_BASE) as usize) < models::registry().len() => {
+                Some(MobKind::Custom(k - MOB_CUSTOM_BASE))
+            }
             _ => None,
         }
     }

@@ -5,6 +5,17 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.11.0 ===
+
+Yeni
+- Blockbench (.bbmodel) modelli canlilar: oyun klasorundeki models/ (ya da assets/models/) icine konan her .bbmodel dosyasi bir canli olur; canlinin adi dosyanin adidir.
+  - Kup ve mesh elemanlari, eleman donmesi ve dosyaya gomulu doku desteklenir. Animasyonlar henuz okunmaz.
+  - Olcu: 16 piksel = 1 blok. Modelin tabani yere oturur; Blockbench'te modelin onu kuzeye (-Z) bakmali.
+- Test canlisi: test_block (oyunun icine gomulu).
+- /summon <canli> komutu: canliyi onune cagirir (inek, koyun, test_block ve eklenen modeller). Adsiz yazinca liste cikar. Cok oyunculuda sadece sunucuyu acan cagirabilir.
+
+Not: cok oyunculu protokol degisti; herkes 0.11.0 kullanmali ve ayni model dosyalarina sahip olmali.
+
 === Pre-Alpha v0.10.0 ===
 
 Yeni

@@ -66,6 +66,12 @@ fn draw_mob(b: &mut ModelBuilder, m: &Mob) {
     match m.kind {
         MobKind::Cow => draw_cow(b, &root, swing),
         MobKind::Sheep => draw_sheep(b, &root, swing),
+        MobKind::Custom(i) => {
+            // Dokulu model kendi cizimiyle: once biriken kutular cizilsin
+            let red = b.red;
+            b.flush();
+            super::models::draw_model(i, &root, red, b.brightness);
+        }
     }
 }
 
