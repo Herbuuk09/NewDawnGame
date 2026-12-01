@@ -5,6 +5,15 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.15.0 ===
+
+Yeni
+- Ctrl+F: fareyi serbest birakir (ekran donmez, yurume ve tiklama oyuna gitmez; baska pencerelerle calisabilirsin). Tekrar Ctrl+F ile oyuna donulur. Serbestken ekranda "Fare serbest" yazar.
+- Oyun ici doku editorunde Default paketi salt okunur (kopyasi duzenlenir).
+
+Duzeltme
+- Olunce oyun hemen kaydedilir: olum ekraninda kapatilsa da tekrar acilinca dogus noktasinda tam can ve toklukla dogulur (acliktan oldukten sonra ac baslama sorunu).
+
 === Pre-Alpha v0.14.0 ===
 
 Degisen

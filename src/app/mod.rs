@@ -206,7 +206,8 @@ impl Game {
     /// Bu oyuncunun kaydedilecek durumu
     pub fn player_save(&self) -> PlayerState {
         PlayerState {
-            pos: Some(self.player.pos),
+            // Olu kaydedilirse dogus noktasinda dogar
+            pos: Some(if self.health.dead { self.spawn } else { self.player.pos }),
             yaw: self.player.yaw,
             pitch: self.player.pitch,
             health: if self.health.dead { MAX_HEALTH } else { self.health.hp },
@@ -396,6 +397,9 @@ pub struct App {
     pub bench: Option<bench::Bench>,
     /// Modlar ekranindaki dugme ya da /reload: kare icinde tek yerde yapilir
     pub reload_mods_requested: bool,
+    /// Ctrl+F: fare serbest (bakis, hareket ve tiklama oyuna gitmez;
+    /// baska pencerelerle calisilabilir). Tekrar Ctrl+F: oyuna don.
+    pub mouse_free: bool,
     /// NewDawn Engine'den gelen "yeniden yukle" sinyalleri
     pub engine_watch: crate::engine_link::SignalWatcher,
     /// Oyun degerleri dosyasina son bakilan an
@@ -493,6 +497,7 @@ impl App {
             settings_from: State::MainMenu,
             bench: paths::launch_args().bench.clone().map(bench::Bench::new),
             reload_mods_requested: false,
+            mouse_free: false,
             engine_watch: crate::engine_link::SignalWatcher::new(),
             tuning_checked: Instant::now(),
             last_mouse: mouse_position().into(),
@@ -541,6 +546,7 @@ impl App {
     pub async fn frame(&mut self) -> bool {
         let mut f = self.begin_frame().await;
         self.handle_text_and_chat(&mut f);
+        self.toggle_mouse_free();
         self.handle_escape(&f);
         self.step_loading();
         self.tick_network(&f);
@@ -560,6 +566,7 @@ impl App {
         if paths::launch_args().embedded {
             let g = &self.game;
             let playing = g.in_game
+                && !self.mouse_free
                 && self.state == State::Playing
                 && !self.chat.open
                 && !g.inventory_open
@@ -675,6 +682,26 @@ impl App {
     }
 
     /// Oyuna (dunyaya) gec: fareyi yakala
+    /// Ctrl+F: fareyi serbest birak / oyuna geri al. Serbestken imlec
+    /// her kare serbest tutulur (envanter kapanmasi vb. yakalamasin).
+    fn toggle_mouse_free(&mut self) {
+        let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+        if ctrl && is_key_pressed(KeyCode::F) && !self.chat.open && self.game.in_game {
+            self.mouse_free = !self.mouse_free;
+            if !self.mouse_free && self.state == State::Playing && !self.game.inventory_open && !self.game.map_open {
+                self.grab_mouse();
+            }
+        }
+        if !self.game.in_game {
+            self.mouse_free = false;
+        }
+        if self.mouse_free {
+            set_cursor_grab(false);
+            show_mouse(true);
+            self.last_mouse = mouse_position().into();
+        }
+    }
+
     pub fn grab_mouse(&mut self) {
         set_cursor_grab(true);
         show_mouse(false);

@@ -144,6 +144,14 @@ impl App {
         if let Some(session) = self.net.session.as_mut() {
             session.send_died(cause, drop_at.to_array(), stacks);
         }
+        // Hemen kaydet: oyun olum ekraninda kapatilsa (ya da engine'den
+        // durdurulsa) da oyuncu tam can / toklukla dogar, esyalar yerde kalir
+        if self.bench.is_none() && self.game.in_game {
+            self.game.world.unsaved_changes = true;
+            if self.game.save_now(&self.settings.player_name, true).is_ok() {
+                self.game.world.unsaved_changes = false;
+            }
+        }
     }
 
     /// Dunya simulasyonu bu karede isliyor mu? (oyunda ya da cok oyunculu menude)
@@ -157,7 +165,8 @@ impl App {
             && (self.state == State::Pause
                 || (self.state == State::Settings && self.settings_from == State::Pause));
         let g = &mut self.game;
-        let input_blocked = self.chat.open
+        let input_blocked = self.mouse_free
+            || self.chat.open
             || g.inventory_open
             || g.map_open
             || g.health.dead

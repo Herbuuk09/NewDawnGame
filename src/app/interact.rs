@@ -166,6 +166,7 @@ impl App {
     /// Blok kirma / koyma ve firin acma (envanterde tiklamak blok kirmasin)
     pub(super) fn interact_blocks(&mut self, f: &mut Frame) {
         let can_interact = self.state == State::Playing
+            && !self.mouse_free
             && !self.chat.open
             && !self.game.inventory_open
             && !self.game.map_open

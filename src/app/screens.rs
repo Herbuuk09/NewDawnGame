@@ -228,7 +228,12 @@ impl App {
         } else if !g.inventory_open {
             let pc = cell_of(g.player.pos);
             draw_top_hud(biome_name(pc.0, pc.2, g.world.seed), g.world.time_of_day, g.world.day);
-            if f.camera.show_crosshair {
+            if self.mouse_free {
+                // Ctrl+F ile serbest birakilan fare: oyun girdisi kapali
+                let t = "Fare serbest";
+                let w = theme::text_width(t, 20.0);
+                theme::shadow_text(t, (screen_width() - w) / 2.0, 92.0, 20.0, theme::CREAM);
+            } else if f.camera.show_crosshair {
                 draw_crosshair();
             }
             if let Some((cell, t)) = g.breaking {

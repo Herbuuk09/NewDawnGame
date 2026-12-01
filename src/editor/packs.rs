@@ -49,8 +49,21 @@ pub struct PackEntry {
 impl PackEntry {
     /// Default oyunla gelir: editor onu degistirmez (kopyasi duzenlenir)
     pub fn read_only(&self) -> bool {
-        is_default(&self.folder)
+        is_locked(&self.folder)
     }
+}
+
+/// Default paketi yazmaya izin var mi? Sadece NewDawn Engine acar (oyun ici
+/// editorde Default salt okunurdur; kopyasi duzenlenir).
+static ALLOW_DEFAULT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_allow_default(on: bool) {
+    ALLOW_DEFAULT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Bu paket yazmaya kapali mi (Default ve engine disi)
+pub fn is_locked(folder: &str) -> bool {
+    is_default(folder) && !ALLOW_DEFAULT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Windows klasor adlarinda buyuk / kucuk harf ayrimi yok
@@ -348,7 +361,7 @@ fn safe_file_key(k: &str) -> bool {
 /// saydam) ve pack.json "blocks" girdisi (eski usul ayri yuz girdileri
 /// silinir: yeni dosya her yuzu tasir). Doner: yazilan dosya.
 pub fn save_block(root: &Path, folder: &str, block: &BlockRef, canvas: &NetCanvas) -> Result<PathBuf, String> {
-    if is_default(folder) {
+    if is_locked(folder) {
         return Err("Default paketi değiştirilemez".into());
     }
     if !is_safe_folder(folder) || !safe_file_key(&block.file_key) {
@@ -692,7 +705,7 @@ fn default_ui_entry(root: &Path, key: &str) -> Option<serde_json::Value> {
 /// "file" degisir; paket girdisi yoksa Default'un girdisi (yoksa oyunun
 /// varsayilan kenarlari) ornek alinir. Doner: yazilan dosya.
 pub fn save_flat(root: &Path, folder: &str, r: &FlatRef, canvas: &NetCanvas) -> Result<PathBuf, String> {
-    if is_default(folder) {
+    if is_locked(folder) {
         return Err("Default paketi değiştirilemez".into());
     }
     if !is_safe_folder(folder) || !safe_file_key(&r.key) {
@@ -776,7 +789,7 @@ pub fn read_info(root: &Path, folder: &str) -> PackInfo {
 /// Bilgileri pack.json'a yazar; diger her alan (bloklar, arayuz, simgeler,
 /// bilinmeyenler) oldugu gibi kalir
 pub fn save_info(root: &Path, folder: &str, info: &PackInfo) -> Result<(), String> {
-    if is_default(folder) {
+    if is_locked(folder) {
         return Err("Default paketi değiştirilemez".into());
     }
     if !is_safe_folder(folder) {

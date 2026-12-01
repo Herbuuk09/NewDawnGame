@@ -1,12 +1,10 @@
 //! Blockbench (.bbmodel) modelleri: canlilar ve oyuncu.
 //!
-//! Her .bbmodel dosyasi bir modeldir; adi dosyanin adidir. Aranan klasorler
-//! (oyun klasorune gore): `models/` ve `assets/models/`. Exe'ye gomulu
-//! modeller (`test_block`, `player`, `cow`, `sheep`) her zaman vardir ve
-//! kayitta hep ilk sirada (0..3) durur; ayni adli gecerli bir dosya gomulu
-//! olanin yerine gecer. Oyun acilisinda bu dosyalar yoksa `models/` icine
-//! yazilir (`ensure_default_files`), boylece Blockbench'te acilip
-//! duzenlenebilir.
+//! Her .bbmodel dosyasi bir modeldir; adi dosyanin adidir. Tek klasor:
+//! `<oyun klasoru>/assets/models/`. Exe'ye gomulu model yoktur: oyuncu
+//! (`player`), inek (`cow`), koyun (`sheep`) de bu klasordeki dosyalardir;
+//! silinen model oyundan gider. Launcher eksik modelleri release'teki
+//! models.zip'ten yazar.
 //!
 //! Desteklenen: "cube" (kup) ve "mesh" elemanlari, eleman donmesi (origin
 //! etrafinda), gruplar (kemikler: ad, pivot, donme, ic ice), dosyaya gomulu
@@ -21,9 +19,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-/// Test canlisinin adi (assets/models/test_block.bbmodel)
-#[cfg(test)]
-pub const TEST_BLOCK_NAME: &str = "test_block";
 /// Oyunun kendi canlilarinin model adlari (dosya adlari)
 pub const PLAYER_NAME: &str = "player";
 pub const COW_NAME: &str = "cow";
@@ -581,8 +576,8 @@ mod tests {
     }
 
     #[test]
-    fn test_block_model_parses_and_sits_on_ground() {
-        let m = parse(&repo_model(TEST_BLOCK_NAME), TEST_BLOCK_NAME).expect("model okunmali");
+    fn repo_model_parses_and_sits_on_ground() {
+        let m = parse(&repo_model(PLAYER_NAME), PLAYER_NAME).expect("model okunmali");
         assert!(m.tris.len() > 20);
         assert!(m.png.is_some(), "gomulu doku");
         assert!(m.min.y.abs() < 1e-4, "taban yerde");

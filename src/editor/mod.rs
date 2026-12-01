@@ -359,6 +359,8 @@ fn flow(x: f32, avail: f32, labels: &[(&str, bool)]) -> Vec<(f32, f32)> {
 }
 
 pub struct TexEditor {
+    /// Default paketi duzenlenebilir mi (sadece NewDawn Engine true yapar)
+    pub allow_default_edit: bool,
     opened: bool,
     packs: Vec<PackEntry>,
     pack: usize,
@@ -427,6 +429,7 @@ impl Default for TexEditor {
     fn default() -> Self {
         let color = [95, 160, 60, 255];
         TexEditor {
+            allow_default_edit: false,
             opened: false,
             packs: Vec::new(),
             pack: 0,
@@ -949,6 +952,8 @@ impl TexEditor {
 
     /// Ekrani cizer. `active_pack`: oyunda etkin paketin klasoru.
     pub fn draw(&mut self, active_pack: &str, mouse: Vec2, clicked: bool, dt: f32) -> EditorAction {
+        // Default paketi sadece engine yazabilir
+        packs::set_allow_default(self.allow_default_edit);
         if !self.opened {
             self.open(active_pack);
         }
