@@ -356,6 +356,8 @@ impl App {
                     self.chat.push_system("[Ölüm] Ayşe boşluğa düştü");
                     self.chat.push_system("[Ağ] Gülşen oyuna katıldı");
                     self.chat.push("[Sistem] Şafak Saati 07:30 (Gündüz) olarak ayarlandı.");
+                    // Acik yazi kutusu: uzun yazi (kaydirilmis), secili kelime
+                    self.chat.bench_open("Yarın şafakta köprünün yanında buluşalım, Çağrı ve Gülşen de gelsin mi? Ağaçlığın içinden geçeriz.", "Çağrı");
                 }
                 self.game.name_timer = 2.0;
                 let g = &self.game;

@@ -5,9 +5,11 @@ mod icons;
 mod inventory;
 #[cfg(test)]
 mod skin_gen;
+pub mod text_input;
 mod widgets;
 
 pub use hud::*;
 pub use icons::{clear_mod_icons, draw_speaking_icon};
 pub use inventory::*;
+pub use text_input::{TextInput, TextStyle};
 pub use widgets::*;

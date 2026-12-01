@@ -8,7 +8,8 @@ impl App {
         let started = Instant::now();
         let dt = get_frame_time().min(0.05);
         let mouse: Vec2 = mouse_position().into();
-        let clicked = is_mouse_button_pressed(MouseButton::Left);
+        // Yazi kutusunun sag tik menusu ustteyse tik ona aittir
+        let clicked = is_mouse_button_pressed(MouseButton::Left) && !crate::ui::text_input::blocks_mouse(mouse);
         if self.gfx.borderless_pending > 0 {
             self.gfx.borderless_pending -= 1;
             if self.gfx.borderless_pending == 0 {
@@ -385,9 +386,9 @@ impl App {
     /// Dunya adi / seed / yeniden adlandirma yazma ve oynanma suresi
     pub(super) fn handle_world_name_typing(&mut self, f: &Frame) {
         match self.state {
-            State::WorldCreate => self.menus.world_create.handle_typing(&f.typed, f.dt),
-            State::WorldSelect => self.menus.world_select.handle_typing(&f.typed, f.dt),
-            State::TexEditor => self.menus.tex_editor.handle_typing(&f.typed, f.dt),
+            State::WorldCreate => self.menus.world_create.handle_typing(&f.typed),
+            State::WorldSelect => self.menus.world_select.handle_typing(&f.typed),
+            State::TexEditor => self.menus.tex_editor.handle_typing(&f.typed),
             _ => {}
         }
         // Oynanma suresi (tek oyunculuda duraklatma sayilmaz)

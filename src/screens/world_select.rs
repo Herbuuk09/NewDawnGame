@@ -3,10 +3,10 @@ use crate::saves::{
     backup_save, delete_save, format_date, format_play_time, list_saves, load_thumbnail,
     rename_save, SaveSummary, MAX_WORLD_NAME,
 };
-use crate::screens::edit_text;
+use crate::screens::name_input;
 use crate::theme;
 use crate::ui::{
-    centered_text, draw_world_logo_fallback, hit, panel, text_field, ui_button, Tone, UI_ACCENT,
+    centered_text, draw_world_logo_fallback, hit, panel, text_field, ui_button, TextInput, Tone, UI_ACCENT,
     UI_DANGER, UI_EDGE, UI_MUTED,
 };
 use macroquad::prelude::*;
@@ -44,11 +44,10 @@ pub struct WorldSelectScreen {
     /// (dunya, tiklama ani): cift tiklama ile oyna
     last_click: (usize, f64),
     /// Acik "yeniden adlandir" penceresindeki yazi
-    rename_input: Option<String>,
+    rename_input: Option<TextInput>,
     confirm_delete: bool,
     /// Alt bilgi mesaji ve kalan gosterim suresi
     message: (String, f32),
-    backspace_timer: f32,
 }
 
 impl Default for WorldSelectScreen {
@@ -60,7 +59,6 @@ impl Default for WorldSelectScreen {
             rename_input: None,
             confirm_delete: false,
             message: (String::new(), 0.0),
-            backspace_timer: 0.0,
         }
     }
 }
@@ -88,9 +86,9 @@ impl WorldSelectScreen {
     }
 
     /// Yeniden adlandirma penceresine yazi
-    pub fn handle_typing(&mut self, typed: &[char], dt: f32) {
-        if let Some(text) = self.rename_input.as_mut() {
-            edit_text(text, typed, MAX_WORLD_NAME, &mut self.backspace_timer, dt);
+    pub fn handle_typing(&mut self, typed: &[char]) {
+        if let Some(input) = self.rename_input.as_mut() {
+            input.handle_keys(typed);
         }
     }
 
@@ -337,7 +335,9 @@ impl WorldSelectScreen {
             has_sel,
         ) {
             if let Some(i) = sel {
-                self.rename_input = Some(list.saves[i].name.clone());
+                let mut input = name_input(MAX_WORLD_NAME, &list.saves[i].name);
+                input.select_all();
+                self.rename_input = Some(input);
             }
         }
         if ui_button(
@@ -403,7 +403,7 @@ impl WorldSelectScreen {
         }
 
         // ---- Yeniden adlandirma penceresi ----
-        if let Some(value) = self.rename_input.clone() {
+        if let Some(mut input) = self.rename_input.take() {
             draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, 0.6));
             let (pw, ph) = (540.0f32.min(sw - 40.0), 214.0);
             let (px, py) = ((sw - pw) / 2.0, (sh - ph) / 2.0);
@@ -417,7 +417,7 @@ impl WorldSelectScreen {
             );
             text_field(
                 "Yeni isim",
-                &value,
+                &mut input,
                 "Dünya adı",
                 px + 24.0,
                 py + 86.0,
@@ -426,7 +426,9 @@ impl WorldSelectScreen {
                 mouse,
                 clicked,
             );
+            let value = input.text().to_string();
             let valid = !value.trim().is_empty();
+            let mut keep = true;
             let bw2 = (pw - 60.0) / 2.0;
             if ui_button(
                 "Kaydet",
@@ -451,7 +453,7 @@ impl WorldSelectScreen {
                         Err(error) => self.message = (error, 3.5),
                     }
                 }
-                self.rename_input = None;
+                keep = false;
             } else if ui_button(
                 "İptal",
                 px + 36.0 + bw2,
@@ -463,7 +465,10 @@ impl WorldSelectScreen {
                 Tone::Normal,
                 true,
             ) {
-                self.rename_input = None;
+                keep = false;
+            }
+            if keep {
+                self.rename_input = Some(input);
             }
         }
 

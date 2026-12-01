@@ -398,8 +398,9 @@ mod tests {
             if std::env::var_os("ND_WRITE_MODELS").is_some() {
                 std::fs::write(dir.join(file), &text).unwrap();
             }
-            let on_disk = std::fs::read_to_string(dir.join(file)).unwrap_or_default();
-            assert!(on_disk == text, "{file} eski: ND_WRITE_MODELS=1 ile yeniden uret");
+            // Dosyalar artik oyuncunun duzenledigi modeller (assets/models):
+            // ureticiyle ayni olmalari beklenmez; uretilen icerik okunabilir olmali
+            assert!(crate::mobs::models::parse(text.as_bytes(), file).is_some(), "{file} uretilemedi");
         }
     }
 

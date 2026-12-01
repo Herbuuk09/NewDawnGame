@@ -1,5 +1,6 @@
 //! Genel arayuz parcalari: dugmeler, paneller, yazi kutulari, surguler.
 //! Gorunum theme.rs'ten gelir.
+use super::text_input::{self, TextInput, TextStyle};
 use crate::theme;
 use macroquad::prelude::*;
 
@@ -60,10 +61,11 @@ pub fn ui_button(
     theme::draw_button(label, x, y, w, h, mouse, clicked, style, enabled)
 }
 
-/// Etiketli yazi kutusu. Kutuya tiklandiysa true.
+/// Etiketli yazi kutusu (bkz. text_input.rs: imlec, secim, pano, sag tik
+/// menusu). Kutuya tiklandiysa (sol / sag) true: odak buraya alinmali.
 pub fn text_field(
     label: &str,
-    value: &str,
+    input: &mut TextInput,
     placeholder: &str,
     x: f32,
     y: f32,
@@ -72,32 +74,27 @@ pub fn text_field(
     mouse: Vec2,
     clicked: bool,
 ) -> bool {
-    let h = 46.0;
-    theme::shadow_text(label, x, y - 8.0, 20.0, UI_MUTED);
-    theme::draw_field(x, y, w, h, focused, hit(mouse, x, y, w, h));
-    if value.is_empty() {
-        let caret_w = theme::text_width("_", 24.0);
-        theme::text(
-            placeholder,
-            x + 14.0 + if focused { caret_w } else { 0.0 },
-            y + 30.0,
-            22.0,
-            Color::new(0.38, 0.42, 0.48, 1.0),
-        );
+    text_area(label, input, placeholder, Rect::new(x, y, w, 46.0), focused, mouse, clicked)
+}
+
+/// Etiketli yazi kutusu, istenen boyda (cok satirli kutular icin)
+pub fn text_area(
+    label: &str,
+    input: &mut TextInput,
+    placeholder: &str,
+    r: Rect,
+    focused: bool,
+    mouse: Vec2,
+    clicked: bool,
+) -> bool {
+    theme::shadow_text(label, r.x, r.y - 8.0, 20.0, UI_MUTED);
+    let over = hit(mouse, r.x, r.y, r.w, r.h) && !text_input::blocks_mouse(mouse);
+    theme::draw_field(r.x, r.y, r.w, r.h, focused, over);
+    let mut style = TextStyle::game(24.0);
+    if !input.multiline {
+        style.baseline = Some(30.0);
     }
-    let caret = if focused && (get_time() * 2.0) as i64 % 2 == 0 {
-        "_"
-    } else {
-        ""
-    };
-    theme::text(
-        &format!("{}{}", value, caret),
-        x + 12.0,
-        y + 30.0,
-        24.0,
-        WHITE,
-    );
-    clicked && hit(mouse, x, y, w, h)
+    input.ui(r, &style, focused, placeholder, mouse, clicked)
 }
 
 pub fn progress_bar(x: f32, y: f32, w: f32, h: f32, t: f32) {

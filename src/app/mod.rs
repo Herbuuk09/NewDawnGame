@@ -586,6 +586,8 @@ impl App {
 
     /// Kare sonu: ekran goruntusu, ayar kaydi, olcum
     fn end_frame(&mut self, f: &Frame) -> bool {
+        // Yazi kutularinin sag tik menusu her seyin ustunde
+        crate::ui::text_input::draw_overlay();
         if self.gfx.screenshot_requested {
             let _ = save_screenshot();
             self.gfx.screenshot_requested = false;

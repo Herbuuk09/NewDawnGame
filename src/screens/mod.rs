@@ -1,6 +1,6 @@
 //! Menu ekranlari. Her ekran kendi durumunu tutar ve ana donguye yapilacak
 //! isi bir eylem (Action) olarak bildirir.
-use macroquad::prelude::*;
+use crate::ui::TextInput;
 
 pub mod main_menu;
 pub mod map;
@@ -23,22 +23,12 @@ pub fn name_char_allowed(c: char) -> bool {
     (c.is_alphanumeric() && crate::theme::has_glyph(c)) || "-_ .!'()".contains(c)
 }
 
-/// Yazi kutusu duzenleme: izinli karakterleri ekler, Backspace basili
-/// tutulunca tekrar tekrar siler.
-pub fn edit_text(text: &mut String, typed: &[char], max_len: usize, repeat: &mut f32, dt: f32) {
-    for c in typed {
-        if name_char_allowed(*c) && text.chars().count() < max_len {
-            text.push(*c);
-        }
-    }
-    if is_key_pressed(KeyCode::Backspace) {
-        text.pop();
-        *repeat = 0.4;
-    } else if is_key_down(KeyCode::Backspace) {
-        *repeat -= dt;
-        if *repeat <= 0.0 {
-            text.pop();
-            *repeat = 0.05;
-        }
-    }
+/// `name_char_allowed` yazi kutusu suzgeci olarak
+pub fn name_filter(c: char) -> Option<char> {
+    name_char_allowed(c).then_some(c)
+}
+
+/// Ad kutusu (dunya adi, paket adi, arama): tek satir, ad karakterleri
+pub fn name_input(max_chars: usize, text: &str) -> TextInput {
+    TextInput::new(max_chars).with_filter(name_filter).with_text(text)
 }

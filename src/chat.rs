@@ -1,6 +1,7 @@
 //! Sohbet: mesaj gecmisi, yazma kutusu, komutlar ve ekrana cizim.
 use super::daytime;
 use crate::theme;
+use crate::ui::text_input::{self, drawable_char, TextInput, TextStyle};
 use macroquad::prelude::*;
 
 /// Sohbet kapaliyken bir mesajin ekranda tam gorunur kalma suresi (sn)
@@ -103,7 +104,7 @@ pub enum Submitted {
 pub struct Chat {
     /// (satir, eklendigi an, sistem satiri mi)
     history: Vec<(String, f64, bool)>,
-    input: String,
+    input: TextInput,
     pub open: bool,
     /// Sohbeti acan "T" harfi yazi kutusuna dusmesin
     opened_this_frame: bool,
@@ -136,6 +137,18 @@ impl Chat {
     pub fn open(&mut self) {
         self.open = true;
         self.opened_this_frame = true;
+        // Turkce harfler dahil fontun cizebildigi her karakter yazilabilir
+        self.input = TextInput::new(MAX_INPUT).with_filter(drawable_char);
+    }
+
+    /// Olcum ekran goruntusu: kutu acik, `text` yazili, `word` secili
+    pub fn bench_open(&mut self, text: &str, word: &str) {
+        self.open();
+        self.opened_this_frame = false;
+        self.input.set_text(text);
+        if let Some(i) = text.find(word) {
+            self.input.set_selection(i, i + word.len());
+        }
     }
 
     pub fn close(&mut self) {
@@ -149,27 +162,20 @@ impl Chat {
         if !self.open {
             return (false, None);
         }
-        let mut skipped_open_key = false;
-        for c in typed {
-            if self.opened_this_frame && !skipped_open_key && c.eq_ignore_ascii_case(&'t') {
-                skipped_open_key = true;
-                continue;
-            }
-            // Turkce harfler dahil fontun cizebildigi her karakter yazilabilir
-            if theme::has_glyph(*c) && self.input.chars().count() < MAX_INPUT {
-                self.input.push(*c);
+        let mut typed = typed.to_vec();
+        if self.opened_this_frame {
+            if let Some(i) = typed.iter().position(|c| c.eq_ignore_ascii_case(&'t')) {
+                typed.remove(i);
             }
         }
         self.opened_this_frame = false;
-        if is_key_pressed(KeyCode::Backspace) {
-            self.input.pop();
-        }
+        let ev = self.input.handle_keys(&typed);
         if is_key_pressed(KeyCode::Escape) {
             self.close();
             return (true, None);
         }
-        if is_key_pressed(KeyCode::Enter) {
-            let message = self.input.trim().to_string();
+        if ev.submit {
+            let message = self.input.text().trim().to_string();
             self.close();
             if message.is_empty() {
                 return (true, None);
@@ -197,8 +203,9 @@ impl Chat {
     }
 
     /// Sohbet acikken tum gecmis; kapaliyken sadece yeni mesajlar
-    /// (birkac saniye sonra solarak kaybolur).
-    pub fn draw(&self) {
+    /// (birkac saniye sonra solarak kaybolur). Acikken yazi kutusu fareyle
+    /// de kullanilir (tikla, surukle, sag tik menusu).
+    pub fn draw(&mut self) {
         let now = get_time();
         let shown: Vec<(&str, f32, bool)> = self
             .history
@@ -248,13 +255,16 @@ impl Chat {
                 38.0,
                 Color::new(0.03, 0.03, 0.03, 0.95),
             );
-            theme::text(
-                &format!("> {}_", self.input),
-                22.0,
-                screen_height() - 56.0,
-                21.0,
-                WHITE,
-            );
+            let top = screen_height() - 82.0;
+            theme::text("> ", 22.0, top + 26.0, 21.0, WHITE);
+            let left = 22.0 + theme::text_width("> ", 21.0);
+            let field = Rect::new(left, top, 632.0 - 10.0 - left, 38.0);
+            let mut style = TextStyle::game(21.0);
+            style.pad_x = 0.0;
+            style.baseline = Some(26.0);
+            let mouse: Vec2 = mouse_position().into();
+            let clicked = is_mouse_button_pressed(MouseButton::Left) && !text_input::blocks_mouse(mouse);
+            self.input.ui(field, &style, true, "", mouse, clicked);
         }
     }
 }

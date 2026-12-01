@@ -29,7 +29,7 @@ mod ruler;
 
 use crate::resource_packs::block_net::{NetFace, DIR_COUNT};
 use crate::theme::{self, Style};
-use crate::ui::{hit, panel, tooltip, UI_ACCENT, UI_DANGER, UI_MUTED};
+use crate::ui::{hit, panel, tooltip, TextInput, UI_ACCENT, UI_DANGER, UI_MUTED};
 use canvas::{face_key_color, face_label, NetCanvas, Rgba, CELL_SIZES, CLEAR, FACES};
 use history::History;
 use macroquad::prelude::*;
@@ -134,6 +134,14 @@ const INFO_FIELDS: [(&str, &str, usize); 4] = [
     ("Sürüm", "Paketin sürümü, ör. 1.0", 16),
 ];
 
+/// Aciklamada ad karakterlerine ek olarak noktalama da yazilabilir
+fn desc_char(c: char) -> Option<char> {
+    (crate::screens::name_char_allowed(c) || ",:;?/+&%".contains(c)).then_some(c)
+}
+
+/// Paket Bilgisi'nde aciklama kutusunun gorunen satir sayisi
+const DESC_ROWS: f32 = 3.0;
+
 /// Onizleme zemini: (ad, ipucu)
 const PREVIEW_BGS: [(&str, &str); 3] = [
     ("Dama", "Önizleme zemini: saydam yerler damalı görünür."),
@@ -159,7 +167,7 @@ enum Nav {
 enum Modal {
     None,
     /// Yeni paket ya da secili paketin kopyasi
-    NewPack { name: String, n: u32, copy: bool, error: String },
+    NewPack { name: TextInput, n: u32, copy: bool, error: String },
     Unsaved(Nav),
 }
 
@@ -430,7 +438,8 @@ pub struct TexEditor {
     gpu: Option<Gpu>,
     gpu_dirty: bool,
     slider_drag: Option<usize>,
-    backspace: f32,
+    /// Yazilan paket bilgisi alaninin kutusu: (alan, kutu)
+    info_edit: Option<(usize, TextInput)>,
     /// NewDawn Engine'de: editorun cizildigi alan (None: tam ekran). Alan
     /// verilince "Geri" dugmesi ve Esc ile geri donus yoktur.
     area: Option<Rect>,
@@ -487,7 +496,7 @@ impl Default for TexEditor {
             gpu: None,
             gpu_dirty: true,
             slider_drag: None,
-            backspace: 0.0,
+            info_edit: None,
             area: None,
             keys_off: false,
         }
@@ -674,7 +683,7 @@ impl TexEditor {
                 self.load_current_block();
             }
             Nav::NewPack => {
-                self.modal = Modal::NewPack { name: "Yeni Paket".into(), n: self.modal_n(), copy: false, error: String::new() };
+                self.modal = Modal::NewPack { name: Self::pack_name_input("Yeni Paket"), n: self.modal_n(), copy: false, error: String::new() };
             }
             Nav::Quit => return EditorAction::Quit,
         }
@@ -808,7 +817,28 @@ impl TexEditor {
 
     fn open_copy_modal(&mut self, n: u32) {
         let name = if self.read_only() { "Yeni Paket".to_string() } else { format!("{} Kopya", self.pack_entry().name) };
-        self.modal = Modal::NewPack { name, n, copy: true, error: String::new() };
+        self.modal = Modal::NewPack { name: Self::pack_name_input(&name), n, copy: true, error: String::new() };
+    }
+
+    /// Yeni paket / kopya penceresinin ad kutusu (hazir ad secili)
+    fn pack_name_input(name: &str) -> TextInput {
+        let mut input = crate::screens::name_input(32, name);
+        input.select_all();
+        input
+    }
+
+    /// Paket bilgisi alaninin kutusu (`i`: INFO_FIELDS sirasi)
+    fn info_input(&self, i: usize) -> TextInput {
+        let value = match i {
+            0 => &self.info.name,
+            1 => &self.info.author,
+            2 => &self.info.description,
+            _ => &self.info.version,
+        };
+        let mut input = TextInput::new(INFO_FIELDS[i].2).with_filter(if i == 2 { desc_char } else { crate::screens::name_filter });
+        input.multiline = i == 2;
+        input.set_text(value);
+        input
     }
 
     /// Duzenlenebilir mi; Default'ta kopya penceresini acar
@@ -926,11 +956,9 @@ impl TexEditor {
     }
 
     /// Ad kutusuna / paket bilgisi alanina yazi (app/input.rs'ten)
-    pub fn handle_typing(&mut self, typed: &[char], dt: f32) {
+    pub fn handle_typing(&mut self, typed: &[char]) {
         if let Modal::NewPack { name, error, .. } = &mut self.modal {
-            let before = name.clone();
-            crate::screens::edit_text(name, typed, 32, &mut self.backspace, dt);
-            if *name != before {
+            if name.handle_keys(typed).changed {
                 error.clear();
             }
             return;
@@ -948,21 +976,21 @@ impl TexEditor {
             }
             return;
         }
-        let max = INFO_FIELDS[i].2;
-        let field = match i {
-            0 => &mut self.info.name,
-            1 => &mut self.info.author,
-            2 => &mut self.info.description,
-            _ => &mut self.info.version,
+        if self.info_edit.as_ref().map(|e| e.0) != Some(i) {
+            self.info_edit = Some((i, self.info_input(i)));
+        }
+        let Some((_, input)) = self.info_edit.as_mut() else {
+            return;
         };
-        // Aciklamada noktalama da yazilabilir
-        for &c in typed {
-            let ok = crate::screens::name_char_allowed(c) || (i == 2 && ",:;?/+&%".contains(c));
-            if ok && field.chars().count() < max {
-                field.push(c);
+        if input.handle_keys(typed).changed {
+            let text = input.text().to_string();
+            match i {
+                0 => self.info.name = text,
+                1 => self.info.author = text,
+                2 => self.info.description = text,
+                _ => self.info.version = text,
             }
         }
-        crate::screens::edit_text(field, &[], max, &mut self.backspace, dt);
     }
 
     // ---------------------------------------------------------------- cizim
@@ -1034,7 +1062,7 @@ impl TexEditor {
             if let Some(i) = self.info_focus {
                 if is_key_pressed(KeyCode::Escape) {
                     self.info_focus = None;
-                } else if is_key_pressed(KeyCode::Tab) || is_key_pressed(KeyCode::Enter) {
+                } else if is_key_pressed(KeyCode::Tab) || (is_key_pressed(KeyCode::Enter) && i != 2) {
                     let k = INFO_FIELDS.len();
                     self.info_focus = Some(if shift { (i + k - 1) % k } else { (i + 1) % k });
                 } else if ctrl && is_key_pressed(KeyCode::S) {
@@ -1926,17 +1954,32 @@ impl TexEditor {
         y += 54.0;
         let folder = self.pack_entry().folder.clone();
         let values = [&self.info.name, &self.info.author, &self.info.description, &self.info.version].map(|v| v.clone());
+        // Odaktaki alanin kutusu yalnizca o alan ve ayni yaziyla gecerli
+        if let Some((k, input)) = &self.info_edit {
+            if self.info_focus != Some(*k) || input.text() != values[*k] {
+                self.info_edit = None;
+            }
+        }
         let mut picked = None;
         for (i, (label, help, max)) in INFO_FIELDS.iter().enumerate() {
             let focused = self.info_focus == Some(i);
-            // Sigmayan uzun yazinin sonu gorunur (yazilan yer)
-            let room = w - 44.0;
-            let mut shown = values[i].clone();
-            while !shown.is_empty() && theme::text_width(&shown, 24.0) > room {
-                shown.remove(0);
+            let h = if i == 2 { crate::ui::TextStyle::game(24.0).line_h * DESC_ROWS + 16.0 } else { 46.0 };
+            let r = Rect::new(x, y, w, h);
+            let clicked_field = match self.info_edit.as_mut().filter(|e| e.0 == i) {
+                Some((_, input)) => crate::ui::text_area(label, input, "", r, focused, m, click),
+                None => {
+                    let mut input = self.info_input(i);
+                    let hit_now = crate::ui::text_area(label, &mut input, "", r, focused, m, click);
+                    if hit_now && !self.read_only() {
+                        self.info_edit = Some((i, input));
+                    }
+                    hit_now
+                }
+            };
+            if clicked_field {
+                self.info_focus = Some(i);
             }
-            crate::ui::text_field(label, &shown, "", x, y, w, focused, m, click);
-            if hit(m, x, y, w, 46.0) {
+            if hit(m, x, y, w, h) {
                 picked = Some(i);
                 let n = values[i].chars().count();
                 *tip = Some(if i == 0 {
@@ -1945,7 +1988,7 @@ impl TexEditor {
                     format!("{help}  ({n} / {max})")
                 });
             }
-            y += 46.0 + 44.0;
+            y += h + 44.0;
         }
         if click {
             self.info_focus = picked;
@@ -2079,7 +2122,7 @@ impl TexEditor {
                 EditorAction::None
             }
             Modal::NewPack { name, n, copy, error } => {
-                let (name, n, copy, error) = (name.clone(), *n, *copy, error.clone());
+                let (name, n, copy, error) = (name.text().to_string(), *n, *copy, error.clone());
                 let (pw, ph) = (560.0f32.min(sw - 40.0), 300.0);
                 let (px, py) = ((sw - pw) / 2.0, (sh - ph) / 2.0);
                 panel(px, py, pw, ph);
@@ -2088,7 +2131,9 @@ impl TexEditor {
                 theme::shadow_text(title, px + 24.0, py + 48.0, 30.0, theme::GOLD);
                 let fx = px + 24.0;
                 let fw = pw - 48.0;
-                crate::ui::text_field("Paket adı", &name, "", fx, py + 92.0, fw, true, mouse, clicked);
+                if let Modal::NewPack { name, .. } = &mut self.modal {
+                    crate::ui::text_field("Paket adı", name, "", fx, py + 92.0, fw, true, mouse, clicked);
+                }
                 // Hucre boyu
                 let hy = py + 156.0;
                 theme::shadow_text("Hücre", fx, hy + 23.0, 20.0, UI_MUTED);

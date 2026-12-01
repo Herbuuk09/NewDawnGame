@@ -5,6 +5,19 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.17.0 ===
+
+Yeni
+- Butun yazi alanlari (sohbet, dunya adi ve tohumu, dunya yeniden adlandirma, sunucu adresi, doku editorundeki paket adi ve paket bilgileri, launcher'daki kullanici adi) masaustu metin editoru gibi calisir:
+  - Ctrl+A / C / X / V, Ctrl+Z geri al, Ctrl+Y ve Ctrl+Shift+Z yinele, Ctrl+Backspace / Ctrl+Delete kelime sil, Home / End, Ctrl+Home / End, Ctrl+Sol / Sag kelime atla, Shift ile secim.
+  - Fareyle tikla, surukle sec, cift tikla kelime, uc tikla satir sec; sag tik menusu (Kopyala, Kes, Yapistir, Tumunu Sec).
+  - Uzun yazida kaydirma, Turkce harfler, yapistirilan emojiler bozulmaz.
+  - Paket aciklamasi cok satirli (Enter yeni satir).
+- Model dokulari: assets/models/textures/<model adi>.png modelin dokusunun yerine gecer; Blockbench'te ayri kaydedilen doku dosyalari da bulunur.
+
+Launcher v0.4.1
+- Yazi alani yeni metin duzenleme ozellikleriyle; model dokularini da indirir.
+
 === Pre-Alpha v0.16.0 ===
 
 Yeni

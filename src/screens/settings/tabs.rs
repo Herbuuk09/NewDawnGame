@@ -687,7 +687,7 @@ impl SettingsScreen {
                 theme::GOLD,
             );
             theme::text(
-                &theme::fit_text(&pack.manifest.description, panel_w - 36.0, 18.0),
+                &theme::fit_text(&pack.manifest.description.replace('\n', " "), panel_w - 36.0, 18.0),
                 right_x + 18.0,
                 panel_y + 118.0,
                 18.0,

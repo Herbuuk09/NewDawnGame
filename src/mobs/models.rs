@@ -354,6 +354,41 @@ pub fn user_model_dir() -> PathBuf {
     crate::paths::game_dir().join("assets").join("models")
 }
 
+/// Model dokularinin klasoru: `assets/models/textures/`. Buradaki
+/// `<model adi>.png` modelin icindeki dokunun yerine gecer.
+pub fn texture_dir() -> PathBuf {
+    user_model_dir().join("textures")
+}
+
+/// Modelin dosya dokusu: (1) textures/<model adi>.png, (2) model dosyasi
+/// gomulu doku vermediyse Blockbench'in kaydettigi doku dosyasi
+/// (textures/<doku adi>, model dosyasina gore goreli ya da tam yol).
+/// UV'ler dokunun boyuna gore oranlandigi icin farkli cozunurluk de olur.
+fn external_texture(model_file: &std::path::Path, name: &str, bytes: &[u8], has_embedded: bool) -> Option<Vec<u8>> {
+    let dir = model_file.parent().map(|d| d.join("textures")).unwrap_or_else(texture_dir);
+    if let Ok(png) = std::fs::read(dir.join(format!("{name}.png"))) {
+        return Some(png);
+    }
+    if has_embedded {
+        return None;
+    }
+    let d: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let tex = d.get("textures")?.as_array()?.first()?;
+    let field = |k: &str| tex.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(n) = field("name") {
+        let n = if n.to_lowercase().ends_with(".png") { n } else { format!("{n}.png") };
+        candidates.push(dir.join(&n));
+    }
+    if let (Some(r), Some(base)) = (field("relative_path"), model_file.parent()) {
+        candidates.push(base.join(r));
+    }
+    if let Some(p) = field("path") {
+        candidates.push(PathBuf::from(p));
+    }
+    candidates.into_iter().find_map(|p| std::fs::read(p).ok())
+}
+
 /// Eski surum uyumu: exe'ye gomulu model artik yok
 pub fn is_embedded_test(_bytes: &[u8]) -> bool {
     false
@@ -365,6 +400,9 @@ static GENERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::
 
 /// Modelleri diskten yeniden okur (engine yeni model ekleyince / silince)
 pub fn reload() {
+    // Doku klasoru hazir dursun (oyuncu PNG atabilsin)
+    #[cfg(not(test))]
+    let _ = std::fs::create_dir_all(texture_dir());
     let fresh = Arc::new(scan(&model_dirs()));
     if let Ok(mut r) = REGISTRY.write() {
         *r = Some(fresh);
@@ -416,6 +454,10 @@ fn scan(dirs: &[PathBuf]) -> Vec<ModelDef> {
         };
         match parse(&bytes, &name) {
             Some(mut m) => {
+                // textures/ klasorundeki doku gomulu dokunun yerine gecer
+                if let Some(png) = external_texture(&path, &name, &bytes, m.png.is_some()) {
+                    m.png = Some(png);
+                }
                 if name == PLAYER_NAME {
                     m.default_texture = m.png.as_deref().is_some_and(is_default_player_texture);
                 }
@@ -668,6 +710,30 @@ mod tests {
         let m = parse(arm_model(false).as_bytes(), "kol").unwrap();
         let s = subtree(&m, 1, Mat4::IDENTITY);
         assert_eq!(s.iter().map(|x| x.is_some()).collect::<Vec<_>>(), [false, true, true]);
+    }
+
+    #[test]
+    fn texture_folder_png_replaces_embedded_texture() {
+        let dir = std::env::temp_dir().join(format!("nd_tex_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("textures")).unwrap();
+        std::fs::write(dir.join("player.bbmodel"), repo_model(PLAYER_NAME)).unwrap();
+        let png = crate::editor::png::encode_rgba(2, 2, &[255u8; 16]).unwrap();
+        // Dokusuz model + Blockbench'in doku adi: textures/<ad> bulunur
+        let plain = arm_model(false).replacen('{', r#"{"textures":[{"name":"kol_doku.png"}],"#, 1);
+        std::fs::write(dir.join("kol.bbmodel"), plain).unwrap();
+        std::fs::write(dir.join("textures").join("kol_doku.png"), &png).unwrap();
+        let reg = scan(&[dir.clone()]);
+        let kol = reg.iter().find(|m| m.name == "kol").unwrap();
+        assert_eq!(kol.png.as_deref(), Some(png.as_slice()), "Blockbench doku adi");
+        assert!(reg.iter().find(|m| m.name == "player").unwrap().default_texture, "doku yoksa gomulu");
+        // textures/player.png gomulu dokunun yerine gecer (oyuncu renkleri artik uygulanmaz)
+        std::fs::write(dir.join("textures").join("player.png"), &png).unwrap();
+        let reg = scan(&[dir.clone()]);
+        let p = reg.iter().find(|m| m.name == "player").unwrap();
+        assert_eq!(p.png.as_deref(), Some(png.as_slice()));
+        assert!(!p.default_texture);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

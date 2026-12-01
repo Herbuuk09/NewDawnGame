@@ -1,7 +1,7 @@
 //! Cok oyunculu menusu: adresle katilma, yeni dunya acip paylasma.
 use crate::protocol;
 use crate::theme;
-use crate::ui::{button, centered_text, UI_MUTED};
+use crate::ui::{button, centered_text, TextInput, TextStyle, UI_MUTED};
 use macroquad::prelude::*;
 use std::net::{SocketAddr, ToSocketAddrs};
 
@@ -18,40 +18,28 @@ pub enum MultiplayerAction {
     Back,
 }
 
-#[derive(Default)]
 pub struct MultiplayerMenu {
-    address: String,
+    address: TextInput,
     /// Adres kutusuna yaziliyor mu
     editing: bool,
 }
 
-fn type_into(text: &mut String, typed: &[char]) {
-    let allowed = |c: char| c.is_ascii_alphanumeric() || ".:-[]_/".contains(c);
-    let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
-    if ctrl && is_key_pressed(KeyCode::V) {
-        if let Some(clip) = macroquad::miniquad::window::clipboard_get() {
-            for c in clip.trim().chars().filter(|c| allowed(*c)) {
-                if text.len() < 100 {
-                    text.push(c);
-                }
-            }
-        }
-    }
-    for c in typed {
-        if !ctrl && allowed(*c) && text.len() < 100 {
-            text.push(*c);
-        }
-    }
-    if is_key_pressed(KeyCode::Backspace) {
-        text.pop();
+/// Adreste izinli karakterler
+fn address_char(c: char) -> Option<char> {
+    (c.is_ascii_alphanumeric() || ".:-[]_/".contains(c)).then_some(c)
+}
+
+impl Default for MultiplayerMenu {
+    fn default() -> Self {
+        MultiplayerMenu { address: TextInput::new(100).with_filter(address_char), editing: false }
     }
 }
 
 impl MultiplayerMenu {
-    /// Adres yazimi. Ctrl+V ile yapistirilabilir.
+    /// Adres yazimi (kopyala / yapistir dahil)
     pub fn handle_typing(&mut self, typed: &[char]) {
         if self.editing {
-            type_into(&mut self.address, typed);
+            self.address.handle_keys(typed);
         }
     }
 
@@ -76,16 +64,16 @@ impl MultiplayerMenu {
 
         // --- Adres ---
         theme::shadow_text("Sunucu adresi", bx, top + 18.0, 22.0, UI_MUTED);
-        let field_hover =
-            mouse.x >= bx && mouse.x <= bx + bw && mouse.y >= top + 28.0 && mouse.y <= top + 76.0;
-        theme::draw_field(bx, top + 28.0, bw, 48.0, self.editing, field_hover);
-        theme::text(&self.address, bx + 12.0, top + 60.0, 24.0, WHITE);
-        if clicked && field_hover {
-            self.address.clear();
+        let field = Rect::new(bx, top + 28.0, bw, 48.0);
+        let field_hover = field.contains(mouse) && !crate::ui::text_input::blocks_mouse(mouse);
+        theme::draw_field(field.x, field.y, field.w, field.h, self.editing, field_hover);
+        let mut style = TextStyle::game(24.0);
+        style.baseline = Some(32.0);
+        style.placeholder = GRAY;
+        style.placeholder_size = 18.0;
+        style.placeholder_focused = false;
+        if self.address.ui(field, &style, self.editing, "ör. 85.105.1.2:5000", mouse, clicked) {
             self.editing = true;
-        }
-        if self.address.is_empty() && !self.editing {
-            theme::text("ör. 85.105.1.2:5000", bx + 12.0, top + 60.0, 18.0, GRAY);
         }
 
         let join_label = if connecting {
@@ -97,7 +85,7 @@ impl MultiplayerMenu {
             action = if connecting {
                 MultiplayerAction::CancelJoin
             } else {
-                match parse_address(&self.address) {
+                match parse_address(self.address.text()) {
                     Ok(address) => MultiplayerAction::Join(address),
                     Err(error) => MultiplayerAction::InvalidAddress(error),
                 }

@@ -12,6 +12,11 @@
 
 #[path = "../theme.rs"]
 mod theme;
+// Oyunla ortak yazi kutusu (imlec, secim, pano, sag tik menusu)
+#[path = "../ui/text_input.rs"]
+mod text_input;
+
+use text_input::{TextInput, TextStyle};
 
 use macroquad::prelude::*;
 use std::path::{Path, PathBuf};
@@ -19,7 +24,7 @@ use std::process::Command;
 
 /// Launcher'in kendi surumu (oyun surumunden ayri). Launcher degisince
 /// yukseltilir; Release'e NewDawnLauncher-v<surum>.exe olarak yuklenir.
-const LAUNCHER_VERSION: &str = "0.4.0";
+const LAUNCHER_VERSION: &str = "0.4.1";
 
 #[cfg(test)]
 mod order_tests {
@@ -436,15 +441,20 @@ mod update {
         let dest = root.join("assets").join("models");
         let result = if ok {
             std::fs::create_dir_all(&dest).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
-            for e in std::fs::read_dir(&tmp).map_err(|e| e.to_string())?.flatten() {
-                let path = e.path();
-                let is_model = path.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("bbmodel"));
-                if let (true, Some(name)) = (is_model, path.file_name()) {
-                    if !dest.join(name).exists() {
-                        let _ = std::fs::copy(&path, dest.join(name));
+            // Modeller (kok) ve dokulari (textures/): sadece eksik dosyalar
+            let copy_missing = |from: &Path, to: &Path, ext: &str| {
+                for e in std::fs::read_dir(from).into_iter().flatten().flatten() {
+                    let path = e.path();
+                    let ok = path.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case(ext));
+                    if let (true, Some(name)) = (ok, path.file_name()) {
+                        if !to.join(name).exists() && std::fs::create_dir_all(to).is_ok() {
+                            let _ = std::fs::copy(&path, to.join(name));
+                        }
                     }
                 }
-            }
+            };
+            copy_missing(&tmp, &dest, "bbmodel");
+            copy_missing(&tmp.join("textures"), &dest.join("textures"), "png");
             Ok(())
         } else {
             Err("Modeller açılamadı".to_string())
@@ -516,6 +526,8 @@ mod update {
             std::fs::create_dir_all(&src).unwrap();
             std::fs::write(src.join("cow.bbmodel"), "yeni inek").unwrap();
             std::fs::write(src.join("player.bbmodel"), "oyuncu").unwrap();
+            std::fs::create_dir_all(src.join("textures")).unwrap();
+            std::fs::write(src.join("textures").join("cow.png"), "doku").unwrap();
             let zip = root.join("m.zip");
             let made = Command::new("powershell")
                 .args(["-NoProfile", "-Command"])
@@ -529,6 +541,7 @@ mod update {
             install_models(&root, &zip).unwrap();
             assert_eq!(std::fs::read_to_string(dest.join("cow.bbmodel")).unwrap(), "duzenlenmis inek", "var olana dokunulmaz");
             assert_eq!(std::fs::read_to_string(dest.join("player.bbmodel")).unwrap(), "oyuncu", "eksik yazilir");
+            assert_eq!(std::fs::read_to_string(dest.join("textures").join("cow.png")).unwrap(), "doku", "doku da yazilir");
             assert!(!zip.exists() && !root.join("assets").join(".models_tmp").exists());
             let _ = std::fs::remove_dir_all(&root);
         }
@@ -903,7 +916,7 @@ async fn main() {
     let mut name_focused = config.username.is_empty();
     let mut dropdown_open = false;
     let mut message: Option<(String, bool, f64)> = None; // (metin, hata mi, zaman)
-    let mut backspace_timer = 0.0f32;
+    let mut name_input = TextInput::new(16).with_filter(|c| is_name_char(c).then_some(c)).with_text(&config.username);
     let mut dragging_ram = false;
     let mut launched_at: Option<f64> = None;
 
@@ -948,7 +961,7 @@ async fn main() {
         let mouse: Vec2 = mouse_position().into();
         let mut ui = Ui {
             mouse,
-            clicked: is_mouse_button_pressed(MouseButton::Left),
+            clicked: is_mouse_button_pressed(MouseButton::Left) && !text_input::blocks_mouse(mouse),
         };
         // Onay penceresi acikken alttaki dugmeler tiklanmaz
         let modal_click = ui.clicked;
@@ -987,40 +1000,25 @@ async fn main() {
                 if ui.clicked && !dropdown_open {
                     name_focused = ui.hover(name_rect);
                 }
-                ui.field_box(name_rect, name_focused);
-                let shown = if config.username.is_empty() && !name_focused {
-                    "Bir isim yaz..."
-                } else {
-                    config.username.as_str()
-                };
-                let text_color = if config.username.is_empty() {
-                    GRAY
-                } else {
-                    WHITE
-                };
-                ui.text(shown, name_rect.x + 12.0, name_rect.y + 30.0, 24, text_color);
-                if name_focused && (now * 2.0) as i64 % 2 == 0 {
-                    let tw = ui.width(&config.username, 24);
-                    draw_rectangle(name_rect.x + 14.0 + tw, name_rect.y + 10.0, 2.0, 24.0, WHITE);
+                ui.field_box(name_rect, name_focused && !dropdown_open);
+                let mut style = TextStyle::game(24.0);
+                style.baseline = Some(30.0);
+                style.shadow = true;
+                style.placeholder = GRAY;
+                style.placeholder_size = 24.0;
+                style.placeholder_focused = false;
+                let name_click = ui.clicked && !dropdown_open;
+                let name_mouse = if dropdown_open { vec2(-1.0e5, -1.0e5) } else { mouse };
+                if name_input.ui(name_rect, &style, name_focused, "Bir isim yaz...", name_mouse, name_click) {
+                    name_focused = true;
                 }
                 if name_focused {
+                    let mut typed = Vec::new();
                     while let Some(c) = get_char_pressed() {
-                        if is_name_char(c) && config.username.chars().count() < 16
-                        {
-                            config.username.push(c);
-                        }
+                        typed.push(c);
                     }
-                    if is_key_down(KeyCode::Backspace) {
-                        if is_key_pressed(KeyCode::Backspace) {
-                            config.username.pop();
-                            backspace_timer = 0.4;
-                        } else {
-                            backspace_timer -= get_frame_time();
-                            if backspace_timer <= 0.0 {
-                                config.username.pop();
-                                backspace_timer = 0.05;
-                            }
-                        }
+                    if name_input.handle_keys(&typed).changed {
+                        config.username = name_input.text().to_string();
                     }
                 } else {
                     while get_char_pressed().is_some() {}
@@ -1447,6 +1445,8 @@ async fn main() {
             }
         }
 
+        // Yazi kutusunun sag tik menusu her seyin ustunde
+        text_input::draw_overlay();
         next_frame().await;
     }
 }
