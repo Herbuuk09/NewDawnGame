@@ -323,13 +323,119 @@ pub struct SystemClipboard;
 
 impl Clipboard for SystemClipboard {
     fn get(&mut self) -> Option<String> {
-        macroquad::miniquad::window::clipboard_get().map(|s| normalize(&s))
+        os_clipboard::get().map(|s| normalize(&s))
     }
 
     fn set(&mut self, text: &str) {
         // Windows panosu satir sonlarini CRLF ister
         #[cfg(windows)]
         let text = &text.replace('\n', "\r\n");
+        os_clipboard::set(text);
+    }
+}
+
+/// Windows panosu dogrudan (miniquad'in pano kodu yazarken bellegin kilidini
+/// yanlis acar: kopyalanan yazi panoya ulasmayabiliyor; okurken de kilidi
+/// birakmiyor). Diger sistemlerde miniquad'inki.
+pub mod os_clipboard {
+    #[cfg(windows)]
+    mod win {
+        pub const CF_UNICODETEXT: u32 = 13;
+        pub const GMEM_MOVEABLE: u32 = 0x0002;
+        #[link(name = "user32")]
+        extern "system" {
+            pub fn OpenClipboard(owner: isize) -> i32;
+            pub fn CloseClipboard() -> i32;
+            pub fn EmptyClipboard() -> i32;
+            pub fn GetClipboardData(format: u32) -> isize;
+            pub fn SetClipboardData(format: u32, mem: isize) -> isize;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            pub fn GlobalAlloc(flags: u32, bytes: usize) -> isize;
+            pub fn GlobalLock(mem: isize) -> *mut u8;
+            pub fn GlobalUnlock(mem: isize) -> i32;
+            pub fn GlobalSize(mem: isize) -> usize;
+            pub fn GlobalFree(mem: isize) -> isize;
+        }
+
+        /// Pano baska bir program tarafindan kisa sure acik olabilir: birkac deneme
+        pub fn open() -> bool {
+            for _ in 0..10 {
+                if unsafe { OpenClipboard(0) } != 0 {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            false
+        }
+    }
+
+    /// Panodaki yazi (yoksa None)
+    #[cfg(windows)]
+    pub fn get() -> Option<String> {
+        use win::*;
+        if !open() {
+            return None;
+        }
+        let out = unsafe {
+            let h = GetClipboardData(CF_UNICODETEXT);
+            if h == 0 {
+                None
+            } else {
+                let p = GlobalLock(h) as *const u16;
+                if p.is_null() {
+                    None
+                } else {
+                    // GlobalSize bayt: u16 sayisi yarisi; ilk 0'da biter
+                    let n = GlobalSize(h) / 2;
+                    let s = std::slice::from_raw_parts(p, n);
+                    let len = s.iter().position(|c| *c == 0).unwrap_or(n);
+                    let text = String::from_utf16_lossy(&s[..len]);
+                    GlobalUnlock(h);
+                    Some(text)
+                }
+            }
+        };
+        unsafe { CloseClipboard() };
+        out
+    }
+
+    /// Yaziyi panoya koyar
+    #[cfg(windows)]
+    pub fn set(text: &str) {
+        use win::*;
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        if !open() {
+            return;
+        }
+        unsafe {
+            EmptyClipboard();
+            let bytes = wide.len() * 2;
+            let h = GlobalAlloc(GMEM_MOVEABLE, bytes);
+            if h != 0 {
+                let p = GlobalLock(h);
+                if !p.is_null() {
+                    std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, p, bytes);
+                    GlobalUnlock(h);
+                    if SetClipboardData(CF_UNICODETEXT, h) == 0 {
+                        GlobalFree(h);
+                    }
+                } else {
+                    GlobalFree(h);
+                }
+            }
+            CloseClipboard();
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn get() -> Option<String> {
+        macroquad::miniquad::window::clipboard_get()
+    }
+
+    #[cfg(not(windows))]
+    pub fn set(text: &str) {
         macroquad::miniquad::window::clipboard_set(text);
     }
 }
@@ -1523,7 +1629,7 @@ fn menu_metrics() -> (f32, f32, f32) {
 }
 
 fn open_menu(input: &TextInput, at: Vec2) {
-    let paste = macroquad::miniquad::window::clipboard_get().is_some_and(|s| !s.is_empty());
+    let paste = os_clipboard::get().is_some_and(|s| !s.is_empty());
     let sel = input.has_selection();
     let enabled = [sel, sel, paste, !input.text.is_empty()];
     let (fs, ih, pad) = menu_metrics();
@@ -1765,6 +1871,23 @@ mod tests {
         assert_eq!(t.selected_text(), "abc def");
         key(&mut t, KeyPress::new(Key::A).cmd());
         assert_eq!(t.selected_text(), "abc def");
+    }
+
+    /// Gercek Windows panosu: yaz, oku (Turkce ve satir sonu dahil); onceki
+    /// pano icerigi geri konur
+    #[cfg(windows)]
+    #[test]
+    fn os_clipboard_round_trip() {
+        let before = os_clipboard::get();
+        os_clipboard::set("Şafak ğüşıöç
+ikinci satır ✓");
+        assert_eq!(os_clipboard::get().as_deref(), Some("Şafak ğüşıöç
+ikinci satır ✓"));
+        os_clipboard::set("");
+        assert_eq!(os_clipboard::get().as_deref(), Some(""));
+        if let Some(b) = before {
+            os_clipboard::set(&b);
+        }
     }
 
     #[test]

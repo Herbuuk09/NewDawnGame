@@ -24,7 +24,7 @@ use std::process::Command;
 
 /// Launcher'in kendi surumu (oyun surumunden ayri). Launcher degisince
 /// yukseltilir; Release'e NewDawnLauncher-v<surum>.exe olarak yuklenir.
-const LAUNCHER_VERSION: &str = "0.4.1";
+const LAUNCHER_VERSION: &str = "0.4.2";
 
 #[cfg(test)]
 mod order_tests {

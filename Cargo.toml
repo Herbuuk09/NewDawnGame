@@ -1,6 +1,6 @@
 [package]
 name = "new_dawn"
-version = "0.17.0-pre-alpha"
+version = "0.17.1-pre-alpha"
 edition = "2021"
 
 [features]

@@ -5,6 +5,14 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.17.1 ===
+
+Duzeltme
+- Kopyala / yapistir: oyunda kopyalanan yazi Windows panosuna ulasmiyordu (kullanilan kutuphanenin pano kodundaki hata). Pano artik dogrudan Windows uzerinden okunup yaziliyor; Turkce harfler ve satir sonlari dogru.
+
+Launcher v0.4.2
+- Ayni kopyala / yapistir duzeltmesi.
+
 === Pre-Alpha v0.17.0 ===
 
 Yeni
