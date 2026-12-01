@@ -5,13 +5,13 @@
 //! (`apply_snapshot`) yumusatarak gosterir (`tick_mirror`).
 //! Konum her zaman AYAK (kutunun alt ortasi); bloklar tamsayi koordinata
 //! ortali oldugu icin y = h blogunun ustunde duran hayvanin ayagi h + 0.5.
-use crate::character::ModelBuilder;
 use crate::protocol::{MobSnap, MOB_COW, MOB_CUSTOM_BASE, MOB_FLAG_DYING, MOB_FLAG_HURT, MOB_SHEEP};
 use crate::world::World;
 use macroquad::prelude::*;
 use std::collections::HashMap;
 
 mod ai;
+pub mod builtin;
 pub mod models;
 mod render;
 mod save;
@@ -244,7 +244,6 @@ pub struct Mobs {
     /// refresh_active tamponlari
     cand_buf: Vec<(f32, (i32, i32), usize)>,
     d2_buf: Vec<f32>,
-    builder: ModelBuilder,
 }
 
 impl Mobs {
@@ -269,7 +268,6 @@ impl Mobs {
             corpses: Vec::new(),
             cand_buf: Vec::new(),
             d2_buf: Vec::new(),
-            builder: ModelBuilder::new(),
         }
     }
 

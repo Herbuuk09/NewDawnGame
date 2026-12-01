@@ -1,10 +1,13 @@
-//! Oyuncu karakteri: golgelendirilmis bloklu insan modeli, yurume / kol sallama
-//! animasyonu ve birinci sahis kamerada gorunen el (yururken sallanir).
+//! Oyuncu karakteri: Blockbench modeli (`models/player.bbmodel`), yurume /
+//! kol sallama animasyonu ve birinci sahis kamerada gorunen el (yururken
+//! sallanir).
 //!
-//! Model kendi kutularindan olusur (macroquad'in `draw_cube`'u donemez ve
-//! isiklandirma yapmaz): her kutu bir donusum matrisiyle cevrilip yuz yonune
-//! gore golgelendirilir, butun karakter tek bir mesh olarak cizilir.
+//! Modelin gruplari (kemikler) ada gore pivotlari etrafinda oynatilir; her
+//! ucgen CPU'da donusturulup yuz yonune gore golgelendirilir, butun karakter
+//! tek bir mesh olarak cizilir.
 use super::blocks::{face_color, WOODEN_PICKAXE};
+use super::mobs::builtin;
+use super::mobs::models::{self, ModelDef};
 use super::survival::is_tool_or_item;
 use macroquad::models::{draw_mesh, Mesh, Vertex};
 use macroquad::prelude::*;
@@ -282,132 +285,13 @@ pub fn head_yaw_for(body: f32, look: f32) -> f32 {
     wrap_angle(body - look)
 }
 
-// ======================= MESH OLUSTURUCU =======================
-/// Isik yonu (gunes: yukaridan, hafif yandan)
-fn light_dir() -> Vec3 {
-    vec3(0.35, 1.0, 0.45).normalize()
-}
-
-pub struct ModelBuilder {
-    vertices: Vec<Vertex>,
-    indices: Vec<u16>,
-    /// Isik carpani (gece daha karanlik olsun diye disaridan ayarlanabilir)
-    pub brightness: f32,
-    /// Kirmizi boyama (0..1): vurulan oyuncu
-    pub red: f32,
-}
-
-impl ModelBuilder {
-    pub fn new() -> Self {
-        ModelBuilder {
-            vertices: Vec::with_capacity(1024),
-            indices: Vec::with_capacity(1536),
-            brightness: 1.0,
-            red: 0.0,
-        }
-    }
-
-    /// `m` ile donusturulmus, `min`..`max` arasindaki kutu
-    pub fn add_box(&mut self, m: &Mat4, min: Vec3, max: Vec3, color: Color) {
-        // macroquad tek cizimde bundan fazlasini sessizce kirpar (main.rs)
-        if self.vertices.len() + 24 > crate::MAX_DRAW_VERTICES - 64 {
-            self.flush();
-        }
-        let l = light_dir();
-        // (normal, 4 kose)
-        let faces: [(Vec3, [Vec3; 4]); 6] = [
-            (Vec3::X, [vec3(max.x, min.y, min.z), vec3(max.x, max.y, min.z), vec3(max.x, max.y, max.z), vec3(max.x, min.y, max.z)]),
-            (Vec3::NEG_X, [vec3(min.x, min.y, max.z), vec3(min.x, max.y, max.z), vec3(min.x, max.y, min.z), vec3(min.x, min.y, min.z)]),
-            (Vec3::Y, [vec3(min.x, max.y, min.z), vec3(min.x, max.y, max.z), vec3(max.x, max.y, max.z), vec3(max.x, max.y, min.z)]),
-            (Vec3::NEG_Y, [vec3(min.x, min.y, max.z), vec3(min.x, min.y, min.z), vec3(max.x, min.y, min.z), vec3(max.x, min.y, max.z)]),
-            (Vec3::Z, [vec3(max.x, min.y, max.z), vec3(max.x, max.y, max.z), vec3(min.x, max.y, max.z), vec3(min.x, min.y, max.z)]),
-            (Vec3::NEG_Z, [vec3(min.x, min.y, min.z), vec3(min.x, max.y, min.z), vec3(max.x, max.y, min.z), vec3(max.x, min.y, min.z)]),
-        ];
-        for (n, corners) in faces {
-            let wn = m.transform_vector3(n).normalize_or_zero();
-            let diffuse = wn.dot(l).max(0.0);
-            // Alt yuzler biraz daha koyu, ust yuzler parlak
-            let shade = (0.55 + 0.45 * diffuse + wn.y.max(0.0) * 0.06) * self.brightness;
-            let red = self.red.clamp(0.0, 1.0) * 0.6;
-            let c = Color::new(
-                (color.r * shade).min(1.0) * (1.0 - red) + red,
-                (color.g * shade).min(1.0) * (1.0 - red),
-                (color.b * shade).min(1.0) * (1.0 - red),
-                color.a,
-            );
-            let base = self.vertices.len() as u16;
-            for (k, p) in corners.iter().enumerate() {
-                let uv = [vec2(0.0, 1.0), vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0)][k];
-                self.vertices.push(Vertex::new2(m.transform_point3(*p), uv, c));
-            }
-            self.indices
-                .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-        }
-    }
-
-    /// Biriken geometriyi tek seferde cizer
-    pub fn flush(&mut self) {
-        if self.indices.is_empty() {
-            return;
-        }
-        let mesh = Mesh {
-            vertices: std::mem::take(&mut self.vertices),
-            indices: std::mem::take(&mut self.indices),
-            texture: None,
-        };
-        draw_mesh(&mesh);
-        self.vertices = mesh.vertices;
-        self.indices = mesh.indices;
-        self.vertices.clear();
-        self.indices.clear();
-    }
-}
-
-impl Drop for ModelBuilder {
-    fn drop(&mut self) {
-        self.flush();
-    }
-}
-
 // ======================= KARAKTER =======================
-// Olculer blok cinsinden; toplam boy ~1.82. Model yerel eksenleri:
+// Oyuncu modeli `models/player.bbmodel` (gomulu yedegi exe'de, bkz.
+// mobs::models). Gruplar: body, head, arm_left, arm_right, hand_right
+// (eldeki esya), leg_left, leg_right. Model yerel eksenleri:
 // +Z = ileri, +Y = yukari, +X = karakterin solu.
-const LEG_H: f32 = 0.72;
-const LEG_W: f32 = 0.22;
-const BODY_H: f32 = 0.66;
-const BODY_W: f32 = 0.46;
-const BODY_D: f32 = 0.25;
-const ARM_W: f32 = 0.19;
+/// Kol boyu (birinci sahiste eldeki esyanin yeri)
 const ARM_H: f32 = 0.66;
-const HEAD: f32 = 0.44;
-
-/// Kol modeli (omuz = orijin, kol -Y yonune sarkar). Birinci sahiste de kullanilir.
-pub fn add_arm(b: &mut ModelBuilder, m: &Mat4, look: &Look, sleeve: bool) {
-    let w = ARM_W;
-    let sleeve_h = if sleeve { 0.30 } else { 0.0 };
-    if sleeve {
-        b.add_box(m, vec3(-w * 0.5 - 0.01, -sleeve_h, -w * 0.5 - 0.01), vec3(w * 0.5 + 0.01, 0.02, w * 0.5 + 0.01), look.shirt);
-        // Kol agzi (koyu serit)
-        b.add_box(
-            m,
-            vec3(-w * 0.5 - 0.012, -sleeve_h, -w * 0.5 - 0.012),
-            vec3(w * 0.5 + 0.012, -sleeve_h + 0.04, w * 0.5 + 0.012),
-            darken(look.shirt, 0.75),
-        );
-    }
-    b.add_box(m, vec3(-w * 0.5, -ARM_H + 0.12, -w * 0.5), vec3(w * 0.5, -sleeve_h, w * 0.5), look.skin);
-    // El: biraz daha koyu ve hafif genis
-    b.add_box(
-        m,
-        vec3(-w * 0.5 - 0.004, -ARM_H, -w * 0.5 - 0.004),
-        vec3(w * 0.5 + 0.004, -ARM_H + 0.12, w * 0.5 + 0.004),
-        darken(look.skin, 0.93),
-    );
-}
-
-fn darken(c: Color, f: f32) -> Color {
-    Color::new(c.r * f, c.g * f, c.b * f, c.a)
-}
 
 /// Govde donusu: model +Z'si oyuncunun bakis yonune (cos yaw, sin yaw) doner
 fn body_rotation(body_yaw: f32) -> Mat4 {
@@ -428,101 +312,106 @@ fn head_rotation(pose: &Pose, lean: f32) -> Mat4 {
         * Mat4::from_rotation_x(-pose.head_pitch.clamp(-1.3, 1.3))
 }
 
-/// Bloklu insan karakteri. `feet` ayaklarin ortasi.
-/// Sag elde tutulan esyanin donusumunu dondurur (esya cizimi icin).
-pub fn draw_character(feet: Vec3, pose: &Pose, look: &Look, brightness: f32) -> Mat4 {
-    let mut b = ModelBuilder::new();
-    b.brightness = brightness;
-    b.red = pose.hurt;
-    // Model +Z'si oyuncunun bakis yonune (cos yaw, sin yaw) donsun
-    let root = Mat4::from_translation(feet) * body_rotation(pose.body_yaw);
+/// Poz animasyonu: grubun pivotu etrafindaki yerel donusumu (yurume,
+/// kol vurusu, comelme, kafa bakisi). Bilinmeyen grup: None (durus).
+fn player_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
     let crouch_drop = if pose.crouch { 0.18 } else { 0.0 };
     let lean = if pose.crouch { 0.45 } else { 0.0 };
-
-    let swing = (pose.walk_phase).sin() * 0.75 * pose.walk_amount.min(1.2);
+    let swing = pose.walk_phase.sin() * 0.75 * pose.walk_amount.min(1.2);
     // Her adimda govde hafifce yukari kalkar
     let bounce = (pose.walk_phase * 2.0).sin().abs() * 0.03 * pose.walk_amount.min(1.0);
-
-    // ---- Bacaklar (kalcadan doner) ----
-    for (side, s) in [(1.0f32, swing), (-1.0, -swing)] {
-        let hip = root
-            * Mat4::from_translation(vec3(side * LEG_W * 0.52, LEG_H - crouch_drop * 0.5, if pose.crouch { -0.08 } else { 0.0 }))
-            * Mat4::from_rotation_x(-s);
-        let w = LEG_W;
-        // Pantolon
-        b.add_box(&hip, vec3(-w * 0.5, -LEG_H + 0.13, -w * 0.5), vec3(w * 0.5, 0.0, w * 0.5), look.pants);
-        // Ayakkabi (one dogru biraz uzun)
-        b.add_box(&hip, vec3(-w * 0.5 - 0.008, -LEG_H, -w * 0.5 - 0.008), vec3(w * 0.5 + 0.008, -LEG_H + 0.13, w * 0.5 + 0.04), look.shoes);
-    }
-
-    // ---- Govde (kalcadan one egilir) ----
-    let torso = root
-        * Mat4::from_translation(vec3(0.0, LEG_H - crouch_drop + bounce, 0.0))
-        * torso_lean(lean);
-    b.add_box(&torso, vec3(-BODY_W * 0.5, 0.0, -BODY_D * 0.5), vec3(BODY_W * 0.5, BODY_H, BODY_D * 0.5), look.shirt);
-    // Kemer
-    b.add_box(
-        &torso,
-        vec3(-BODY_W * 0.5 - 0.01, 0.0, -BODY_D * 0.5 - 0.01),
-        vec3(BODY_W * 0.5 + 0.01, 0.07, BODY_D * 0.5 + 0.01),
-        Color::new(0.26, 0.17, 0.10, 1.0),
-    );
-    b.add_box(&torso, vec3(-0.04, 0.012, BODY_D * 0.5), vec3(0.04, 0.058, BODY_D * 0.5 + 0.02), Color::new(0.85, 0.72, 0.35, 1.0));
-    // Yaka (V seklinde ten rengi)
-    b.add_box(&torso, vec3(-0.07, BODY_H - 0.08, BODY_D * 0.5), vec3(0.07, BODY_H, BODY_D * 0.5 + 0.006), look.skin);
-    b.add_box(&torso, vec3(-0.035, BODY_H - 0.13, BODY_D * 0.5), vec3(0.035, BODY_H - 0.08, BODY_D * 0.5 + 0.006), look.skin);
-
-    // ---- Kollar (omuzdan doner) ----
-    let mut held = Mat4::IDENTITY;
-    for side in [1.0f32, -1.0] {
-        // side = -1: sag kol. Kollar karsi bacakla birlikte sallanir.
-        let mut rot_x = if side > 0.0 { swing } else { -swing } * 0.9;
-        let mut rot_z = side * 0.06;
-        if side < 0.0 && pose.swing > 0.0 {
-            let s = (pose.swing * PI).sin();
-            rot_x -= s * 1.6;
-            rot_z -= s * 0.35;
+    // Bacaklar kalcadan doner; comelince kalca geri ve asagi
+    let leg = |s: f32| {
+        Mat4::from_translation(vec3(0.0, -crouch_drop * 0.5, if pose.crouch { -0.08 } else { 0.0 })) * Mat4::from_rotation_x(-s)
+    };
+    match name {
+        "leg_left" => Some(leg(swing)),
+        "leg_right" => Some(leg(-swing)),
+        "body" => Some(Mat4::from_translation(vec3(0.0, -crouch_drop + bounce, 0.0)) * torso_lean(lean)),
+        // Kollar karsi bacakla birlikte sallanir, hafif yana acik
+        "arm_left" => Some(Mat4::from_rotation_x(swing * 0.9) * Mat4::from_rotation_z(0.06)),
+        "arm_right" => {
+            let mut rot_x = -swing * 0.9;
+            let mut rot_z = -0.06;
+            if pose.swing > 0.0 {
+                let s = (pose.swing * PI).sin();
+                rot_x -= s * 1.6;
+                rot_z -= s * 0.35;
+            }
+            Some(Mat4::from_rotation_x(rot_x) * Mat4::from_rotation_z(rot_z))
         }
-        let shoulder = torso
-            * Mat4::from_translation(vec3(side * (BODY_W * 0.5 + ARM_W * 0.5), BODY_H - 0.04, 0.0))
-            * Mat4::from_rotation_x(rot_x)
-            * Mat4::from_rotation_z(rot_z);
-        add_arm(&mut b, &shoulder, look, true);
-        if side < 0.0 {
-            held = shoulder * Mat4::from_translation(vec3(0.0, -ARM_H + 0.06, 0.12));
-        }
+        "head" => Some(head_rotation(pose, lean)),
+        _ => None,
     }
+}
 
-    // ---- Kafa (boyundan doner) ----
-    let head = torso * Mat4::from_translation(vec3(0.0, BODY_H, 0.0)) * head_rotation(pose, lean);
-    let h = HEAD;
-    b.add_box(&head, vec3(-h * 0.5, 0.0, -h * 0.5), vec3(h * 0.5, h, h * 0.5), look.skin);
-    // Sac: ust, arka ve yanlar (kafadan biraz buyuk), onde perce
-    let e = 0.02;
-    b.add_box(&head, vec3(-h * 0.5 - e, h - 0.1, -h * 0.5 - e), vec3(h * 0.5 + e, h + e, h * 0.5 + e), look.hair);
-    b.add_box(&head, vec3(-h * 0.5 - e, 0.1, -h * 0.5 - e), vec3(h * 0.5 + e, h - 0.1, -h * 0.5 + 0.08), look.hair);
-    for side in [1.0f32, -1.0] {
-        b.add_box(
-            &head,
-            vec3(if side > 0.0 { h * 0.5 - 0.02 } else { -h * 0.5 - e }, h * 0.55, -h * 0.5),
-            vec3(if side > 0.0 { h * 0.5 + e } else { -h * 0.5 + 0.02 }, h - 0.1, h * 0.5 - 0.1),
-            look.hair,
-        );
+/// Oyuncu modelinin parca donusumleri. `feet` ayaklarin ortasi.
+fn player_mats(def: &ModelDef, feet: Vec3, pose: &Pose) -> Vec<Mat4> {
+    // Model +Z'si oyuncunun bakis yonune (cos yaw, sin yaw) donsun
+    let root = Mat4::from_translation(feet) * body_rotation(pose.body_yaw) * def.anchor();
+    models::pose_parts(def, &root, |n| player_part_pose(n, pose))
+}
+
+/// Eldeki esyanin donusumu: `hand_right` grubunun pivotu (grup silindiyse
+/// sag kolun ucu)
+fn hand_matrix(def: &ModelDef, mats: &[Mat4]) -> Mat4 {
+    let at = |i: usize| mats.get(i).copied().unwrap_or_default() * Mat4::from_translation(def.parts[i].pivot);
+    if let Some(i) = def.part("hand_right") {
+        return at(i);
     }
-    b.add_box(&head, vec3(-h * 0.5 - e, h - 0.15, h * 0.5 - 0.02), vec3(h * 0.5 + e, h - 0.08, h * 0.5 + e), look.hair);
-    // Yuz: gozler (beyaz + iris), kaslar, agiz
-    let fz = h * 0.5;
-    for side in [1.0f32, -1.0] {
-        let cx = side * 0.1;
-        b.add_box(&head, vec3(cx - 0.055, 0.19, fz), vec3(cx + 0.055, 0.25, fz + 0.008), WHITE);
-        let ix = cx - side * 0.022;
-        b.add_box(&head, vec3(ix - 0.03, 0.19, fz + 0.004), vec3(ix + 0.03, 0.25, fz + 0.012), look.eyes);
-        b.add_box(&head, vec3(cx - 0.06, 0.275, fz), vec3(cx + 0.06, 0.3, fz + 0.01), darken(look.hair, 0.9));
+    if let Some(i) = def.part("arm_right") {
+        return at(i) * Mat4::from_translation(vec3(0.0, -ARM_H + 0.06, 0.12));
     }
-    b.add_box(&head, vec3(-0.03, 0.14, fz), vec3(0.03, 0.19, fz + 0.03), darken(look.skin, 0.9)); // burun
-    b.add_box(&head, vec3(-0.07, 0.075, fz), vec3(0.07, 0.1, fz + 0.008), Color::new(0.55, 0.30, 0.26, 1.0));
-    drop(b);
-    held
+    mats.first().copied().unwrap_or_default() * Mat4::from_translation(vec3(0.0, 1.0, 0.0))
+}
+
+thread_local! {
+    /// Gorunum renkleriyle boyanmis palet dokulari (gorunum basina bir kez)
+    static LOOK_TEXTURES: std::cell::RefCell<HashMap<[u8; 18], Texture2D>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// Gorunumun palet dokusu (onbellekten)
+fn look_texture(look: &Look) -> Texture2D {
+    let mut key = [0u8; 18];
+    for (k, c) in [look.skin, look.hair, look.shirt, look.pants, look.shoes, look.eyes].iter().enumerate() {
+        key[k * 3..k * 3 + 3].copy_from_slice(&[c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
+    }
+    LOOK_TEXTURES.with(|t| {
+        let mut t = t.borrow_mut();
+        if let Some(tex) = t.get(&key) {
+            return tex.clone();
+        }
+        if t.len() > 64 {
+            t.clear();
+        }
+        let side = builtin::PALETTE_SIDE as u16;
+        let tex = Texture2D::from_rgba8(side, side, &builtin::palette_rgba(&builtin::player_palette(look)));
+        tex.set_filter(FilterMode::Nearest);
+        t.insert(key, tex.clone());
+        tex
+    })
+}
+
+/// Oyuncu dokusu: dosyadaki doku varsayilan paletse oyuncunun renkleriyle
+/// boyanir; kullanici dokuyu degistirdiyse dosyanin dokusu (None)
+fn player_texture(def: &ModelDef, look: &Look) -> Option<Texture2D> {
+    def.default_texture.then(|| look_texture(look))
+}
+
+/// Bloklu insan karakteri (player.bbmodel). `feet` ayaklarin ortasi.
+/// Sag elde tutulan esyanin donusumunu dondurur (esya cizimi icin).
+pub fn draw_character(feet: Vec3, pose: &Pose, look: &Look, brightness: f32) -> Mat4 {
+    let reg = models::registry();
+    let Some(def) = reg.get(models::PLAYER as usize) else {
+        return Mat4::from_translation(feet);
+    };
+    let mats = player_mats(def, feet, pose);
+    let texture = player_texture(def, look);
+    let all: Vec<Option<Mat4>> = mats.iter().copied().map(Some).collect();
+    let mut batch = CubeBatch::new();
+    models::add_parts(&mut batch, models::PLAYER, &all, pose.hurt, brightness, texture.as_ref());
+    batch.flush();
+    hand_matrix(def, &mats)
 }
 
 // ======================= DOKULU BLOK KUPU =======================
@@ -613,6 +502,14 @@ impl CubeBatch {
         p.2 = mesh.indices;
         p.1.clear();
         p.2.clear();
+    }
+
+    /// Hazir koseli ucgen (koseler dunya ekseninde)
+    pub fn tri(&mut self, texture: Option<&Texture2D>, v: [Vertex; 3]) {
+        let (_, verts, idx) = self.part(texture, 3);
+        let base = verts.len() as u16;
+        verts.extend_from_slice(&v);
+        idx.extend_from_slice(&[base, base + 1, base + 2]);
     }
 
     fn quad(&mut self, texture: Option<&Texture2D>, m: &Mat4, corners: [Vec3; 4], uv: [[f32; 2]; 4], color: Color) {
@@ -779,10 +676,15 @@ pub fn draw_first_person_hand(
         * Mat4::from_rotation_x(-1.85 - hit * 0.30)
         * Mat4::from_rotation_z(0.10 + hit * 0.2);
 
-    let mut b = ModelBuilder::new();
-    b.brightness = brightness;
-    add_arm(&mut b, &arm, look, true);
-    b.flush();
+    // Sag kol (ve alt gruplari) oyuncu modelinden: omuz = `arm` orijini
+    let reg = models::registry();
+    if let Some((def, i)) = reg.get(models::PLAYER as usize).and_then(|d| Some((d, d.part("arm_right")?))) {
+        let mats = models::subtree(def, i, arm * Mat4::from_translation(-def.parts[i].pivot));
+        let texture = player_texture(def, look);
+        let mut batch = CubeBatch::new();
+        models::add_parts(&mut batch, models::PLAYER, &mats, 0.0, brightness, texture.as_ref());
+        batch.flush();
+    }
     if let Some(id) = held {
         let item = arm
             * Mat4::from_translation(vec3(0.0, -ARM_H + 0.02, 0.20))
@@ -951,6 +853,46 @@ mod tests {
             avatar.update(pos, None, 1.0 / 60.0);
         }
         assert!(wrap_angle(FRAC_PI_2 - avatar.pose().body_yaw).abs() < 0.05);
+    }
+
+    /// Eski kutu modelinin (draw_character) sag el donusumu
+    fn old_hand(feet: Vec3, pose: &Pose) -> Mat4 {
+        let crouch_drop = if pose.crouch { 0.18 } else { 0.0 };
+        let lean = if pose.crouch { 0.45 } else { 0.0 };
+        let swing = pose.walk_phase.sin() * 0.75 * pose.walk_amount.min(1.2);
+        let bounce = (pose.walk_phase * 2.0).sin().abs() * 0.03 * pose.walk_amount.min(1.0);
+        let root = Mat4::from_translation(feet) * body_rotation(pose.body_yaw);
+        let torso = root * Mat4::from_translation(vec3(0.0, 0.72 - crouch_drop + bounce, 0.0)) * torso_lean(lean);
+        let mut rot_x = -swing * 0.9;
+        let mut rot_z = -0.06;
+        if pose.swing > 0.0 {
+            let s = (pose.swing * PI).sin();
+            rot_x -= s * 1.6;
+            rot_z -= s * 0.35;
+        }
+        let shoulder = torso
+            * Mat4::from_translation(vec3(-(0.23 + 0.095), 0.66 - 0.04, 0.0))
+            * Mat4::from_rotation_x(rot_x)
+            * Mat4::from_rotation_z(rot_z);
+        shoulder * Mat4::from_translation(vec3(0.0, -ARM_H + 0.06, 0.12))
+    }
+
+    #[test]
+    fn player_model_poses_like_old_box_model() {
+        let def = models::parse(include_bytes!("mobs/player.bbmodel"), "player").unwrap();
+        let feet = vec3(3.0, 20.0, -7.0);
+        for crouch in [false, true] {
+            let pose = Pose { body_yaw: 0.7, head_yaw: 0.3, head_pitch: -0.4, walk_phase: 1.1, walk_amount: 0.9, swing: 0.4, crouch, hurt: 0.0 };
+            let mats = player_mats(&def, feet, &pose);
+            let (new, old) = (hand_matrix(&def, &mats), old_hand(feet, &pose));
+            assert!(new.abs_diff_eq(old, 1e-4), "crouch={crouch}: {new:?} != {old:?}");
+            // Kafanin yuzu bakis yonunde (eski zincirle ayni)
+            let head = def.part("head").unwrap();
+            let face = mats[head].transform_vector3(Vec3::Z);
+            let want = (body_rotation(pose.body_yaw) * torso_lean(if crouch { 0.45 } else { 0.0 }) * head_rotation(&pose, if crouch { 0.45 } else { 0.0 }))
+                .transform_vector3(Vec3::Z);
+            assert!((face - want).length() < 1e-4);
+        }
     }
 
     #[test]

@@ -21,7 +21,7 @@ mod canvas;
 mod color;
 mod history;
 mod packs;
-mod png;
+pub(crate) mod png;
 mod preview;
 mod ruler;
 

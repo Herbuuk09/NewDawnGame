@@ -521,6 +521,18 @@ impl App {
                 god_mode: true,
             });
             app.state = State::Loading;
+        } else if paths::launch_args().direct {
+            // Engine'den: dogrudan en son oynanan dunya (cok oyunculu kopyalar haric)
+            let last = crate::saves::list_saves().into_iter().find(|s| !s.folder.starts_with("multiplayer_"));
+            app.game.pending_load = Some(match last {
+                Some(save) => PendingLoad::Existing(save),
+                None => PendingLoad::New {
+                    name: "Engine Testi".to_string(),
+                    seed: loading::scramble(get_time().to_bits() as u32 ^ std::process::id()),
+                    god_mode: true,
+                },
+            });
+            app.state = State::Loading;
         }
         app
     }

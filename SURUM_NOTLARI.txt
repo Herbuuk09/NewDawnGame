@@ -5,6 +5,19 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.13.0 ===
+
+Yeni
+- Butun varlik modelleri dosyada: oyuncu, inek, koyun ve test_block oyun klasorundeki models/ icine player.bbmodel, cow.bbmodel, sheep.bbmodel, test_block.bbmodel olarak yazilir (varsa uzerine yazilmaz). Blockbench'te duzenleyince oyun bu dosyalari kullanir.
+  - Hareket eden parcalar adli gruplardir: oyuncu body, head, arm_left, arm_right (hand_right: elde tutulan esyanin yeri), leg_left, leg_right; inek / koyun body, head, leg_fl, leg_fr, leg_bl, leg_br. Grubun pivotu donme noktasidir.
+  - Oyuncunun dokusu degistirilmezse karakter ozellestirmesindeki renkler kullanilir.
+- --direct: oyun menuleri atlayip en son oynanan dunyaya girer.
+
+Duzeltme
+- Hizli erisim cubugundaki tus etiketleri gercek tuslarla ayni: Z, X, C, 1-8.
+
+Not: cok oyunculu protokol degisti; herkes 0.13.0 kullanmali.
+
 === Pre-Alpha v0.12.0 ===
 
 Yeni

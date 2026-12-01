@@ -203,10 +203,12 @@ pub(super) fn draw_slot_group(
     );
     // Yuva numaralari en ustte (hepsi tek font cizimi)
     for (i, &(x, y, _)) in slots.iter().enumerate() {
+        // Tuslarla ayni: ilk uc yuva Z X C, sonrakiler 1..8
         let n = match i {
-            9 => "0".to_string(),
-            10 => "-".to_string(),
-            _ => (i + 1).to_string(),
+            0 => "Z".to_string(),
+            1 => "X".to_string(),
+            2 => "C".to_string(),
+            _ => (i - 2).to_string(),
         };
         theme::text(&n, x + 4.0, y + 13.0, 14.0, Color::new(1.0, 1.0, 1.0, 0.55));
     }
