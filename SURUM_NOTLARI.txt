@@ -5,42 +5,16 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
-=== Pre-Alpha v0.13.0 ===
-
-Degisen
-- NewDawn Engine yeni yerlesim (oyun motoru editorleri gibi):
-  - Ustte menu cubugu (Dosya, Duzen, Gorunum, Araclar, Yardim) ve arac cubugu (kaydet, geri al / yinele, model ice aktar, oyun klasoru, VS Code, oyunu baslat).
-  - Solda Hiyerarsi agaci: Kaynak Paketi, Canlilar, Oyun Degerleri, Degisiklikler.
-  - Ortada sekmeli belge alani: 3B Sahne ve Doku Editoru.
-  - Sagda Ozellikler: arama kutusu, mavi basliklı acilir kapanir bolumler.
-  - Altta Varliklar: kucuk resimli bloklar, canlilar, ikonlar ve arayuz parcalari; Degisiklikler ve Cikti sekmeleri.
-  - En altta durum cubugu. Paneller kenarlarindan surukleyerek boyutlanir, Gorunum menusunden gizlenir.
-- Oyun degerlerinde geri al / yinele (Ctrl+Z / Ctrl+Y).
-- Araclar > Oyunu baslat.
-
-Duzeltme
-- Suyun adi bloklar listesinde "Su" olarak gorunur.
-
-=== Pre-Alpha v0.12.1 ===
-
-Degisen
-- NewDawn Engine: Unity benzeri duz koyu gri arayuz. Gri dugmeler ve paneller, mavi secim / ana eylem rengi, golgesiz yazilar, sade font (Segoe UI). Oyunun kendi gorunumu degismedi.
-
 === Pre-Alpha v0.12.0 ===
 
 Yeni
-- NewDawn Engine: oyunun gelistirme araci. Launcher'daki "Engine" dugmesiyle acilir (secili surumle).
-  - Kaynak Paketi: blok, ikon, arayuz / nisangah dokulari ve paket bilgisi.
-  - Modeller: .bbmodel ice aktar (dosya secici), yeniden adlandir, sil; 3B onizleme (1 blok olcu kupu, carpisma kutusu, on yonu). Blockbench'te kaydedilen model kendiliginden yenilenir.
-  - Oyun Degerleri: yurume / kosma / ucma hizi, ziplama, yercekimi, hasarsiz dusme, can yenilenmesi, acikma hizi, gun suresi, hayvan hizi ve cani, esya kalma suresi. Kod okumadan, kaydir ve kaydet.
-  - Degisiklikler: paket, model ve ayar dosyalarinda kim neyi ne zaman ekledi / degistirdi / sildi.
-  - Onizleme: paketin bloklari ve butun canlilar tek 3B sahnede.
-  - VS Code'da ac: oyunun kaynak klasorunu VS Code'da acar (Claude Code ile calismak icin).
-- Canli yansima: Engine'de kaydedilen doku, model ve oyun degerleri acik oyuna yeniden baslatmadan gelir.
-- Oyun degerleri oyun klasorundeki oyun_ayarlari.json dosyasinda durur.
+- Oyun degerleri dosyasi: oyun klasorundeki oyun_ayarlari.json ile yurume / kosma / ucma hizi, ziplama, yercekimi, hasarsiz dusme, can yenilenmesi, acikma hizi, gun suresi, hayvan hizi ve cani, esyanin yerde kalma suresi degistirilebilir. Oyun dosyayi saniyede bir okur; yeniden baslatmak gerekmez.
 
-Launcher v0.3.0
-- "Engine" dugmesi (Oyun Klasoru ve Ayarlar'in arasinda).
+Duzeltme
+- Suyun adi "Su" olarak gorunur.
+
+Launcher v0.3.1
+- Gelistirme araci dugmesi kaldirildi.
 
 === Pre-Alpha v0.11.0 ===
 

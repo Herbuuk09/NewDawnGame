@@ -8,10 +8,17 @@ mod app;
 mod bench;
 mod diagnostics;
 mod display;
+// Engine destek kodu: engine ozelligi olmadan bir kismi kullanilmaz
+#[cfg_attr(not(feature = "engine"), allow(dead_code))]
 mod editor;
+#[cfg(feature = "engine")]
 mod engine;
+// Engine destek kodu: engine ozelligi olmadan bir kismi kullanilmaz
+#[cfg_attr(not(feature = "engine"), allow(dead_code))]
 mod engine_link;
 mod map;
+// Engine destek kodu: engine ozelligi olmadan bir kismi kullanilmaz
+#[cfg_attr(not(feature = "engine"), allow(dead_code))]
 mod mobs;
 mod mods;
 mod multiplayer;
@@ -33,8 +40,12 @@ mod character;
 mod chat;
 mod daytime;
 mod survival;
+// Engine destek kodu: engine ozelligi olmadan bir kismi kullanilmaz
+#[cfg_attr(not(feature = "engine"), allow(dead_code))]
 mod theme;
 mod transport;
+// Engine destek kodu: engine ozelligi olmadan bir kismi kullanilmaz
+#[cfg_attr(not(feature = "engine"), allow(dead_code))]
 mod tuning;
 mod ui;
 mod voice;
@@ -163,6 +174,7 @@ async fn main() {
     gl_set_drawcall_buffer_capacity(MAX_DRAW_VERTICES, MAX_DRAW_INDICES);
     enable_precise_sleep();
     // Pencere kapatilinca hemen cikma: once dunya kaydedilsin (bkz. handle_quit_request)
+    #[cfg(feature = "engine")]
     if paths::engine_mode() {
         engine::run().await;
         return;
