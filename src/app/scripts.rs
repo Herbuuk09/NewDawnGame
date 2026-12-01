@@ -83,6 +83,31 @@ impl App {
 
     /// Modlari oyunu kapatmadan yeniden yukle: kayit, betikler, dokular,
     /// simgeler ve dunyanin mesh'leri (mod bloklarinin atlas yeri degisebilir).
+    /// NewDawn Engine'de kaydedilen degisiklikler acik oyuna yansir: oyun
+    /// degerleri (dosya saniyede bir kontrol edilir), kaynak paketi, modeller.
+    pub(super) async fn poll_engine(&mut self) {
+        if self.tuning_checked.elapsed().as_secs_f32() >= 1.0 {
+            self.tuning_checked = Instant::now();
+            crate::tuning::reload_if_changed();
+        }
+        match self.engine_watch.poll() {
+            Some(crate::engine_link::Change::Pack) => {
+                // Engine'de "Paketi Kullan" secildiyse acik oyun da o pakete gecer
+                let chosen = Settings::load().selected_pack;
+                if chosen != self.settings.selected_pack {
+                    self.settings.selected_pack = chosen;
+                }
+                self.refresh_pack_list(true).await;
+                self.game.world.remesh_all();
+            }
+            Some(crate::engine_link::Change::Models) => crate::mobs::models::reload(),
+            Some(crate::engine_link::Change::Tuning) => {
+                crate::tuning::reload_if_changed();
+            }
+            None => {}
+        }
+    }
+
     pub(super) async fn reload_mods_if_requested(&mut self) {
         if !std::mem::take(&mut self.reload_mods_requested) {
             return;

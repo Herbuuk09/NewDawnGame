@@ -199,6 +199,15 @@ pub fn dev_dir() -> Option<PathBuf> {
 }
 
 /// Oyunun veri klasoru (ayarlar.txt, saves, ResourcePack, screenshots...)
+/// NewDawn Engine olarak mi acildi? (exe adinda "engine" ya da `--engine`)
+pub fn engine_mode() -> bool {
+    let by_name = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()))
+        .is_some_and(|s| s.contains("engine"));
+    by_name || std::env::args().any(|a| a == "--engine")
+}
+
 pub fn game_dir() -> PathBuf {
     if let Some(dir) = &launch_args().game_dir {
         let _ = std::fs::create_dir_all(dir);

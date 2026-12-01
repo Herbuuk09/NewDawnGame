@@ -396,6 +396,10 @@ pub struct App {
     pub bench: Option<bench::Bench>,
     /// Modlar ekranindaki dugme ya da /reload: kare icinde tek yerde yapilir
     pub reload_mods_requested: bool,
+    /// NewDawn Engine'den gelen "yeniden yukle" sinyalleri
+    pub engine_watch: crate::engine_link::SignalWatcher,
+    /// Oyun degerleri dosyasina son bakilan an
+    pub tuning_checked: Instant,
     pub last_mouse: Vec2,
     /// Menu kapaninca kamera ziplamasin diye bir kare bakis yok sayilir
     pub skip_look: bool,
@@ -489,6 +493,8 @@ impl App {
             settings_from: State::MainMenu,
             bench: paths::launch_args().bench.clone().map(bench::Bench::new),
             reload_mods_requested: false,
+            engine_watch: crate::engine_link::SignalWatcher::new(),
+            tuning_checked: Instant::now(),
             last_mouse: mouse_position().into(),
             skip_look: true,
             last_frame: Instant::now(),
@@ -537,6 +543,7 @@ impl App {
         self.interact_blocks(&mut f);
         self.tick_hunger(&mut f);
         self.reload_mods_if_requested().await;
+        self.poll_engine().await;
         self.tick_mods(&f);
         self.tick_items(&f);
         self.stream_chunks(&mut f);

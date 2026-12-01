@@ -46,11 +46,13 @@ pub enum MobKind {
 
 impl MobKind {
     pub fn max_hp(self) -> i32 {
-        match self {
+        let base = match self {
             MobKind::Cow => 4,
             MobKind::Sheep => 3,
             MobKind::Custom(_) => 4,
-        }
+        };
+        // Oyun degerlerindeki can carpani
+        ((base as f32 * crate::tuning::get().mob_health).round() as i32).max(1)
     }
 
     /// Carpisma kutusunun yari genisligi

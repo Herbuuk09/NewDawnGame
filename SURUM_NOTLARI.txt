@@ -5,6 +5,22 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.12.0 ===
+
+Yeni
+- NewDawn Engine: oyunun gelistirme araci. Launcher'daki "Engine" dugmesiyle acilir (secili surumle).
+  - Kaynak Paketi: blok, ikon, arayuz / nisangah dokulari ve paket bilgisi.
+  - Modeller: .bbmodel ice aktar (dosya secici), yeniden adlandir, sil; 3B onizleme (1 blok olcu kupu, carpisma kutusu, on yonu). Blockbench'te kaydedilen model kendiliginden yenilenir.
+  - Oyun Degerleri: yurume / kosma / ucma hizi, ziplama, yercekimi, hasarsiz dusme, can yenilenmesi, acikma hizi, gun suresi, hayvan hizi ve cani, esya kalma suresi. Kod okumadan, kaydir ve kaydet.
+  - Degisiklikler: paket, model ve ayar dosyalarinda kim neyi ne zaman ekledi / degistirdi / sildi.
+  - Onizleme: paketin bloklari ve butun canlilar tek 3B sahnede.
+  - VS Code'da ac: oyunun kaynak klasorunu VS Code'da acar (Claude Code ile calismak icin).
+- Canli yansima: Engine'de kaydedilen doku, model ve oyun degerleri acik oyuna yeniden baslatmadan gelir.
+- Oyun degerleri oyun klasorundeki oyun_ayarlari.json dosyasinda durur.
+
+Launcher v0.3.0
+- "Engine" dugmesi (Oyun Klasoru ve Ayarlar'in arasinda).
+
 === Pre-Alpha v0.11.0 ===
 
 Yeni

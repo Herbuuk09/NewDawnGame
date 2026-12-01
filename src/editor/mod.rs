@@ -248,20 +248,25 @@ struct Layout {
 
 impl Layout {
     fn new() -> Layout {
-        let (sw, sh) = (screen_width(), screen_height());
+        Layout::within(Rect::new(0.0, 0.0, screen_width(), screen_height()))
+    }
+
+    /// Verilen alanin icinde (NewDawn Engine editoru bir sekmede gosterir)
+    fn within(area: Rect) -> Layout {
+        let (ox, oy, sw, sh) = (area.x, area.y, area.w, area.h);
         let m = 12.0;
         let top_h = 60.0;
         let left_w = (sw * 0.18).clamp(200.0, 270.0);
         let right_w = (sw * 0.23).clamp(260.0, 340.0);
         let y0 = m + top_h + m;
         let h = (sh - y0 - m).max(200.0);
-        let left = Rect::new(m, y0, left_w, h);
-        let right = Rect::new(sw - m - right_w, y0, right_w, h);
+        let left = Rect::new(ox + m, oy + y0, left_w, h);
+        let right = Rect::new(ox + sw - m - right_w, oy + y0, right_w, h);
         let cx = left.x + left.w + m;
         Layout {
-            top: Rect::new(m, m, sw - 2.0 * m, top_h),
+            top: Rect::new(ox + m, oy + m, sw - 2.0 * m, top_h),
             left,
-            center: Rect::new(cx, y0, (right.x - m - cx).max(200.0), h),
+            center: Rect::new(cx, oy + y0, (right.x - m - cx).max(200.0), h),
             right,
         }
     }
@@ -411,6 +416,9 @@ pub struct TexEditor {
     gpu_dirty: bool,
     slider_drag: Option<usize>,
     backspace: f32,
+    /// NewDawn Engine'de: editorun cizildigi alan (None: tam ekran). Alan
+    /// verilince "Geri" dugmesi ve Esc ile geri donus yoktur.
+    area: Option<Rect>,
 }
 
 impl Default for TexEditor {
@@ -458,6 +466,7 @@ impl Default for TexEditor {
             gpu_dirty: true,
             slider_drag: None,
             backspace: 0.0,
+            area: None,
         }
     }
 }
@@ -502,6 +511,20 @@ impl TexEditor {
 
     fn read_only(&self) -> bool {
         self.pack_entry().read_only()
+    }
+
+    /// NewDawn Engine: editoru bu alana yerlestirir (None: tam ekran)
+    pub fn set_area(&mut self, area: Option<Rect>) {
+        self.area = area;
+    }
+
+    /// Kaydedilmemis degisiklik var mi (NewDawn Engine durum satiri)
+    pub fn has_unsaved(&self) -> bool {
+        self.opened && self.dirty()
+    }
+
+    fn layout(&self) -> Layout {
+        self.area.map_or_else(Layout::new, Layout::within)
     }
 
     fn canvas_dirty(&self) -> bool {
@@ -934,8 +957,8 @@ impl TexEditor {
         // Pencere acikken arkadaki her sey fareyi gormez
         let m = if modal { vec2(-1.0e5, -1.0e5) } else { mouse };
         let click = clicked && !modal;
-        let (sw, sh) = (screen_width(), screen_height());
-        draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.07, 0.05, 0.07, 0.86));
+        let bg = self.area.unwrap_or_else(|| Rect::new(0.0, 0.0, screen_width(), screen_height()));
+        draw_rectangle(bg.x, bg.y, bg.w, bg.h, Color::new(0.07, 0.05, 0.07, 0.86));
 
         let mut action = EditorAction::None;
         let mut tip: Option<String> = None;
@@ -946,7 +969,7 @@ impl TexEditor {
         } else {
             action = self.shortcuts();
         }
-        let l = Layout::new();
+        let l = self.layout();
         // Yazilar bolge bolge toplu cizilir (cizim cagrisi ve GPU tamponu az)
         theme::begin_text_batch();
         let a = self.draw_top(&l, active_pack, m, click, &mut tip);
@@ -994,7 +1017,7 @@ impl TexEditor {
                 }
                 return EditorAction::None;
             }
-            if is_key_pressed(KeyCode::Escape) {
+            if is_key_pressed(KeyCode::Escape) && self.area.is_none() {
                 return self.request(Nav::Back);
             }
             if ctrl && is_key_pressed(KeyCode::S) {
@@ -1002,7 +1025,7 @@ impl TexEditor {
             }
             return EditorAction::None;
         }
-        if is_key_pressed(KeyCode::Escape) {
+        if is_key_pressed(KeyCode::Escape) && self.area.is_none() {
             return self.request(Nav::Back);
         }
         if ctrl {
@@ -1045,14 +1068,17 @@ impl TexEditor {
         let bh = 40.0;
         let by = r.y + (r.h - bh) / 2.0 - 2.0;
         let mut bx = r.x + r.w - 14.0;
-        bx -= 110.0;
-        if theme::draw_button("Geri", bx, by, 110.0, bh, m, click, Style::Normal, true) {
-            action = self.request(Nav::Back);
+        if self.area.is_none() {
+            bx -= 110.0;
+            if theme::draw_button("Geri", bx, by, 110.0, bh, m, click, Style::Normal, true) {
+                action = self.request(Nav::Back);
+            }
+            if hit(m, bx, by, 110.0, bh) {
+                *tip = Some("Ana menüye dön (Esc).".into());
+            }
+            bx -= 10.0;
         }
-        if hit(m, bx, by, 110.0, bh) {
-            *tip = Some("Ana menüye dön (Esc).".into());
-        }
-        bx -= 130.0 + 10.0;
+        bx -= 130.0;
         let can_save = !self.read_only();
         if theme::draw_button("Kaydet", bx, by, 130.0, bh, m, click, Style::Primary, can_save) {
             action = self.save();

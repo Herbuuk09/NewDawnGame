@@ -163,7 +163,7 @@ impl App {
     /// Paket listesini diskten tazeler (editor yeni paket yazdi). Etkin paket
     /// ayarlardaki secimdir (yoksa Default); `reload` ya da etkin paket
     /// degistiyse dokulari yeniden yukler.
-    async fn refresh_pack_list(&mut self, reload: bool) {
+    pub(super) async fn refresh_pack_list(&mut self, reload: bool) {
         let before = self.active_pack_folder();
         let gfx = &mut self.gfx;
         gfx.packs = scan_resource_packs();

@@ -139,7 +139,7 @@ pub fn step(m: &mut Mob, world: &World, dt: f32, r: [f32; 3]) {
     let dir = vec2(m.yaw.cos(), m.yaw.sin());
     // Hedef yone donmeden yurumez
     let facing = angle_diff(m.yaw, m.target_yaw).abs() < 0.8;
-    let mut walk = if m.speed > 0.0 && facing { dir * m.speed } else { Vec2::ZERO };
+    let mut walk = if m.speed > 0.0 && facing { dir * m.speed * crate::tuning::get().mob_speed } else { Vec2::ZERO };
     if walk != Vec2::ZERO && m.on_ground && !ahead_safe(world, m, dir) {
         walk = Vec2::ZERO;
         if m.ai == AiState::Flee {

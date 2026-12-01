@@ -640,14 +640,14 @@ fn replication_matrix_pvp() {
             && net.host_saw(|e| matches!(e, NetEvent::Hurt { from, dir, .. } if *from == veli && dir[0] < -0.9))
     });
 
-    // --- God modu: god modundaki oyuncu vuramaz ve vurulamaz (PlayerState.god)
+    // --- God modu: god modundaki oyuncu vurulamaz ama vurabilir (PlayerState.god)
     cooldown();
     net.place_client(1, PlayerStateData { god: true, swing_seq: 5, ..at(2.0) });
     net.clients[0].attack(veli); // hedef god modunda
     net.clients[1].attack(ali); // saldiran god modunda
     mark(&mut net);
     assert_eq!(hurts(&net.client_events[1], ali), 1, "god modundaki hedef vuruldu");
-    assert_eq!(hurts(&net.client_events[0], veli), 0, "god modundaki oyuncu vurdu");
+    assert_eq!(hurts(&net.client_events[0], veli), 1, "god modundaki oyuncu vurabilmeli");
     net.place_client(1, PlayerStateData { swing_seq: 6, ..at(2.0) });
     // Host god modunda: ona da vurulamaz (ayni kural, host'un kendi durumu)
     net.host.send_state(&PlayerStateData { god: true, ..at(-1.0) });

@@ -9,6 +9,8 @@ mod bench;
 mod diagnostics;
 mod display;
 mod editor;
+mod engine;
+mod engine_link;
 mod map;
 mod mobs;
 mod mods;
@@ -33,6 +35,7 @@ mod daytime;
 mod survival;
 mod theme;
 mod transport;
+mod tuning;
 mod ui;
 mod voice;
 mod world;
@@ -131,7 +134,7 @@ fn window_conf() -> Conf {
     install_crash_logger();
     let s = Settings::load();
     Conf {
-        window_title: "New Dawn".to_owned(),
+        window_title: if paths::engine_mode() { "NewDawn Engine" } else { "New Dawn" }.to_owned(),
         icon: Some(theme::window_icon()),
         window_width: if s.display_mode == 2 && s.resolution.0 > 0 {
             s.resolution.0 as i32
@@ -160,6 +163,10 @@ async fn main() {
     gl_set_drawcall_buffer_capacity(MAX_DRAW_VERTICES, MAX_DRAW_INDICES);
     enable_precise_sleep();
     // Pencere kapatilinca hemen cikma: once dunya kaydedilsin (bkz. handle_quit_request)
+    if paths::engine_mode() {
+        engine::run().await;
+        return;
+    }
     prevent_quit();
     let mut app = App::new().await;
     while app.frame().await {

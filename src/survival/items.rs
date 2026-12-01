@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 // ---------------------------------------------------------------- yerdeki esyalar
 const ITEM_HALF: f32 = 0.125;
+#[allow(dead_code)] // varsayilan deger; oyunda tuning.rs kullanilir
 const ITEM_LIFETIME: f32 = 300.0;
 const MAX_ITEMS: usize = 600;
 
@@ -256,7 +257,7 @@ impl DroppedItems {
             }
         }
         self.items
-            .retain(|i| i.count > 0 && i.age < ITEM_LIFETIME && i.pos.y > -40.0);
+            .retain(|i| i.count > 0 && i.age < crate::tuning::get().item_lifetime && i.pos.y > -40.0);
         picked_any
     }
 

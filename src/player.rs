@@ -299,14 +299,17 @@ impl Player {
             strafe *= SNEAK_FACTOR;
         }
 
+        // Oyun degerleri (NewDawn Engine / oyun_ayarlari.json): hiz carpanlari
+        let t = crate::tuning::get();
+        let move_mul = if self.sprinting { t.sprint_speed } else { t.walk_speed };
         let (accel, drag) = if flying {
-            (if self.sprinting { FLY_SPRINT_ACCEL } else { FLY_ACCEL }, AIR_DRAG)
+            (if self.sprinting { FLY_SPRINT_ACCEL } else { FLY_ACCEL } * t.fly_speed, AIR_DRAG)
         } else if in_water {
-            (WATER_ACCEL, WATER_DRAG)
+            (WATER_ACCEL * move_mul, WATER_DRAG)
         } else if self.on_ground {
-            (if self.sprinting { SPRINT_ACCEL } else { WALK_ACCEL }, GROUND_DRAG)
+            (if self.sprinting { SPRINT_ACCEL } else { WALK_ACCEL } * move_mul, GROUND_DRAG)
         } else {
-            (if self.sprinting { AIR_SPRINT_ACCEL } else { AIR_ACCEL }, AIR_DRAG)
+            (if self.sprinting { AIR_SPRINT_ACCEL } else { AIR_ACCEL } * move_mul, AIR_DRAG)
         };
 
         let fwd = vec3(self.yaw.cos(), 0.0, self.yaw.sin());
@@ -325,7 +328,7 @@ impl Player {
                 self.vel.y += 0.04;
             }
         } else if input.jump_down && self.on_ground {
-            self.vel.y = JUMP;
+            self.vel.y = JUMP * crate::tuning::get().jump_power;
             if self.sprinting {
                 self.vel += fwd * SPRINT_JUMP_BOOST;
             }
@@ -395,7 +398,7 @@ impl Player {
         if in_water && input.jump_down && blocked {
             let hc = cell_of(self.pos + vec3(0.0, 1.2, 0.0));
             if world.get(hc.0, hc.1, hc.2) != WATER {
-                self.vel.y = JUMP;
+                self.vel.y = JUMP * crate::tuning::get().jump_power;
             }
         }
 
@@ -437,7 +440,7 @@ impl Player {
         } else if in_water {
             self.vel.y = self.vel.y * WATER_DRAG - 0.02;
         } else {
-            self.vel.y = (self.vel.y - GRAVITY) * VERTICAL_DRAG;
+            self.vel.y = (self.vel.y - GRAVITY * crate::tuning::get().gravity) * VERTICAL_DRAG;
         }
         self.vel.x *= drag;
         self.vel.z *= drag;

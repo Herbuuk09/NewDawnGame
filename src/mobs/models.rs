@@ -10,10 +10,10 @@
 //! Blockbench'te modelin onu kuzeye (-Z) bakar; oyunda canlinin onu +Z oldugu
 //! icin model 180 derece cevrilir.
 use macroquad::prelude::*;
-use std::sync::OnceLock;
+use std::sync::{Arc, RwLock};
 
 /// Gomulu test canlisi (kullanicinin ilk modeli)
-const TEST_BLOCK: &[u8] = include_bytes!("../../assets/models/cow_model.bbmodel");
+const TEST_BLOCK: &[u8] = include_bytes!("test_block.bbmodel");
 /// Gomulu test canlisinin adi
 pub const TEST_BLOCK_NAME: &str = "test_block";
 /// En fazla canli turu (ag numarasi u8: CUSTOM_WIRE_BASE + sira)
@@ -201,16 +201,50 @@ pub fn parse(bytes: &[u8], name: &str) -> Option<ModelDef> {
     Some(ModelDef { name: name.to_string(), tris, png, min: min + shift, max: max + shift })
 }
 
-fn model_dirs() -> Vec<std::path::PathBuf> {
+/// Modellerin arandigi klasorler. Engine yeni modeli `models/` icine koyar.
+pub fn model_dirs() -> Vec<std::path::PathBuf> {
     let base = crate::paths::game_dir();
     vec![base.join("assets").join("models"), base.join("models")]
 }
 
+/// Engine'in yeni model kopyaladigi klasor
+pub fn user_model_dir() -> std::path::PathBuf {
+    crate::paths::game_dir().join("models")
+}
+
+/// Bir .bbmodel dosyasi gomulu test modeliyle ayni mi (tekrar eklenmez)
+pub fn is_embedded_test(bytes: &[u8]) -> bool {
+    bytes == TEST_BLOCK
+}
+
+static REGISTRY: RwLock<Option<Arc<Vec<ModelDef>>>> = RwLock::new(None);
+/// Her yeniden yuklemede artar (GPU doku onbellegi tazelensin)
+static GENERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Modelleri diskten yeniden okur (engine yeni model ekleyince / silince).
+/// Ayni adli modeller ayni sirayi korumaz: eski sira numarali canlilar
+/// listede yoksa gorunmez.
+pub fn reload() {
+    let fresh = Arc::new(scan());
+    if let Ok(mut r) = REGISTRY.write() {
+        *r = Some(fresh);
+    }
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Butun canli modelleri (ilk cagrida okunur). Sira sabit: test_block, sonra
 /// dosya adina gore. Gomulu modelle ayni icerikli dosya tekrar eklenmez.
-pub fn registry() -> &'static [ModelDef] {
-    static REG: OnceLock<Vec<ModelDef>> = OnceLock::new();
-    REG.get_or_init(|| {
+pub fn registry() -> Arc<Vec<ModelDef>> {
+    if let Some(r) = REGISTRY.read().ok().and_then(|r| r.clone()) {
+        return r;
+    }
+    reload();
+    REGISTRY.read().ok().and_then(|r| r.clone()).unwrap_or_default()
+}
+
+/// Model dosyalarini tarar ve okur
+fn scan() -> Vec<ModelDef> {
+    {
         let mut out: Vec<ModelDef> = parse(TEST_BLOCK, TEST_BLOCK_NAME).into_iter().collect();
         let mut files: Vec<std::path::PathBuf> = model_dirs()
             .iter()
@@ -236,7 +270,7 @@ pub fn registry() -> &'static [ModelDef] {
             }
         }
         out
-    })
+    }
 }
 
 /// Ada gore canli turu (sirasi)
@@ -246,18 +280,21 @@ pub fn find(name: &str) -> Option<u8> {
 
 thread_local! {
     /// Modellerin GPU dokulari (ilk cizimde yuklenir)
-    static TEXTURES: std::cell::RefCell<Vec<Option<Texture2D>>> = const { std::cell::RefCell::new(Vec::new()) };
+    static TEXTURES: std::cell::RefCell<(u32, Vec<Option<Texture2D>>)> = const { std::cell::RefCell::new((u32::MAX, Vec::new())) };
 }
 
 /// `index`. modeli `m` donusumuyle cizer. `tint`: isik ve vurulma kizarmasi.
 pub fn draw_model(index: u8, m: &Mat4, red: f32, brightness: f32) {
-    let Some(def) = registry().get(index as usize) else {
+    let reg = registry();
+    let Some(def) = reg.get(index as usize) else {
         return;
     };
+    let generation = GENERATION.load(std::sync::atomic::Ordering::Relaxed);
     let texture = TEXTURES.with(|t| {
         let mut t = t.borrow_mut();
-        if t.len() < registry().len() {
-            *t = registry()
+        if t.0 != generation || t.1.len() != reg.len() {
+            t.0 = generation;
+            t.1 = reg
                 .iter()
                 .map(|d| {
                     let img = d.png.as_ref().and_then(|b| Image::from_file_with_format(b, Some(ImageFormat::Png)).ok())?;
@@ -267,7 +304,7 @@ pub fn draw_model(index: u8, m: &Mat4, red: f32, brightness: f32) {
                 })
                 .collect();
         }
-        t.get(index as usize).cloned().flatten()
+        t.1.get(index as usize).cloned().flatten()
     });
     let l = vec3(0.4, 1.0, 0.3).normalize();
     let red = red.clamp(0.0, 1.0) * 0.6;

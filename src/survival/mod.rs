@@ -18,6 +18,7 @@ pub use items::DroppedItems;
 /// 5 kalp; 1 can = 1 kalp (yarim kalp yok)
 pub const MAX_HEALTH: i32 = 5;
 /// Can yenilenmesi: bu kadar sn'de bir kalp (bos candan dolmasi ~40 sn)
+#[allow(dead_code)] // varsayilan deger; oyunda tuning.rs kullanilir
 pub const REGEN_SECS: f32 = 8.0;
 pub const STACK_SIZE: u32 = 64;
 /// Hizli erisim cubugu: 0..3 alet, 3..8 blok, 8..11 yemek / mesale vb.
@@ -47,6 +48,7 @@ pub fn slot_accepts(slot: usize, id: u8) -> bool {
     }
 }
 /// 4 bloktan itibaren hasar: floor(mesafe) - 3 kalp (4 blok = 1 kalp)
+#[allow(dead_code)] // varsayilan deger; oyunda tuning.rs kullanilir
 pub const SAFE_FALL: f32 = 3.0;
 
 // ---------------------------------------------------------------- tecrube
@@ -285,8 +287,9 @@ impl Furnace {
 
 /// Dusme yuksekligine gore hasar (kalp): 4 blok ve fazlasinda floor(mesafe) - 3
 pub fn fall_damage(distance: f32) -> i32 {
-    if distance.is_finite() && distance >= SAFE_FALL + 1.0 {
-        (distance.floor() - SAFE_FALL) as i32
+    let safe = crate::tuning::get().safe_fall.floor();
+    if distance.is_finite() && distance >= safe + 1.0 {
+        (distance.floor() - safe) as i32
     } else {
         0
     }
@@ -398,7 +401,7 @@ impl Health {
             return false;
         }
         self.regen_timer += dt;
-        if self.regen_timer >= REGEN_SECS {
+        if self.regen_timer >= crate::tuning::get().regen_secs {
             self.regen_timer = 0.0;
             self.hp = (self.hp + 1).min(MAX_HEALTH);
             return true;

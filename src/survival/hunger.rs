@@ -101,14 +101,14 @@ impl Hunger {
         if act.mining {
             r += MINING_EXHAUST_PER_SEC;
         }
-        r
+        r * crate::tuning::get().hunger_rate
     }
 
     /// Tokluk azalir; aclik hasarini (kalp) dondurur
     pub fn tick(&mut self, dt: f32, act: Activity) -> i32 {
         let mut amount = Hunger::exhaust_rate(act) * dt.max(0.0);
         if act.jumped {
-            amount += JUMP_EXHAUST;
+            amount += JUMP_EXHAUST * crate::tuning::get().hunger_rate;
         }
         self.add_exhaustion(amount);
         if self.food > 0 {

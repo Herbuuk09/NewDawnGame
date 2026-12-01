@@ -19,7 +19,7 @@ use std::process::Command;
 
 /// Launcher'in kendi surumu (oyun surumunden ayri). Launcher degisince
 /// yukseltilir; Release'e NewDawnLauncher-v<surum>.exe olarak yuklenir.
-const LAUNCHER_VERSION: &str = "0.2.1";
+const LAUNCHER_VERSION: &str = "0.3.0";
 
 #[cfg(test)]
 mod order_tests {
@@ -1011,11 +1011,13 @@ async fn main() {
                 }
                 y += 80.0;
 
-                // ---- 4) Oyun dizini / 5) Ayarlar ----
-                let half = (panel_w - 12.0) / 2.0;
-                let dir_rect = Rect::new(px, y, half, 46.0);
-                let set_rect = Rect::new(px + half + 12.0, y, half, 46.0);
-                let open_dir = ui.button("Oyun Dizini Klasörü", dir_rect, false, !dropdown_open);
+                // ---- 4) Oyun klasoru / NewDawn Engine / 5) Ayarlar ----
+                let third = (panel_w - 24.0) / 3.0;
+                let dir_rect = Rect::new(px, y, third, 46.0);
+                let engine_rect = Rect::new(px + third + 12.0, y, third, 46.0);
+                let set_rect = Rect::new(px + 2.0 * (third + 12.0), y, third, 46.0);
+                let open_dir = ui.button("Oyun Klasörü", dir_rect, false, !dropdown_open);
+                let open_engine = ui.button("Engine", engine_rect, false, !dropdown_open && can_play);
                 let open_settings = ui.button("Ayarlar", set_rect, false, !dropdown_open);
                 y += 62.0;
 
@@ -1113,6 +1115,21 @@ async fn main() {
                                 }
                             }
                         }
+                    }
+                }
+                // NewDawn Engine: secili surumun oyun exe'si --engine ile (ayni klasor)
+                if open_engine {
+                    if let Some(v) = versions.get(selected_version) {
+                        let started = Command::new(&v.exe)
+                            .current_dir(&root)
+                            .arg("--engine")
+                            .arg("--gamedir")
+                            .arg(&root)
+                            .spawn();
+                        message = Some(match started {
+                            Ok(_) => (format!("NewDawn Engine {} açılıyor...", theme::version_label(&v.id)), false, now),
+                            Err(e) => (format!("Engine açılamadı: {}", e), true, now),
+                        });
                     }
                 }
                 if open_dir {
