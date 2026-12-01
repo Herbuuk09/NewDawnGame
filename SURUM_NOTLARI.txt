@@ -5,6 +5,12 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.17.2 ===
+
+Duzeltme
+- Sohbette uzun mesajlar kutudan tasmiyor: kutuya sigmayan mesaj alt satira gecer.
+- Sohbet gecmisindeki mesajlar kopyalanabilir: sohbet acikken mesaja tikla (secilir) ve Ctrl+C, ya da mesaja sag tikla. "Kopyalandi" yazisi cikar.
+
 === Pre-Alpha v0.17.1 ===
 
 Duzeltme

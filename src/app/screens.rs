@@ -356,6 +356,7 @@ impl App {
                     self.chat.push_system("[Ölüm] Ayşe boşluğa düştü");
                     self.chat.push_system("[Ağ] Gülşen oyuna katıldı");
                     self.chat.push("[Sistem] Şafak Saati 07:30 (Gündüz) olarak ayarlandı.");
+                    self.chat.push("Serdar: Bu çok uzun bir mesaj; sohbet kutusuna sığmazsa alt satıra geçmeli ve kutunun dışına taşmamalı, yazının hepsi okunabilmeli.");
                     // Acik yazi kutusu: uzun yazi (kaydirilmis), secili kelime
                     self.chat.bench_open("Yarın şafakta köprünün yanında buluşalım, Çağrı ve Gülşen de gelsin mi? Ağaçlığın içinden geçeriz.", "Çağrı");
                 }

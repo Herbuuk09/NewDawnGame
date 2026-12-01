@@ -108,6 +108,48 @@ pub struct Chat {
     pub open: bool,
     /// Sohbeti acan "T" harfi yazi kutusuna dusmesin
     opened_this_frame: bool,
+    /// Sohbet acikken tiklanarak secilen gecmis mesaji (Ctrl+C kopyalar)
+    picked: Option<usize>,
+    /// "Kopyalandi" bildirimi (mesaj sirasi, an)
+    copied: Option<(usize, f64)>,
+}
+
+/// Gecmis kutusunun genisligi ve yazinin kutudaki genisligi (piksel)
+const BOX_W: f32 = 620.0;
+const TEXT_W: f32 = BOX_W - 20.0;
+const LINE_H: f32 = 24.0;
+const FONT: f32 = 19.0;
+
+/// Uzun satiri kutuya sigacak parcalara boler (kelime kelime; tek kelime
+/// sigmazsa harf harf). `measure`: yazinin genisligi.
+pub fn wrap_line(line: &str, max_w: f32, measure: &dyn Fn(&str) -> f32) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in line.split_inclusive(' ') {
+        let try_line = format!("{cur}{word}");
+        if measure(try_line.trim_end()) <= max_w {
+            cur = try_line;
+            continue;
+        }
+        if !cur.is_empty() {
+            out.push(cur.trim_end().to_string());
+            cur = String::new();
+        }
+        // Tek basina sigmayan kelime: harf harf
+        for c in word.chars() {
+            let next = format!("{cur}{c}");
+            if measure(next.trim_end()) > max_w && !cur.is_empty() {
+                out.push(cur.trim_end().to_string());
+                cur = c.to_string();
+            } else {
+                cur = next;
+            }
+        }
+    }
+    if !cur.trim_end().is_empty() || out.is_empty() {
+        out.push(cur.trim_end().to_string());
+    }
+    out
 }
 
 impl Chat {
@@ -169,6 +211,18 @@ impl Chat {
             }
         }
         self.opened_this_frame = false;
+        // Secili gecmis mesaji: yazi kutusunda secim yokken Ctrl+C onu kopyalar
+        if let Some(i) = self.picked {
+            if text_input::cmd_down() && is_key_pressed(KeyCode::C) && !self.input.has_selection() {
+                if let Some((line, _, _)) = self.history.get(i) {
+                    text_input::os_clipboard::set(line);
+                    self.copied = Some((i, get_time()));
+                }
+            }
+        }
+        if !typed.is_empty() {
+            self.picked = None;
+        }
         let ev = self.input.handle_keys(&typed);
         if is_key_pressed(KeyCode::Escape) {
             self.close();
@@ -207,21 +261,27 @@ impl Chat {
     /// de kullanilir (tikla, surukle, sag tik menusu).
     pub fn draw(&mut self) {
         let now = get_time();
-        let shown: Vec<(&str, f32, bool)> = self
-            .history
-            .iter()
-            .map(|(line, added, system)| (line.as_str(), self.alpha(*added, now), *system))
-            .filter(|(_, a, _)| *a > 0.0)
-            .collect();
+        // Gorunen satirlar: uzun mesajlar kutuya sigacak sekilde alt satira
+        // kirilir. (yazi, saydamlik, sistem mi, mesajin sirasi)
+        let measure = |s: &str| theme::text_width(s, FONT);
+        let mut shown: Vec<(String, f32, bool, usize)> = Vec::new();
+        for (k, (line, added, system)) in self.history.iter().enumerate() {
+            let a = self.alpha(*added, now);
+            if a > 0.0 {
+                for part in wrap_line(line, TEXT_W, &measure) {
+                    shown.push((part, a, *system, k));
+                }
+            }
+        }
         if shown.is_empty() && !self.open {
             return;
         }
-        let chat_h = 38.0 + shown.len() as f32 * 24.0;
+        let chat_h = 38.0 + shown.len() as f32 * LINE_H;
         let chat_y = screen_height() - 92.0 - chat_h;
         let box_alpha = if self.open {
             1.0
         } else {
-            shown.iter().map(|(_, a, _)| *a).fold(0.0f32, f32::max)
+            shown.iter().map(|(_, a, _, _)| *a).fold(0.0f32, f32::max)
         };
         draw_rectangle(
             12.0,
@@ -230,8 +290,36 @@ impl Chat {
             chat_h,
             Color::new(0.0, 0.0, 0.0, 0.58 * box_alpha),
         );
-        for (i, (line, a, system)) in shown.iter().enumerate() {
-            let ty = chat_y + 24.0 + i as f32 * 24.0;
+        // Sohbet acikken: mesaja tikla = sec (Ctrl+C kopyalar), sag tik = kopyala
+        let mouse: Vec2 = mouse_position().into();
+        let hover = (self.open && !text_input::blocks_mouse(mouse)).then(|| {
+            let i = ((mouse.y - (chat_y + 8.0)) / LINE_H).floor();
+            (mouse.x >= 12.0 && mouse.x <= 12.0 + BOX_W && i >= 0.0).then(|| shown.get(i as usize).map(|r| r.3)).flatten()
+        });
+        if let Some(Some(k)) = hover {
+            if is_mouse_button_pressed(MouseButton::Left) {
+                self.picked = Some(k);
+            }
+            if is_mouse_button_pressed(MouseButton::Right) {
+                if let Some((line, _, _)) = self.history.get(k) {
+                    text_input::os_clipboard::set(line);
+                    self.picked = Some(k);
+                    self.copied = Some((k, now));
+                }
+            }
+        }
+        if !self.open {
+            self.picked = None;
+        }
+        for (i, (line, a, system, k)) in shown.iter().enumerate() {
+            let ty = chat_y + 24.0 + i as f32 * LINE_H;
+            if self.picked == Some(*k) {
+                draw_rectangle(14.0, ty - 18.0, BOX_W - 4.0, LINE_H, Color::new(1.0, 0.84, 0.45, 0.22));
+            } else if hover == Some(Some(*k)) {
+                draw_rectangle(14.0, ty - 18.0, BOX_W - 4.0, LINE_H, Color::new(1.0, 1.0, 1.0, 0.07));
+            }
+            let line = line.as_str();
+            let (a, system) = (a, system);
             theme::text(
                 line,
                 23.0,
@@ -246,6 +334,16 @@ impl Chat {
                 Color::new(1.0, 1.0, 1.0, *a)
             };
             theme::text(line, 22.0, ty, 19.0, color);
+        }
+        // Kopyalandi bildirimi (kutunun sag ustunde, kisa sure)
+        if let Some((_, t)) = self.copied {
+            if now - t < 1.2 {
+                let s = "Kopyalandı";
+                let w = theme::text_width(s, 17.0);
+                theme::text(s, 12.0 + BOX_W - w - 8.0, chat_y - 6.0, 17.0, Color::new(1.0, 0.86, 0.35, 1.0));
+            } else {
+                self.copied = None;
+            }
         }
         if self.open {
             draw_rectangle(
@@ -272,6 +370,19 @@ impl Chat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_lines_wrap_inside_the_box() {
+        let m = |s: &str| s.chars().count() as f32 * 10.0;
+        assert_eq!(wrap_line("kisa", 100.0, &m), vec!["kisa"]);
+        let parts = wrap_line("bir iki uc dort bes alti yedi", 100.0, &m);
+        assert!(parts.len() > 1 && parts.iter().all(|p| m(p) <= 100.0), "{parts:?}");
+        assert_eq!(parts.join(" "), "bir iki uc dort bes alti yedi");
+        // Tek uzun kelime harf harf bolunur, Turkce harfler bozulmaz
+        let parts = wrap_line("çokuzunkelimeçokuzunkelime", 100.0, &m);
+        assert!(parts.iter().all(|p| m(p) <= 100.0));
+        assert_eq!(parts.concat(), "çokuzunkelimeçokuzunkelime");
+    }
 
     #[test]
     fn commands_parse() {
