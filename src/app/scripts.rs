@@ -90,21 +90,22 @@ impl App {
             self.tuning_checked = Instant::now();
             crate::tuning::reload_if_changed();
         }
-        match self.engine_watch.poll() {
-            Some(crate::engine_link::Change::Pack) => {
-                // Engine'de "Paketi Kullan" secildiyse acik oyun da o pakete gecer
-                let chosen = Settings::load().selected_pack;
-                if chosen != self.settings.selected_pack {
-                    self.settings.selected_pack = chosen;
+        for change in self.engine_watch.poll() {
+            match change {
+                crate::engine_link::Change::Pack => {
+                    // Engine'de "Paketi Kullan" secildiyse acik oyun da o pakete gecer
+                    let chosen = Settings::load().selected_pack;
+                    if chosen != self.settings.selected_pack {
+                        self.settings.selected_pack = chosen;
+                    }
+                    self.refresh_pack_list(true).await;
+                    self.game.world.remesh_all();
                 }
-                self.refresh_pack_list(true).await;
-                self.game.world.remesh_all();
+                crate::engine_link::Change::Models => crate::mobs::models::reload(),
+                crate::engine_link::Change::Tuning => {
+                    crate::tuning::reload_if_changed();
+                }
             }
-            Some(crate::engine_link::Change::Models) => crate::mobs::models::reload(),
-            Some(crate::engine_link::Change::Tuning) => {
-                crate::tuning::reload_if_changed();
-            }
-            None => {}
         }
     }
 

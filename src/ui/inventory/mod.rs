@@ -461,7 +461,7 @@ pub fn draw_inventory(
             let slots: Vec<(f32, f32, Option<Stack>)> = visible(palette(), PALETTE_COLS, PALETTE_ROWS)
                 .map(|(i, id)| {
                     let (sx, sy) = palette_slot_pos(i);
-                    (sx, sy, Some(Stack { id: *id, count: 1 }))
+                    (sx, sy, Some(Stack::new(*id, 1)))
                 })
                 .collect();
             draw_slots_layered(
@@ -492,8 +492,8 @@ pub fn draw_inventory(
             let icon = RECIPE_H;
             let stacks = |r: &Recipe, rx: f32, ry: f32| {
                 [
-                    (Stack { id: r.input.0, count: r.input.1 }, rx + 4.0, ry),
-                    (Stack { id: r.output.0, count: r.output.1 }, rx + RECIPE_W - icon - 30.0, ry),
+                    (Stack::new(r.input.0, r.input.1), rx + 4.0, ry),
+                    (Stack::new(r.output.0, r.output.1), rx + RECIPE_W - icon - 30.0, ry),
                 ]
             };
             for &(rx, ry, ok, hovered, _) in &shown {

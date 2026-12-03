@@ -47,8 +47,8 @@ fn move_to_furnace(g: &mut Game, slot: usize) -> bool {
         return false;
     }
     let have = dest.map_or(0, |d| d.count);
-    *dest = Some(Stack { id: stack.id, count: have + n });
-    g.inventory.slots[slot] = (stack.count > n).then_some(Stack { id: stack.id, count: stack.count - n });
+    *dest = Some(stack.with_count(have + n));
+    g.inventory.slots[slot] = (stack.count > n).then_some(stack.with_count(stack.count - n));
     g.world.unsaved_changes = true;
     true
 }
@@ -58,7 +58,7 @@ fn move_to_furnace(g: &mut Game, slot: usize) -> bool {
 fn take_from_cursor(cursor: &mut Option<Stack>, one: bool) -> Option<Stack> {
     let c = cursor.as_mut()?;
     let n = if one { 1 } else { c.count };
-    let out = Stack { id: c.id, count: n.min(c.count) };
+    let out = c.with_count(n.min(c.count));
     c.count -= out.count;
     if c.count == 0 {
         *cursor = None;
@@ -72,10 +72,10 @@ fn take_stack_from_slot(inv: &mut Inventory, slot: usize) -> Option<Stack> {
 }
 
 /// Secili yuvadan bir tane alir (Q). Yuva bossa None.
-fn take_one_from_slot(inv: &mut Inventory, slot: usize) -> Option<u8> {
-    let id = inv.selected_block(slot)?;
+fn take_one_from_slot(inv: &mut Inventory, slot: usize) -> Option<Stack> {
+    let s = inv.slots.get(slot).copied().flatten()?;
     inv.consume(slot);
-    Some(id)
+    Some(s.with_count(1))
 }
 
 /// Q basili: bu karede esya atilsin mi? Ilk basista hemen, sonra
@@ -115,10 +115,12 @@ impl App {
         // yerel olarak. Cok oyunculu: asagidaki TEK olum mesajiyla (host
         // dogrular, herkese ItemSpawn; esya atma siniri ve paket sirasi esya
         // kaybettirmez).
-        let stacks: Vec<(u8, u32)> = g.inventory.drain_all().iter().map(|s| (s.id, s.count)).collect();
+        let drained = g.inventory.drain_all();
+        let stacks: Vec<(u8, u32)> = drained.iter().map(|s| (s.id, s.count)).collect();
         if self.net.session.is_none() {
-            for &(id, count) in &stacks {
-                spawn_drop::<MultiplayerSession>(&mut g.dropped, None, drop_at, id, count, 6.0, 2.0);
+            for &s in &drained {
+                let vel = g.dropped.roll_velocity(6.0);
+                items::spawn_stack_with_velocity::<MultiplayerSession>(&mut g.dropped, None, drop_at, vel, s, 2.0);
             }
         }
         g.inv_drag = None;
@@ -175,11 +177,19 @@ impl App {
             return;
         }
         // Bakis
+        // Engine'e gomuluyken ham fare girdisi gelmez: hareket imlecin
+        // kaymasindan olculur (bkz. embed_clip.rs)
+        let embedded = paths::launch_args().embedded;
+        let delta = if embedded {
+            crate::embed_clip::take_look_delta().map_or(Vec2::ZERO, |(x, y)| vec2(x, y))
+        } else {
+            f.mouse - self.last_mouse
+        };
         if !input_blocked {
             if self.skip_look {
                 self.skip_look = false;
             } else {
-                g.player.look(f.mouse - self.last_mouse);
+                g.player.look(delta);
             }
         }
         // Menu kapaninca kamera ziplamasin
@@ -242,6 +252,14 @@ impl App {
             if moved.in_void && g.health.damage(MAX_HEALTH) {
                 cause = DeathCause::Void; // bosluga dusmek oldurur
             }
+            // Bogulma: kafa suyun altinda nefes biter, sonra can gider
+            let eye = cell_of(g.player.eye());
+            let underwater = !g.health.dead && g.world.get(eye.0, eye.1, eye.2) == WATER;
+            if g.health.damage(g.breath.tick(f.dt, underwater)) {
+                cause = DeathCause::Drown;
+            }
+        } else {
+            g.breath.reset();
         }
 
         // Hayatta kalma: can yenilenmesi (tokluk yeterliyse; her kalp tokluk yer)
@@ -293,28 +311,26 @@ impl App {
                 g.drop_repeat = Some(f32::INFINITY);
                 if let Some(s) = take_stack_from_slot(&mut g.inventory, g.selected) {
                     let (at, vel) = items::throw_from(g.player.eye(), g.player.front());
-                    items::spawn_drop_with_velocity(
+                    items::spawn_stack_with_velocity(
                         &mut g.dropped,
                         self.net.session.as_mut(),
                         at,
                         vel,
-                        s.id,
-                        s.count,
+                        s,
                         items::THROW_PICKUP_DELAY,
                     );
                     g.name_timer = g.name_timer.max(1.2);
                 }
             }
         } else if drop_key_fires(&mut g.drop_repeat, held, f.dt) {
-            if let Some(id) = take_one_from_slot(&mut g.inventory, g.selected) {
+            if let Some(one) = take_one_from_slot(&mut g.inventory, g.selected) {
                 let (at, vel) = items::throw_from(g.player.eye(), g.player.front());
-                items::spawn_drop_with_velocity(
+                items::spawn_stack_with_velocity(
                     &mut g.dropped,
                     self.net.session.as_mut(),
                     at,
                     vel,
-                    id,
-                    1,
+                    one,
                     items::THROW_PICKUP_DELAY,
                 );
                 g.name_timer = g.name_timer.max(1.2);
@@ -489,7 +505,7 @@ impl App {
                                 if k == 2 {
                                     g.xp += (s.count - rest) * XP_SMELT;
                                 }
-                                *slot = (rest > 0).then_some(Stack { id: s.id, count: rest });
+                                *slot = (rest > 0).then_some(s.with_count(rest));
                             }
                         }
                         0 => click_slot(&mut g.inventory.cursor, &mut fur.input, right),
@@ -510,13 +526,12 @@ impl App {
                 if !InventoryPanel::window_contains(f.mouse) {
                     if let Some(s) = take_from_cursor(&mut g.inventory.cursor, right) {
                         let (at, vel) = items::throw_from(f.eye, f.front);
-                        items::spawn_drop_with_velocity(
+                        items::spawn_stack_with_velocity(
                             &mut g.dropped,
                             self.net.session.as_mut(),
                             at,
                             vel,
-                            s.id,
-                            s.count,
+                            s,
                             items::THROW_PICKUP_DELAY,
                         );
                     }
@@ -585,7 +600,7 @@ mod tests {
 
     #[test]
     fn dropping_from_cursor_conserves_items() {
-        let mut cursor = Some(Stack { id: STONE, count: 10 });
+        let mut cursor = Some(Stack::new(STONE, 10));
         let one = take_from_cursor(&mut cursor, true).unwrap();
         assert_eq!((one.id, one.count), (STONE, 1));
         assert_eq!(cursor.map(|c| c.count), Some(9), "kalan elde");
@@ -594,8 +609,8 @@ mod tests {
         assert!(cursor.is_none());
         assert!(take_from_cursor(&mut cursor, false).is_none(), "bos el: hicbir sey atilmaz");
         // Firin acikken: firin yuvalari degismez, sadece eldeki atilir
-        let mut fur = Furnace { input: Some(Stack { id: WOOD, count: 4 }), ..Default::default() };
-        let mut cursor = Some(Stack { id: COAL, count: 2 });
+        let mut fur = Furnace { input: Some(Stack::new(WOOD, 4)), ..Default::default() };
+        let mut cursor = Some(Stack::new(COAL, 2));
         let before = fur.input;
         let thrown = take_from_cursor(&mut cursor, true).unwrap();
         assert_eq!(fur.input, before);
@@ -628,7 +643,7 @@ mod tests {
         assert!(!drop_key_fires(&mut repeat, false, 0.016));
         // Ctrl + Q: yiginin tamami
         let mut inv2 = Inventory::new();
-        inv2.slots[0] = Some(Stack { id: STONE, count: 37 });
+        inv2.slots[0] = Some(Stack::new(STONE, 37));
         assert_eq!(take_stack_from_slot(&mut inv2, 0).map(|s| s.count), Some(37));
         assert!(inv2.slots[0].is_none() && take_stack_from_slot(&mut inv2, 0).is_none());
         assert_eq!(HOTBAR_KEYS[0], KeyCode::Z);

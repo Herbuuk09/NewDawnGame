@@ -125,6 +125,8 @@ const _: () = assert!(ITEM_COAL == crate::blocks::COAL);
 const _: () = assert!(ITEM_WOODEN_PICKAXE == crate::blocks::WOODEN_PICKAXE);
 const _: () = assert!(ITEM_RAW_MEAT == crate::blocks::RAW_MEAT);
 const _: () = assert!(ITEM_COOKED_MEAT == crate::blocks::COOKED_MEAT);
+const _: () = assert!(ITEM_WOODEN_AXE == crate::blocks::WOODEN_AXE);
+const _: () = assert!(ITEM_WOODEN_SHOVEL == crate::blocks::WOODEN_SHOVEL);
 const _: () = assert!(MAX_DEATH_STACKS == crate::survival::INVENTORY_SLOTS + 1);
 const _: () = assert!(MAX_STACK_COUNT == crate::survival::STACK_SIZE);
 

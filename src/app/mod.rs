@@ -126,11 +126,15 @@ pub struct Game {
     pub pvp: bool,
     /// Vurus bekleme suresi (sn): 0 olunca yeniden vurulabilir
     pub attack_cooldown: f32,
+    /// Oyuncuya / hayvana vuruldu, sol tus henuz birakilmadi (blok kirilmaz)
+    pub attack_latch: bool,
     /// Q basili tutuluyor: sonraki tek esya atisina kalan sure (sn)
     pub drop_repeat: Option<f32>,
     pub health: Health,
     /// Tokluk (aclik sistemi)
     pub hunger: Hunger,
+    /// Su altinda nefes (bogulma)
+    pub breath: Breath,
     /// Hayvanlar (inek, koyun)
     pub mobs: crate::mobs::Mobs,
     /// Toplam tecrube puani
@@ -147,8 +151,9 @@ pub struct Game {
     pub open_furnace: Option<Cell>,
     pub dropped: DroppedItems,
     pub particles: Particles,
-    /// (kirilan blok, gecen sure)
-    pub breaking: Option<(Cell, f32)>,
+    /// (kirilan blok, ilerleme 0..1, baslarken eldeki). Eldeki degisince
+    /// kirma bastan baslar: kazmaya gecince yarim kalan blok aninda kirilmaz.
+    pub breaking: Option<(Cell, f32, Option<u8>)>,
     pub break_cooldown: f32,
     /// Sag tus basili tutulurken iki blok koyma arasi kalan sure
     pub place_cooldown: f32,
@@ -181,9 +186,11 @@ impl Game {
             god_mode: false,
             pvp: true,
             attack_cooldown: 0.0,
+            attack_latch: false,
             drop_repeat: None,
             health: Health::new(),
             hunger: Hunger::new(),
+            breath: Breath::new(),
             mobs: crate::mobs::Mobs::new(),
             xp: 0,
             inventory: Inventory::new(),
@@ -236,7 +243,7 @@ impl Game {
         let _ = std::fs::create_dir_all(&path);
         let _ = std::fs::write(path.join(DROPPED_ITEMS_FILE), self.dropped.save_bytes());
         // Yonlu bloklar (x, y, z, donme)
-        let facings: Vec<(i32, i32, i32, u8)> = self.world.facing.iter().map(|(&(x, y, z), &r)| (x, y, z, r)).collect();
+        let facings = self.world.facing_list();
         let _ = std::fs::write(path.join(FACING_FILE), serde_json::to_vec(&facings).unwrap_or_default());
         Ok(path)
     }
@@ -246,6 +253,7 @@ impl Game {
     pub fn apply_player_save(&mut self, saved: Option<PlayerState>, session: Option<&mut MultiplayerSession>) {
         self.health.reset();
         self.hunger.reset();
+        self.breath.reset();
         match saved {
             Some(p) => {
                 self.hunger.set_food(p.hunger);
@@ -572,7 +580,11 @@ impl App {
                 && !g.inventory_open
                 && !g.map_open
                 && !g.health.dead;
+            crate::embed_clip::focus_on_click(
+                is_mouse_button_pressed(MouseButton::Left) || is_mouse_button_pressed(MouseButton::Right),
+            );
             crate::embed_clip::keep_cursor_inside(playing);
+            crate::embed_clip::debug_log(playing, self.game.player.yaw, self.game.player.pitch);
         }
         self.tick_mods(&f);
         self.tick_items(&f);
@@ -648,6 +660,7 @@ impl App {
         g.particles.clear();
         g.health.reset();
         g.hunger.reset();
+        g.breath.reset();
         g.mobs.clear();
         g.inventory.clear();
         g.xp = 0;
@@ -719,7 +732,7 @@ mod tests {
     fn furnace_replaced_returns_contents_instead_of_spilling() {
         let mut g = Game::new();
         let mut fur = Furnace::default();
-        fur.input = Some(Stack { id: COAL_ORE, count: 5 });
+        fur.input = Some(Stack::new(COAL_ORE, 5));
         g.world.furnaces.insert((0, 10, 0), fur);
         let spilled = g.set_block_with_furnace(0, 10, 0, AIR);
         assert_eq!(spilled.iter().map(|s| s.count).sum::<u32>(), 5);

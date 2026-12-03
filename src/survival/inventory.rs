@@ -1,6 +1,6 @@
 // Envanter: yiginlar (Stack), oyuncu envanteri ve yuva tiklama mantigi.
 use super::{
-    item_group, known_item, max_stack, slot_accepts, Recipe, HOTBAR_GROUPS, HOTBAR_SLOTS,
+    item_group, known_item, max_stack, slot_accepts, tool_durability, Recipe, HOTBAR_GROUPS, HOTBAR_SLOTS,
     INVENTORY_LAYOUT, INVENTORY_SLOTS,
 };
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ pub fn click_slot(cursor: &mut Option<Stack>, target: &mut Option<Stack>, right:
             if right {
                 let take = (s.count + 1) / 2;
                 s.count -= take;
-                *cursor = Some(Stack { id: s.id, count: take });
+                *cursor = Some(s.with_count(take));
                 if s.count == 0 {
                     *target = None;
                 }
@@ -25,7 +25,7 @@ pub fn click_slot(cursor: &mut Option<Stack>, target: &mut Option<Stack>, right:
         }
         (Some(c), None) => {
             if right {
-                *target = Some(Stack { id: c.id, count: 1 });
+                *target = Some(c.with_count(1));
                 c.count -= 1;
                 if c.count == 0 {
                     *cursor = None;
@@ -74,6 +74,41 @@ pub fn take_output(cursor: &mut Option<Stack>, output: &mut Option<Stack>) {
 pub struct Stack {
     pub id: u8,
     pub count: u32,
+    /// Aletin asinmasi: kac kez kullanildi (bkz. tool_durability). Alet
+    /// olmayan esyada 0.
+    #[serde(default)]
+    pub wear: u16,
+}
+
+/// Kayittaki adet sayisinin ust 16 biti aletin asinmasi (adet en fazla 64:
+/// alt bitler yeter). Eski kayitlarda ust bitler 0 = yeni alet.
+const WEAR_SHIFT: u32 = 16;
+
+impl Stack {
+    pub fn new(id: u8, count: u32) -> Stack {
+        Stack { id, count, wear: 0 }
+    }
+
+    /// Ayni esya (asinmasi korunur), baska adet
+    pub fn with_count(self, count: u32) -> Stack {
+        Stack { count, ..self }
+    }
+
+    /// Kayit / yerdeki esya icin tek sayi: adet + asinma
+    pub fn saved_count(&self) -> u32 {
+        self.count.min(0xFFFF) | (self.wear as u32) << WEAR_SHIFT
+    }
+
+    /// `saved_count`in tersi
+    pub fn from_saved_count(id: u8, saved: u32) -> Stack {
+        Stack { id, count: saved & 0xFFFF, wear: (saved >> WEAR_SHIFT) as u16 }
+    }
+
+    /// Kalan dayaniklilik 0..1 (alet degilse ya da yeniyse None: cubuk cizilmez)
+    pub fn durability_left(&self) -> Option<f32> {
+        let max = tool_durability(self.id)?;
+        (self.wear > 0).then(|| 1.0 - self.wear as f32 / max as f32)
+    }
 }
 
 #[derive(Clone)]
@@ -117,11 +152,44 @@ impl Inventory {
             }
             if self.slots[i].is_none() {
                 let n = count.min(max);
-                self.slots[i] = Some(Stack { id, count: n });
+                self.slots[i] = Some(Stack::new(id, n));
                 count -= n;
             }
         }
         count
+    }
+
+    /// Yigini ekler, asinmasini koruyarak (aletler). Sigmayan kisim doner.
+    pub fn add_stack(&mut self, stack: Stack) -> Option<Stack> {
+        if stack.wear == 0 || max_stack(stack.id) > 1 {
+            let left = self.add(stack.id, stack.count);
+            return (left > 0).then_some(stack.with_count(left));
+        }
+        let (ga, gb) = HOTBAR_GROUPS[item_group(stack.id)];
+        match (ga..gb).chain(HOTBAR_SLOTS..INVENTORY_SLOTS).find(|&i| self.slots[i].is_none()) {
+            Some(i) => {
+                self.slots[i] = Some(stack);
+                None
+            }
+            None => Some(stack),
+        }
+    }
+
+    /// Secili yuvadaki alet bir kez kullanildi. Dayanikliligi bittiyse kirilir
+    /// (yuva bosalir) ve true doner.
+    pub fn wear_tool(&mut self, slot: usize) -> bool {
+        let Some(Some(s)) = self.slots.get_mut(slot) else {
+            return false;
+        };
+        let Some(max) = tool_durability(s.id) else {
+            return false;
+        };
+        s.wear = s.wear.saturating_add(1);
+        if s.wear >= max {
+            self.slots[slot] = None;
+            return true;
+        }
+        false
     }
 
     pub fn can_accept(&self, id: u8) -> bool {
@@ -251,7 +319,7 @@ impl Inventory {
             }
             if self.slots[i].is_none() && slot_accepts(i, stack.id) {
                 let n = count.min(max);
-                self.slots[i] = Some(Stack { id: stack.id, count: n });
+                self.slots[i] = Some(stack.with_count(n));
                 count -= n;
             }
         }
@@ -272,7 +340,7 @@ impl Inventory {
             self.insert_into(stack, a..b)
         };
         if left > 0 {
-            self.slots[slot] = Some(Stack { id: stack.id, count: left });
+            self.slots[slot] = Some(stack.with_count(left));
         }
     }
 
@@ -339,34 +407,51 @@ impl Inventory {
             }
             let have = self.slots[i].map_or(0, |s| s.count);
             let n = per.min(max - have).min(left);
-            self.slots[i] = Some(Stack { id: c.id, count: have + n });
+            self.slots[i] = Some(c.with_count(have + n));
             left -= n;
         }
-        self.cursor = (left > 0).then_some(Stack { id: c.id, count: left });
+        self.cursor = (left > 0).then_some(c.with_count(left));
     }
 
     /// "Duzenle": cantadaki ayni esyalari birlestirir ve ture gore siralar
     /// (aletler, bloklar, diger). Hizli erisim cubuguna dokunulmaz.
     pub fn sort_bag(&mut self) {
         let mut totals: Vec<(u8, u32)> = Vec::new();
+        // Asinmis aletler birlesmez: kendi yiginlariyla siraya girer
+        let mut worn: Vec<Stack> = Vec::new();
         for slot in &mut self.slots[HOTBAR_SLOTS..] {
             if let Some(s) = slot.take() {
+                if s.wear > 0 {
+                    worn.push(s);
+                    continue;
+                }
                 match totals.iter_mut().find(|(id, _)| *id == s.id) {
                     Some(t) => t.1 += s.count,
                     None => totals.push((s.id, s.count)),
                 }
             }
         }
-        totals.sort_by_key(|&(id, _)| (item_group(id), id));
-        let mut i = HOTBAR_SLOTS;
+        let mut stacks: Vec<Stack> = Vec::new();
         for (id, mut count) in totals {
             let max = max_stack(id);
-            while count > 0 && i < INVENTORY_SLOTS {
+            while count > 0 {
                 let n = count.min(max);
-                self.slots[i] = Some(Stack { id, count: n });
+                stacks.push(Stack::new(id, n));
                 count -= n;
-                i += 1;
             }
+        }
+        stacks.extend(worn);
+        stacks.sort_by_key(|s| (item_group(s.id), s.id, s.wear));
+        // Cantada yer yoksa (olmamali: ayni esyalar ancak azalir) envantere eklenir
+        let mut rest = Vec::new();
+        for (k, s) in stacks.into_iter().enumerate() {
+            match self.slots.get_mut(HOTBAR_SLOTS + k) {
+                Some(slot) => *slot = Some(s),
+                None => rest.push(s),
+            }
+        }
+        for s in rest {
+            self.add_stack(s);
         }
     }
 
@@ -376,15 +461,14 @@ impl Inventory {
         let n = if right { 1 } else { max };
         match self.cursor.as_mut() {
             Some(c) if c.id == id => c.count = (c.count + n).min(max),
-            _ => self.cursor = Some(Stack { id, count: n }),
+            _ => self.cursor = Some(Stack::new(id, n)),
         }
     }
 
     /// Envanter kapaninca eldeki yigini geri koyar; sigmayan miktari doner
     pub fn return_cursor(&mut self) -> Option<Stack> {
         let c = self.cursor.take()?;
-        let left = self.add(c.id, c.count);
-        (left > 0).then_some(Stack { id: c.id, count: left })
+        self.add_stack(c)
     }
 
     /// Olunce tum esyalari bosaltir
@@ -401,8 +485,8 @@ impl Inventory {
         self.slots
             .iter()
             .enumerate()
-            .filter_map(|(i, s)| s.map(|s| (i, s.id, s.count)))
-            .chain(self.cursor.map(|c| (INVENTORY_SLOTS, c.id, c.count)))
+            .filter_map(|(i, s)| s.map(|s| (i, s.id, s.saved_count())))
+            .chain(self.cursor.map(|c| (INVENTORY_SLOTS, c.id, c.saved_count())))
             .collect()
     }
 
@@ -411,27 +495,27 @@ impl Inventory {
     pub fn from_saved(saved: &[(usize, u8, u32)], layout: u32) -> (Inventory, Vec<Stack>) {
         let mut inv = Inventory::new();
         let mut later = Vec::new();
-        for &(i, id, count) in saved {
-            if count == 0 || !known_item(id) {
+        for &(i, id, saved_count) in saved {
+            let stack = Stack::from_saved_count(id, saved_count);
+            if stack.count == 0 || !known_item(id) {
                 continue;
             }
-            let count = count.min(max_stack(id));
+            let count = stack.count.min(max_stack(id));
+            let wear = if tool_durability(id).is_some() { stack.wear } else { 0 };
+            let stack = Stack { id, count, wear };
             if layout >= INVENTORY_LAYOUT
                 && i < INVENTORY_SLOTS
                 && slot_accepts(i, id)
                 && inv.slots[i].is_none()
             {
-                inv.slots[i] = Some(Stack { id, count });
+                inv.slots[i] = Some(stack);
             } else {
-                later.push(Stack { id, count });
+                later.push(stack);
             }
         }
         let mut overflow = Vec::new();
         for s in later {
-            let left = inv.add(s.id, s.count);
-            if left > 0 {
-                overflow.push(Stack { id: s.id, count: left });
-            }
+            overflow.extend(inv.add_stack(s));
         }
         (inv, overflow)
     }
@@ -444,7 +528,7 @@ mod tests {
     use crate::{COAL, COAL_BLOCK, DIRT, FURNACE, PLANKS, STONE, WOOD, WOODEN_PICKAXE};
 
     fn st(id: u8, count: u32) -> Option<Stack> {
-        Some(Stack { id, count })
+        Some(Stack::new(id, count))
     }
 
     #[test]
@@ -504,8 +588,8 @@ mod tests {
         let mut inv = Inventory::new();
         assert_eq!(inv.add(DIRT, 100), 0);
         // Bloklar once blok cubuguna (4..8. yuvalar) gider
-        assert_eq!(inv.slots[3], Some(Stack { id: DIRT, count: 64 }));
-        assert_eq!(inv.slots[4], Some(Stack { id: DIRT, count: 36 }));
+        assert_eq!(inv.slots[3], Some(Stack::new(DIRT, 64)));
+        assert_eq!(inv.slots[4], Some(Stack::new(DIRT, 36)));
         // Blok icin yer: 5 blok yuvasi + 24 canta yuvasi
         assert_eq!(inv.add(DIRT, 64 * 40), 64 * 40 - (64 * 29 - 100));
         assert!(!inv.can_accept(STONE));
@@ -521,7 +605,7 @@ mod tests {
         assert!(overflow.is_empty());
         assert_eq!(inv.count_of(STONE), 5);
         assert_eq!(inv.count_of(COAL), 2);
-        assert_eq!(inv.slots[11], Some(Stack { id: DIRT, count: 1 }));
+        assert_eq!(inv.slots[11], Some(Stack::new(DIRT, 1)));
     }
 
     #[test]
@@ -541,8 +625,8 @@ mod tests {
         // Eski kayit duzeni: esyalar gruplarina yeniden yerlesir
         let (old, overflow) = Inventory::from_saved(&[(0, COAL, 3), (1, STONE, 7)], 1);
         assert!(overflow.is_empty());
-        assert_eq!(old.slots[8], Some(Stack { id: COAL, count: 3 }));
-        assert_eq!(old.slots[3], Some(Stack { id: STONE, count: 7 }));
+        assert_eq!(old.slots[8], Some(Stack::new(COAL, 3)));
+        assert_eq!(old.slots[3], Some(Stack::new(STONE, 7)));
     }
 
     #[test]
@@ -550,10 +634,10 @@ mod tests {
         let mut inv = Inventory::new();
         inv.add(STONE, 10);
         inv.click(3, true); // yarisini al
-        assert_eq!(inv.cursor, Some(Stack { id: STONE, count: 5 }));
+        assert_eq!(inv.cursor, Some(Stack::new(STONE, 5)));
         assert_eq!(inv.slots[3].unwrap().count, 5);
         inv.click(11, true); // tek birak
-        assert_eq!(inv.slots[11], Some(Stack { id: STONE, count: 1 }));
+        assert_eq!(inv.slots[11], Some(Stack::new(STONE, 1)));
         inv.click(3, false); // birlestir
         assert_eq!(inv.slots[3].unwrap().count, 9);
         assert_eq!(inv.cursor, None);
@@ -576,20 +660,20 @@ mod tests {
         inv.add(WOODEN_PICKAXE, 1);
         assert_eq!(inv.slots.iter().flatten().filter(|s| s.id == WOODEN_PICKAXE).count(), 2);
         inv.add(STONE, 8);
-        assert!(inv.craft(&recipes()[2]));
+        assert!(inv.craft(&recipes()[5]));
         assert_eq!(inv.count_of(FURNACE), 1);
         assert_eq!(inv.count_of(STONE), 0);
         inv.add(COAL, 9);
-        assert!(inv.craft(&recipes()[3]));
+        assert!(inv.craft(&recipes()[6]));
         assert_eq!((inv.count_of(COAL), inv.count_of(COAL_BLOCK)), (0, 1));
-        assert!(inv.craft(&recipes()[4]));
+        assert!(inv.craft(&recipes()[7]));
         assert_eq!((inv.count_of(COAL), inv.count_of(COAL_BLOCK)), (9, 0));
     }
 
     #[test]
     fn cursor_stack_survives_save_and_load() {
         let mut small = Inventory::new();
-        small.cursor = Some(Stack { id: DIRT, count: 3 });
+        small.cursor = Some(Stack::new(DIRT, 3));
         assert!(small.to_saved().contains(&(INVENTORY_SLOTS, DIRT, 3)));
         let (loaded, overflow) = Inventory::from_saved(&small.to_saved(), INVENTORY_LAYOUT);
         assert_eq!(loaded.count_of(DIRT), 3);
@@ -601,7 +685,7 @@ mod tests {
         let mut inv = Inventory::new();
         assert_eq!(inv.add(STONE, 10), 0);
         assert_eq!(inv.add(WOOD, 3), 0);
-        inv.cursor = Some(Stack { id: DIRT, count: 2 });
+        inv.cursor = Some(Stack::new(DIRT, 2));
         let stacks = inv.drain_all();
         assert!(inv.slots.iter().all(|s| s.is_none()), "envanter bosalmali");
         assert!(inv.cursor.is_none(), "eldeki yigin da duser");

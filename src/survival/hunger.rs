@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn eating_adds_food_consumes_one_and_clamps() {
         let mut inv = Inventory::new();
-        inv.slots[8] = Some(crate::survival::Stack { id: COOKED_MEAT, count: 3 });
+        inv.slots[8] = Some(crate::survival::Stack::new(COOKED_MEAT, 3));
         let mut h = Hunger::new();
         h.food = 2;
         // EAT_SECS dolmadan bitmez (ilk kare yemeyi baslatir)
@@ -233,9 +233,9 @@ mod tests {
     #[test]
     fn eating_cancels_on_release_slot_change_or_non_food() {
         let mut inv = Inventory::new();
-        inv.slots[8] = Some(crate::survival::Stack { id: RAW_MEAT, count: 1 });
-        inv.slots[9] = Some(crate::survival::Stack { id: RAW_MEAT, count: 1 });
-        inv.slots[4] = Some(crate::survival::Stack { id: STONE, count: 5 });
+        inv.slots[8] = Some(crate::survival::Stack::new(RAW_MEAT, 1));
+        inv.slots[9] = Some(crate::survival::Stack::new(RAW_MEAT, 1));
+        inv.slots[4] = Some(crate::survival::Stack::new(STONE, 5));
         let mut h = Hunger::new();
         h.food = 1;
         h.tick_eating(&mut inv, 8, true, 1.0);

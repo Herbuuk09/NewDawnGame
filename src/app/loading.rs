@@ -146,9 +146,7 @@ impl App {
                             .and_then(|b| serde_json::from_slice(&b).ok())
                             .unwrap_or_default();
                         for (x, y, z, r) in crate::protocol::sanitize_facings(facings) {
-                            if r != 0 {
-                                g.world.facing.insert((x, y, z), r);
-                            }
+                            g.world.store_facing(x, y, z, r);
                         }
                         g.world_info = SaveInfo {
                             folder: save.folder.clone(),

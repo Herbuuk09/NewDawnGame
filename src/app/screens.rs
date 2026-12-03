@@ -220,6 +220,7 @@ impl App {
                 // Yeniden dog: dogus noktasinda, tam can ve toklukla, bos envanterle
                 g.health.reset();
                 g.hunger.reset();
+                g.breath.reset();
                 g.player.place(g.spawn);
                 self.grab_mouse();
             }
@@ -236,14 +237,16 @@ impl App {
             } else if f.camera.show_crosshair {
                 draw_crosshair();
             }
-            if let Some((cell, t)) = g.breaking {
-                let id = g.world.get(cell.0, cell.1, cell.2);
-                draw_break_progress(t / break_time(id, f.held));
+            if let Some((_, p, _)) = g.breaking {
+                draw_break_progress(p);
             }
             draw_hotbar(&g.inventory, g.selected, g.name_timer);
             if !g.god_mode {
                 draw_health_bar(g.health.hp, g.health.hurt_flash);
                 draw_hunger_bar(g.hunger.food, g.hunger.eat_progress());
+                if g.breath.visible() {
+                    draw_air_bar(g.breath.bubbles());
+                }
             }
         } else {
             // Olcum (--bench-shot inventory): fare konumlanamaz; onizlemenin
@@ -401,7 +404,7 @@ impl App {
 
     /// Pencere kapatildi (X / Alt+F4; main'de prevent_quit acik): oyundaysa
     /// ESC menusundeki "Cik" gibi kaydeder. `true`: dongu bitsin.
-    pub(crate) fn handle_quit_request(&mut self) -> bool {
+    pub fn handle_quit_request(&mut self) -> bool {
         if !is_quit_requested() {
             return false;
         }

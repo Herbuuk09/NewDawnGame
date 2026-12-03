@@ -222,7 +222,7 @@ pub struct Registry {
 }
 
 /// Oyunun kendi bloklari / esyalari (tariflerde bu adlarla anilir)
-pub const VANILLA_NAMES: [(&str, u8); 16] = [
+pub const VANILLA_NAMES: [(&str, u8); 19] = [
     ("grass", GRASS),
     ("stone", STONE),
     ("dirt", DIRT),
@@ -235,18 +235,24 @@ pub const VANILLA_NAMES: [(&str, u8); 16] = [
     ("coal_ore", COAL_ORE),
     ("coal_block", COAL_BLOCK),
     ("furnace", FURNACE),
+    ("bed", BED),
     ("coal", COAL),
     ("wooden_pickaxe", WOODEN_PICKAXE),
     ("raw_meat", RAW_MEAT),
     ("cooked_meat", COOKED_MEAT),
+    ("wooden_axe", WOODEN_AXE),
+    ("wooden_shovel", WOODEN_SHOVEL),
 ];
 
 /// Atlasta yeri olan oyun bloklari (eski sirasi korunur)
-const VANILLA_ATLAS: [u8; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13];
+const VANILLA_ATLAS: [u8; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14];
 
-pub const VANILLA_RECIPES: [Recipe; 5] = [
+pub const VANILLA_RECIPES: [Recipe; 8] = [
     Recipe { input: (WOOD, 1), output: (PLANKS, 4) },
     Recipe { input: (PLANKS, 5), output: (WOODEN_PICKAXE, 1) },
+    Recipe { input: (PLANKS, 4), output: (WOODEN_AXE, 1) },
+    Recipe { input: (PLANKS, 3), output: (WOODEN_SHOVEL, 1) },
+    Recipe { input: (PLANKS, 6), output: (BED, 1) },
     Recipe { input: (STONE, 8), output: (FURNACE, 1) },
     Recipe { input: (COAL, 9), output: (COAL_BLOCK, 1) },
     Recipe { input: (COAL_BLOCK, 1), output: (COAL, 9) },

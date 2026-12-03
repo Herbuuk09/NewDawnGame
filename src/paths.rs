@@ -52,6 +52,9 @@ pub struct BenchArgs {
     /// Ayri bayrak: BenchShot'a yeni deger eklemek app/gameplay.rs'deki
     /// eksiksiz `match`i bozardi; gorunum birinci sahis dunyadir.
     pub outline: bool,
+    /// `--bench-origin X Z`: olcum dunyasi bu koordinatlarda (uzak koordinat
+    /// hassasiyeti kontrolu, ornegin 1000000 1000000)
+    pub origin: Option<(f32, f32)>,
     /// `--bench-shot-at <sn>`: ekran goruntusunun alinacagi saniye (uzak arazinin
     /// yuklenmesini beklemek icin; varsayilan isinma icinde)
     pub shot_at: Option<f32>,
@@ -111,6 +114,7 @@ pub fn launch_args() -> &'static LaunchArgs {
             outline: false,
             shot_at: None,
             max: false,
+            origin: None,
         };
         let mut it = std::env::args().skip(1);
         while let Some(arg) = it.next() {
@@ -150,6 +154,11 @@ pub fn launch_args() -> &'static LaunchArgs {
                     }
                 }
                 "--bench-map" => bench.map = true,
+                "--bench-origin" => {
+                    let x = it.next().and_then(|v| v.parse::<f32>().ok());
+                    let z = it.next().and_then(|v| v.parse::<f32>().ok());
+                    bench.origin = x.zip(z);
+                }
                 "--bench-structure" => bench.structure = true,
                 "--bench-survival" => bench.survival = true,
                 "--bench-max" => bench.max = true,
@@ -205,21 +214,8 @@ pub fn dev_dir() -> Option<PathBuf> {
         .filter(|d| d.is_dir())
 }
 
-/// Oyunun veri klasoru (ayarlar.txt, saves, ResourcePack, screenshots...)
-/// NewDawn Engine olarak mi acildi? (exe adinda "engine" ya da `--engine`)
-pub fn engine_mode() -> bool {
-    // Engine sadece `engine` ozelligiyle derlenince vardir; `--game` ile
-    // engine exe'si oyun olarak acilir (engine'in Oyun sekmesi)
-    if !cfg!(feature = "engine") || std::env::args().any(|a| a == "--game") {
-        return false;
-    }
-    let by_name = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()))
-        .is_some_and(|s| s.contains("engine"));
-    by_name || std::env::args().any(|a| a == "--engine")
-}
 
+/// Oyunun veri klasoru (ayarlar.txt, saves, ResourcePack, screenshots...)
 pub fn game_dir() -> PathBuf {
     if let Some(dir) = &launch_args().game_dir {
         let _ = std::fs::create_dir_all(dir);
@@ -232,6 +228,16 @@ pub fn game_dir() -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+}
+
+/// Gecici dosyaya yazip yerine koyar: yazma yarida kalirsa (ya da ayni anda
+/// baska surec okursa) eski dosya bozulmaz, okuyan hep tam dosya gorur.
+pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("yaziliyor");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// RAM butcesine gore tam detay ve LOD yaricapini sinirlar. `cap_full_detail`

@@ -21,9 +21,9 @@ pub const MAX_MOB_SNAPS: usize = 64;
 /// uzaga sirali): istemcinin gordugu alan bu ikisinin kucugu.
 pub const MOB_VIEW_RANGE: f32 = 128.0;
 /// Hayvana vurus: saldiranin ve hayvanin ayak konumlari arasi en fazla
-/// uzaklik. Istemcideki erim 3.5 (gozden kutuya); hayvan boyu ve ag
+/// uzaklik. Istemcideki erim blok erimi 6 (gozden kutuya); hayvan boyu ve ag
 /// gecikmesi icin pay birakildi.
-pub const MOB_ATTACK_REACH: f32 = 5.5;
+pub const MOB_ATTACK_REACH: f32 = 9.0;
 /// Host -> istemci hayvan listesi araligi (sn)
 pub const MOB_SNAP_INTERVAL: f32 = 0.1;
 
@@ -126,7 +126,8 @@ mod tests {
     #[test]
     fn mob_attack_reach_view_and_cooldown() {
         assert!(mob_in_reach([0.0; 3], [3.0, 1.0, 0.0]));
-        assert!(!mob_in_reach([0.0; 3], [6.0, 0.0, 0.0]));
+        assert!(mob_in_reach([0.0; 3], [7.0, 0.0, 0.0]));
+        assert!(!mob_in_reach([0.0; 3], [9.5, 0.0, 0.0]));
         assert!(!mob_in_reach([f32::NAN, 0.0, 0.0], [0.0; 3]));
         assert!(mob_in_view([0.0; 3], [120.0, 50.0, 0.0]));
         assert!(!mob_in_view([0.0; 3], [95.0, 0.0, 95.0]));

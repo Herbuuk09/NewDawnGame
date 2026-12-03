@@ -17,8 +17,8 @@ use crate::resource_packs::{
     safe_join, BlockFiles, PackManifest, UiEntry, DIR_COUNT,
 };
 use crate::{
-    COAL, COAL_BLOCK, COAL_ORE, COOKED_MEAT, DIRT, FURNACE, GRASS, LEAVES, PLANKS, RAW_MEAT, SAND, SNOW, STONE, WATER,
-    WOOD, WOODEN_PICKAXE,
+    BED, COAL, COAL_BLOCK, COAL_ORE, COOKED_MEAT, DIRT, FURNACE, GRASS, LEAVES, PLANKS, RAW_MEAT, SAND, SNOW, STONE,
+    WATER, WOOD, WOODEN_AXE, WOODEN_PICKAXE, WOODEN_SHOVEL,
 };
 use std::path::{Path, PathBuf};
 
@@ -37,8 +37,8 @@ const MAX_ITEM_SIDE: u32 = 256;
 const MAX_UI_SIDE: u32 = 512;
 
 /// Oyunun bloklari (dokusu olanlar), resource_packs ile ayni sira
-pub const VANILLA_BLOCKS: [u8; 12] =
-    [GRASS, STONE, DIRT, SAND, WOOD, LEAVES, SNOW, PLANKS, WATER, COAL_ORE, COAL_BLOCK, FURNACE];
+pub const VANILLA_BLOCKS: [u8; 13] =
+    [GRASS, STONE, DIRT, SAND, WOOD, LEAVES, SNOW, PLANKS, WATER, COAL_ORE, COAL_BLOCK, FURNACE, BED];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PackEntry {
@@ -268,12 +268,7 @@ pub fn is_safe_folder(folder: &str) -> bool {
 
 /// Gecici dosyaya yazip yerine koyar
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("yaziliyor");
-    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        e.to_string()
-    })
+    crate::paths::write_atomic(path, bytes).map_err(|e| e.to_string())
 }
 
 fn manifest_text(v: &serde_json::Value) -> Result<String, String> {
@@ -449,13 +444,15 @@ impl FlatRef {
 }
 
 /// Oyunun kendi esyalari (blok olmayan)
-const VANILLA_ITEMS: [u8; 4] = [COAL, WOODEN_PICKAXE, RAW_MEAT, COOKED_MEAT];
+const VANILLA_ITEMS: [u8; 6] = [COAL, WOODEN_PICKAXE, WOODEN_AXE, WOODEN_SHOVEL, RAW_MEAT, COOKED_MEAT];
 
 /// Esya simgesinin dosya adi (ui::icons::item_icon_name ile ayni kural)
 fn item_file_key(id: u8) -> Option<String> {
     match id {
         COAL => return Some("coal".into()),
         WOODEN_PICKAXE => return Some("wooden_pickaxe".into()),
+        WOODEN_AXE => return Some("wooden_axe".into()),
+        WOODEN_SHOVEL => return Some("wooden_shovel".into()),
         RAW_MEAT => return Some("raw_meat".into()),
         COOKED_MEAT => return Some("cooked_meat".into()),
         _ => {}

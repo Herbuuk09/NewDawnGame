@@ -1,5 +1,5 @@
 // Yere dusen esyalar: fizik, toplama ve cizim.
-use super::{is_tool_or_item, Inventory};
+use super::{is_tool_or_item, Inventory, Stack};
 use crate::world::{cell_of, is_solid, World};
 use crate::{WATER, WOODEN_PICKAXE};
 use macroquad::prelude::*;
@@ -19,6 +19,8 @@ pub struct DroppedItem {
     pub vel: Vec3,
     pub id: u8,
     pub count: u32,
+    /// Aletin asinmasi (tek oyunculu; ag esyasinda 0)
+    pub wear: u16,
     pub age: f32,
     pub pickup_delay: f32,
     /// Cok oyunculu: host'un verdigi esya numarasi. None = tek oyunculu
@@ -82,11 +84,17 @@ impl DroppedItems {
 
     /// Tek oyunculu esya: hemen dogar, dogrudan toplanir
     pub fn insert_local(&mut self, at: Vec3, vel: Vec3, id: u8, count: u32, delay: f32) {
+        self.insert_local_stack(at, vel, Stack::new(id, count), delay);
+    }
+
+    /// Tek oyunculu yigin (aletin asinmasi korunur)
+    pub fn insert_local_stack(&mut self, at: Vec3, vel: Vec3, stack: Stack, delay: f32) {
         self.push(DroppedItem {
             pos: at,
             vel,
-            id,
-            count,
+            id: stack.id,
+            count: stack.count,
+            wear: stack.wear,
             age: 0.0,
             pickup_delay: delay,
             eid: None,
@@ -101,7 +109,7 @@ impl DroppedItems {
             .items
             .iter()
             .filter(|i| i.count > 0)
-            .map(|i| (i.pos.to_array(), i.id, i.count))
+            .map(|i| (i.pos.to_array(), i.id, Stack { id: i.id, count: i.count, wear: i.wear }.saved_count()))
             .collect();
         serde_json::to_vec(&list).unwrap_or_default()
     }
@@ -109,9 +117,10 @@ impl DroppedItems {
     /// Kayittan yerdeki esyalari geri koyar (bozuk / gecersiz kayit atlanir)
     pub fn load_saved(&mut self, bytes: &[u8]) {
         let list: Vec<([f32; 3], u8, u32)> = serde_json::from_slice(bytes).unwrap_or_default();
-        for (p, id, count) in list {
-            if count > 0 && p.iter().all(|v| v.is_finite()) {
-                self.insert_local(Vec3::from(p), Vec3::ZERO, id, count, 0.0);
+        for (p, id, saved) in list {
+            let stack = Stack::from_saved_count(id, saved);
+            if stack.count > 0 && p.iter().all(|v| v.is_finite()) {
+                self.insert_local_stack(Vec3::from(p), Vec3::ZERO, stack, 0.0);
             }
         }
     }
@@ -127,6 +136,7 @@ impl DroppedItems {
             vel,
             id,
             count,
+            wear: 0,
             age: 0.0,
             pickup_delay: delay,
             eid: Some(eid),
@@ -249,7 +259,8 @@ impl DroppedItems {
                     }
                     continue;
                 }
-                let left = inventory.add(item.id, item.count);
+                let stack = Stack { id: item.id, count: item.count, wear: item.wear };
+                let left = inventory.add_stack(stack).map_or(0, |s| s.count);
                 if left < item.count {
                     picked_any = true;
                 }

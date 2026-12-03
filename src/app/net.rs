@@ -335,7 +335,7 @@ impl App {
             NetEvent::Name { id, name } => {
                 // Host: yeni gelen oyuncu dunyadaki blok yonlerini de alsin
                 if let Some(session) = self.net.session.as_mut().filter(|s| s.is_host()) {
-                    let list: Vec<_> = self.game.world.facing.iter().map(|(&(x, y, z), &r)| (x, y, z, r)).collect();
+                    let list = self.game.world.facing_list();
                     if !list.is_empty() {
                         session.send_facings_to(id, &list);
                     }

@@ -55,6 +55,25 @@ pub fn spawn_drop_with_velocity<S: ItemSink>(
     }
 }
 
+/// Yigini belirli hizla yere birakir; tek oyunculuda aletin asinmasi
+/// korunur (agda esya mesajinda asinma yok: yeni alet olarak doner).
+pub fn spawn_stack_with_velocity<S: ItemSink>(
+    dropped: &mut DroppedItems,
+    session: Option<&mut S>,
+    at: Vec3,
+    vel: Vec3,
+    stack: Stack,
+    delay: f32,
+) -> DropRoute {
+    match session {
+        None if stack.count > 0 => {
+            dropped.insert_local_stack(at, vel, stack, delay);
+            DropRoute::Local
+        }
+        session => spawn_drop_with_velocity(dropped, session, at, vel, stack.id, stack.count, delay),
+    }
+}
+
 /// `spawn_drop` esyayi nereye gonderdi
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropRoute {
@@ -154,7 +173,7 @@ mod tests {
         let mut inv = Inventory::new();
         assert_eq!(inv.add(STONE, 10), 0);
         assert_eq!(inv.add(WOOD, 3), 0);
-        inv.cursor = Some(Stack { id: DIRT, count: 2 });
+        inv.cursor = Some(Stack::new(DIRT, 2));
         let mut dropped = DroppedItems::new();
         for s in inv.drain_all() {
             spawn_drop::<FakeSink>(&mut dropped, None, vec3(1.0, 5.0, 2.0), s.id, s.count, 6.0, 2.0);

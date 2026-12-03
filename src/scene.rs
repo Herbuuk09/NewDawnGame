@@ -84,6 +84,7 @@ pub fn draw_chunks(
     pass: Option<miniquad::RenderPass>,
     target_size: (u32, u32),
     view_proj: Mat4,
+    render: (Mat4, Vec3),
     camera: Vec3,
     center: (i32, i32),
     radius: i32,
@@ -203,6 +204,7 @@ pub fn draw_chunks(
         stats.triangles += item.count as usize / 3;
     }
     stats.vertices = visible.iter().map(|v| v.3.vertex_count).sum();
-    renderer.draw(pass, target_size, view_proj, atlas, &opaque, &water);
+    // Gorunurluk mutlak matrisle; cizim kameraya yakin koke gore (bkz. ChunkRenderer::draw)
+    renderer.draw(pass, target_size, render.0, render.1, atlas, &opaque, &water);
     stats
 }

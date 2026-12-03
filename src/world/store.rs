@@ -181,9 +181,11 @@ pub struct World {
     region_uploads: Vec<RegionKey>,
     /// Oyuncunun kesfettigi yerler (M haritasi); dunyayla birlikte kaydedilir
     pub map: crate::map::ExploredMap,
-    /// Yonlu bloklar: konum -> donme (1..4; 0 = donmemis, kaydedilmez).
-    /// Blok degisince silinir (bkz. set).
-    pub facing: FastMap<Cell, u8>,
+    /// Blok yonleri, chunk'a gore: chunk -> (konum -> donme 1..3; 0 =
+    /// donmemis, saklanmaz). Koyulan HER blogun yonu saklanir; mesh yalnizca
+    /// yanlari farkli (yonlu) bloklarda kullanir. Paket sonradan bir bloga on
+    /// yuz verirse eskiden koyulanlar da dogru doner. Blok degisince silinir.
+    facing: FastMap<(i32, i32), FastMap<Cell, u8>>,
 }
 
 impl World {
@@ -268,15 +270,10 @@ impl World {
     /// Blogun yonunu ayarlar (0: donmemis). Chunk yeniden mesh'lenir.
     pub fn set_facing(&mut self, x: i32, y: i32, z: i32, rot: u8) {
         let rot = rot % 4;
-        let old = self.facing.get(&(x, y, z)).copied().unwrap_or(0);
-        if old == rot {
+        if self.facing_of(x, y, z) == rot {
             return;
         }
-        if rot == 0 {
-            self.facing.remove(&(x, y, z));
-        } else {
-            self.facing.insert((x, y, z), rot);
-        }
+        self.store_facing(x, y, z, rot);
         if let Some(c) = self.chunks.get_mut(&(x.div_euclid(16), z.div_euclid(16))) {
             c.dirty = true;
             c.version = c.version.wrapping_add(1);
@@ -285,11 +282,42 @@ impl World {
         self.changed = true;
     }
 
-    /// Bir chunk'taki yonlu bloklar (chunk ici koordinatla), mesh icin
+    /// Saklanan yon (mesh'e bakmadan; 0 = donmemis)
+    pub fn facing_of(&self, x: i32, y: i32, z: i32) -> u8 {
+        let key = (x.div_euclid(16), z.div_euclid(16));
+        self.facing.get(&key).and_then(|m| m.get(&(x, y, z))).copied().unwrap_or(0)
+    }
+
+    /// Yonu saklar / siler; mesh'e dokunmaz (kayit yuklenirken)
+    pub fn store_facing(&mut self, x: i32, y: i32, z: i32, rot: u8) {
+        let key = (x.div_euclid(16), z.div_euclid(16));
+        if rot % 4 == 0 {
+            if let Some(m) = self.facing.get_mut(&key) {
+                m.remove(&(x, y, z));
+                if m.is_empty() {
+                    self.facing.remove(&key);
+                }
+            }
+        } else {
+            self.facing.entry(key).or_default().insert((x, y, z), rot % 4);
+        }
+    }
+
+    /// Butun saklanan yonler (kayit / yeni gelen oyuncu icin)
+    pub fn facing_list(&self) -> Vec<(i32, i32, i32, u8)> {
+        self.facing.values().flat_map(|m| m.iter().map(|(&(x, y, z), &r)| (x, y, z, r))).collect()
+    }
+
+    /// Bir chunk'taki yonlu bloklar (chunk ici koordinatla), mesh icin.
+    /// Yalnizca yan yuzleri farkli bloklar: ayni yuzlu bloklar donmus gibi
+    /// gorunmez, greedy birlestirmeden cikmasinlar.
     pub fn chunk_facings(&self, cx: i32, cz: i32) -> super::mesh::Facings {
-        self.facing
-            .iter()
-            .filter(|((x, _, z), _)| x.div_euclid(16) == cx && z.div_euclid(16) == cz)
+        let Some(m) = self.facing.get(&(cx, cz)) else {
+            return Default::default();
+        };
+        let oriented = crate::resource_packs::oriented_blocks();
+        m.iter()
+            .filter(|(&(x, y, z), _)| oriented.contains(&self.get(x, y, z)))
             .map(|(&(x, y, z), &r)| ((x.rem_euclid(16), y, z.rem_euclid(16)), r))
             .collect()
     }
@@ -337,7 +365,7 @@ impl World {
         }
         // Yeni blok donmemis baslar (yonu koyan sonra set_facing ile verir)
         if !self.facing.is_empty() {
-            self.facing.remove(&(x, y, z));
+            self.store_facing(x, y, z, 0);
         }
         let key = (x.div_euclid(16), z.div_euclid(16));
         let (lx, lz) = (x.rem_euclid(16), z.rem_euclid(16));
@@ -569,6 +597,26 @@ pub fn geometry_totals(world: &World) -> (usize, usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn facings_are_kept_per_chunk_and_cleared_on_change() {
+        let mut w = World::new(1);
+        w.store_facing(5, 10, -3, 2);
+        w.store_facing(-17, 10, 40, 1);
+        w.store_facing(6, 10, -3, 0); // 0 saklanmaz
+        assert_eq!(w.facing_of(5, 10, -3), 2);
+        assert_eq!(w.facing_of(-17, 10, 40), 1);
+        assert_eq!(w.facing_of(6, 10, -3), 0);
+        let mut list = w.facing_list();
+        list.sort();
+        assert_eq!(list, vec![(-17, 10, 40, 1), (5, 10, -3, 2)]);
+        // Blok degisince yon gider (bos chunk girdisi de)
+        w.set(5, 10, -3, STONE);
+        assert_eq!(w.facing_of(5, 10, -3), 0);
+        assert!(!w.facing.contains_key(&(0, -1)));
+        w.set_facing(-17, 10, 40, 0);
+        assert!(w.facing_list().is_empty());
+    }
 
     #[test]
     fn rle_roundtrip() {

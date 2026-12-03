@@ -364,7 +364,7 @@ pub fn texture_dir() -> PathBuf {
 /// gomulu doku vermediyse Blockbench'in kaydettigi doku dosyasi
 /// (textures/<doku adi>, model dosyasina gore goreli ya da tam yol).
 /// UV'ler dokunun boyuna gore oranlandigi icin farkli cozunurluk de olur.
-fn external_texture(model_file: &std::path::Path, name: &str, bytes: &[u8], has_embedded: bool) -> Option<Vec<u8>> {
+pub fn external_texture(model_file: &std::path::Path, name: &str, bytes: &[u8], has_embedded: bool) -> Option<Vec<u8>> {
     let dir = model_file.parent().map(|d| d.join("textures")).unwrap_or_else(texture_dir);
     if let Ok(png) = std::fs::read(dir.join(format!("{name}.png"))) {
         return Some(png);
@@ -387,11 +387,6 @@ fn external_texture(model_file: &std::path::Path, name: &str, bytes: &[u8], has_
         candidates.push(PathBuf::from(p));
     }
     candidates.into_iter().find_map(|p| std::fs::read(p).ok())
-}
-
-/// Eski surum uyumu: exe'ye gomulu model artik yok
-pub fn is_embedded_test(_bytes: &[u8]) -> bool {
-    false
 }
 
 static REGISTRY: RwLock<Option<Arc<Vec<ModelDef>>>> = RwLock::new(None);

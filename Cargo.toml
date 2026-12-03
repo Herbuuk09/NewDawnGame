@@ -1,12 +1,13 @@
 [package]
 name = "new_dawn"
-version = "0.17.2-pre-alpha"
+version = "0.18.0-pre-alpha"
 edition = "2021"
 
-[features]
-# NewDawn Engine (gelistirme araci): sadece yerelde derlenir, oyuna ve
-# GitHub'a girmez (src/engine/ .gitignore'da). `cargo build --release --features engine`
-engine = []
+[lib]
+# Oyunun butun modulleri; NewDawn Engine (ayri klasor, ayri proje, GitHub'a
+# girmez) bu kutuphaneyi yol bagimliligiyla kullanir
+name = "new_dawn"
+path = "src/lib.rs"
 
 [dependencies]
 macroquad = "0.4"

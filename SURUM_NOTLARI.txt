@@ -5,6 +5,27 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.18.0 ===
+
+Yeni
+- Bogulma: kafan suyun altindayken nefesin azalir (10 sn). Nefes bitince her saniye bir kalp gider. Nefes, tokluk satirinin ustunde kabarciklarla gorunur; sudan cikinca hizla dolar.
+- Yatak: 6 tahtadan yapilir. Sag tikla dogus noktan yatak olur; geceyse sabah olur (cok oyunculuda saati host belirler).
+- Tahta Balta (4 tahta) ve Tahta Kurek (3 tahta). Balta odun ve tahtayi, kurek toprak, cimen, kum ve kari daha hizli kirar; kazma tas cinsi bloklari kirar.
+- Aletlerin dayanikliligi var: her kirilan blok ve her vurus aleti asindirir, 60 kullanimda kirilir. Asinan aletin altinda dayaniklilik cubugu gorunur. Kayitta ve yere atilan alette asinma korunur.
+- Koyulan her blogun on yuzu koyana bakar (firin ve yatak gibi on yuzu farkli bloklarda gorunur).
+
+Degisiklik
+- Tas, komur cevheri, komur blogu ve firin elle kirilamaz: kazma gerekir.
+- Yapraktan simdilik bir sey dusmez.
+- Baltayla vurus 3, kazma / kurekle 2, elle 1 hasar.
+
+Duzeltme
+- Blok kirarken alet degistirince blok aninda kiriliyordu; artik kirma bastan baslar.
+- Hayvana tepeden vurunca alttaki blok kiriliyordu. Hayvanlar bloklarla ayni uzakliktan vurulur.
+- Cok uzaklara (100 bin, milyon) gidince dunya ve karakter titreyip ic ice giriyordu; cizim artik kameraya gore yapiliyor.
+
+Not: Cok oyunculu protokol degisti; 0.18.0 eski surumlerle ayni oyuna giremez.
+
 === Pre-Alpha v0.17.2 ===
 
 Duzeltme

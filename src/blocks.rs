@@ -24,6 +24,8 @@ pub const WATER: u8 = 10;
 pub const COAL_ORE: u8 = 11;
 pub const COAL_BLOCK: u8 = 12;
 pub const FURNACE: u8 = 13;
+/// Sag tik: dogus noktasi olur, geceyse sabah olur
+pub const BED: u8 = 14;
 
 // ---- Esyalar (100 ve ustu): envanterde durur ama yere konamaz
 pub const COAL: u8 = 100;
@@ -31,9 +33,13 @@ pub const WOODEN_PICKAXE: u8 = 101;
 /// Inek / koyun oldurulunce duser; yenir ya da firinda pisirilir
 pub const RAW_MEAT: u8 = 102;
 pub const COOKED_MEAT: u8 = 103;
+/// Odun ve tahtayi hizli kirar
+pub const WOODEN_AXE: u8 = 104;
+/// Toprak, cimen, kum ve kari hizli kirar
+pub const WOODEN_SHOVEL: u8 = 105;
 
 /// Yaratici modu paletindeki bloklar / esyalar
-pub const HOTBAR: [u8; 15] = [
+pub const HOTBAR: [u8; 18] = [
     GRASS,
     DIRT,
     STONE,
@@ -45,8 +51,11 @@ pub const HOTBAR: [u8; 15] = [
     COAL_ORE,
     COAL_BLOCK,
     FURNACE,
+    BED,
     COAL,
     WOODEN_PICKAXE,
+    WOODEN_AXE,
+    WOODEN_SHOVEL,
     RAW_MEAT,
     COOKED_MEAT,
 ];
@@ -71,8 +80,9 @@ pub fn face_color(b: u8, ny: i32, var: f32, shade: f32) -> Color {
         COAL_ORE => (0.42, 0.42, 0.44),
         COAL_BLOCK => (0.13, 0.13, 0.14),
         FURNACE => (0.46, 0.46, 0.48),
+        BED => (0.72, 0.16, 0.16),
         COAL => (0.10, 0.10, 0.11),
-        WOODEN_PICKAXE => (0.55, 0.38, 0.18),
+        WOODEN_PICKAXE | WOODEN_AXE | WOODEN_SHOVEL => (0.55, 0.38, 0.18),
         RAW_MEAT => (0.86, 0.36, 0.38),
         COOKED_MEAT => (0.55, 0.32, 0.18),
         _ => match crate::mods::mod_color(b) {
@@ -97,9 +107,12 @@ pub fn block_name(b: u8) -> &'static str {
         COAL_ORE => "Kömür Cevheri",
         COAL_BLOCK => "Kömür Bloğu",
         FURNACE => "Fırın",
+        BED => "Yatak",
         WATER => "Su",
         COAL => "Kömür",
         WOODEN_PICKAXE => "Tahta Kazma",
+        WOODEN_AXE => "Tahta Balta",
+        WOODEN_SHOVEL => "Tahta Kürek",
         RAW_MEAT => "Çiğ Et",
         COOKED_MEAT => "Pişmiş Et",
         _ => crate::mods::mod_name(b).unwrap_or("?"),

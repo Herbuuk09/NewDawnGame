@@ -947,11 +947,20 @@ pub fn fit_text(s: &str, max_w: f32, size: f32) -> String {
     if text_width(s, size) <= max_w {
         return s.to_string();
     }
-    let mut out: String = s.to_string();
-    while !out.is_empty() && text_width(&format!("{out}..."), size) > max_w {
-        out.pop();
+    // Sigan en uzun bas kisim ikili aramayla (harf harf kisaltmak uzun
+    // yollarda her karede yuzlerce olcum demekti)
+    let ends: Vec<usize> = s.char_indices().map(|(i, _)| i).chain([s.len()]).collect();
+    let fits = |n: usize| text_width(&format!("{}...", &s[..ends[n]]), size) <= max_w;
+    let (mut lo, mut hi) = (0usize, ends.len() - 1);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
     }
-    format!("{}...", out.trim_end())
+    format!("{}...", s[..ends[lo]].trim_end())
 }
 
 /// Golgeli yazi

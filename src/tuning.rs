@@ -3,64 +3,19 @@
 //!
 //! Dosya oyun klasorunde durur. Oyun dosyayi saniyede bir kontrol eder;
 //! degistiyse yeniden okur (oyunu yeniden baslatmak gerekmez). Eksik / bozuk
-//! alan varsayilan degeri alir, sinir disindaki deger sinira cekilir.
+//! alan varsayilan degeri alir, sinir disindaki deger sinira cekilir. Dosya
+//! JSON olarak bozuksa (elle duzenlerken) gecerli degerler korunur.
 //!
-//! Yeni bir deger eklemek: `Tuning`'e alan, `Default`'a varsayilan, `FIELDS`'e
-//! bir satir (anahtar, ad, ipucu, en az, en cok, adim) ve `value_mut`'a eslesme.
+//! Yeni bir deger eklemek: asagidaki `tuning_fields!` listesine TEK satir
+//! (alan, varsayilan, ad, ipucu, en az, en cok, adim). Struct, varsayilanlar,
+//! engine formu (`FIELDS`) ve `value_mut` bu listeden uretilir; oyunda
+//! `crate::tuning::get().<alan>` ile okunur.
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::RwLock;
 use std::time::SystemTime;
 
 pub const FILE_NAME: &str = "oyun_ayarlari.json";
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Tuning {
-    /// Yurume hizi carpani
-    pub walk_speed: f32,
-    /// Kosma hizi carpani
-    pub sprint_speed: f32,
-    /// Ucma hizi carpani (god modu)
-    pub fly_speed: f32,
-    /// Ziplama gucu carpani
-    pub jump_power: f32,
-    /// Yercekimi carpani (oyuncu)
-    pub gravity: f32,
-    /// Hasar almadan dusulebilen yukseklik (blok)
-    pub safe_fall: f32,
-    /// Bir kalp yenilenme suresi (sn)
-    pub regen_secs: f32,
-    /// Acikma hizi carpani
-    pub hunger_rate: f32,
-    /// Bir oyun gununun gercek suresi (dakika)
-    pub day_minutes: f32,
-    /// Hayvan hizi carpani
-    pub mob_speed: f32,
-    /// Hayvan cani carpani
-    pub mob_health: f32,
-    /// Yerdeki esyanin kaybolma suresi (sn)
-    pub item_lifetime: f32,
-}
-
-impl Default for Tuning {
-    fn default() -> Self {
-        Tuning {
-            walk_speed: 1.0,
-            sprint_speed: 1.0,
-            fly_speed: 1.0,
-            jump_power: 1.0,
-            gravity: 1.0,
-            safe_fall: 3.0,
-            regen_secs: 8.0,
-            hunger_rate: 1.0,
-            day_minutes: 60.0,
-            mob_speed: 1.0,
-            mob_health: 1.0,
-            item_lifetime: 300.0,
-        }
-    }
-}
 
 /// Bir ayar satiri: (anahtar, ekranda adi, ipucu, en az, en cok, adim)
 pub struct Field {
@@ -72,46 +27,65 @@ pub struct Field {
     pub step: f32,
 }
 
-const fn f(key: &'static str, label: &'static str, tip: &'static str, min: f32, max: f32, step: f32) -> Field {
-    Field { key, label, tip, min, max, step }
+macro_rules! tuning_fields {
+    ($( $(#[doc = $doc:literal])* $name:ident = $def:expr, $label:literal, $tip:literal, $min:expr, $max:expr, $step:expr; )*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+        #[serde(default)]
+        pub struct Tuning {
+            $( $(#[doc = $doc])* pub $name: f32, )*
+        }
+
+        impl Default for Tuning {
+            fn default() -> Self {
+                Tuning { $( $name: $def, )* }
+            }
+        }
+
+        /// Engine'in ayar formu bu listeden kurulur (sira = ekrandaki sira)
+        pub const FIELDS: &[Field] = &[
+            $( Field { key: stringify!($name), label: $label, tip: $tip, min: $min, max: $max, step: $step }, )*
+        ];
+
+        impl Tuning {
+            /// Anahtara gore deger (engine formu icin)
+            pub fn value_mut(&mut self, key: &str) -> Option<&mut f32> {
+                match key {
+                    $( stringify!($name) => Some(&mut self.$name), )*
+                    _ => None,
+                }
+            }
+        }
+    };
 }
 
-/// Engine'in ayar formu bu listeden kurulur (sira = ekrandaki sira)
-pub const FIELDS: [Field; 12] = [
-    f("walk_speed", "Yürüme hızı", "Oyuncunun yürüme hızı (1 = normal, 2 = iki kat).", 0.1, 5.0, 0.05),
-    f("sprint_speed", "Koşma hızı", "Koşarken hız (1 = normal).", 0.1, 5.0, 0.05),
-    f("fly_speed", "Uçma hızı", "God modunda uçarken hız (1 = normal).", 0.1, 10.0, 0.1),
-    f("jump_power", "Zıplama gücü", "Zıplama yüksekliği çarpanı (1 = normal, yaklaşık 1.25 blok).", 0.5, 3.0, 0.05),
-    f("gravity", "Yerçekimi", "Oyuncunun düşme hızı çarpanı (1 = normal).", 0.1, 3.0, 0.05),
-    f("safe_fall", "Hasarsız düşme", "Bu kadar bloktan düşünce hasar alınmaz.", 0.0, 50.0, 1.0),
-    f("regen_secs", "Can yenilenmesi", "Tok iken bir kalbin yenilenme süresi (saniye).", 1.0, 120.0, 1.0),
-    f("hunger_rate", "Acıkma hızı", "Açlık çubuğunun azalma hızı (0 = hiç acıkmaz).", 0.0, 10.0, 0.1),
-    f("day_minutes", "Gün süresi", "Bir oyun gününün (gece dahil) gerçek süresi (dakika).", 1.0, 600.0, 1.0),
-    f("mob_speed", "Hayvan hızı", "Hayvanların yürüme ve kaçma hızı çarpanı.", 0.1, 5.0, 0.05),
-    f("mob_health", "Hayvan canı", "Hayvanların can çarpanı (yeni doğanlara uygulanır).", 0.1, 10.0, 0.1),
-    f("item_lifetime", "Eşya kalma süresi", "Yere atılan eşyanın kaybolma süresi (saniye).", 10.0, 3600.0, 10.0),
-];
+tuning_fields! {
+    /// Yurume hizi carpani
+    walk_speed = 1.0, "Yürüme hızı", "Oyuncunun yürüme hızı (1 = normal, 2 = iki kat).", 0.1, 5.0, 0.05;
+    /// Kosma hizi carpani
+    sprint_speed = 1.0, "Koşma hızı", "Koşarken hız (1 = normal).", 0.1, 5.0, 0.05;
+    /// Ucma hizi carpani (god modu)
+    fly_speed = 1.0, "Uçma hızı", "God modunda uçarken hız (1 = normal).", 0.1, 10.0, 0.1;
+    /// Ziplama gucu carpani
+    jump_power = 1.0, "Zıplama gücü", "Zıplama yüksekliği çarpanı (1 = normal, yaklaşık 1.25 blok).", 0.5, 3.0, 0.05;
+    /// Yercekimi carpani (oyuncu)
+    gravity = 1.0, "Yerçekimi", "Oyuncunun düşme hızı çarpanı (1 = normal).", 0.1, 3.0, 0.05;
+    /// Hasar almadan dusulebilen yukseklik (blok)
+    safe_fall = 3.0, "Hasarsız düşme", "Bu kadar bloktan düşünce hasar alınmaz.", 0.0, 50.0, 1.0;
+    /// Bir kalp yenilenme suresi (sn)
+    regen_secs = 8.0, "Can yenilenmesi", "Tok iken bir kalbin yenilenme süresi (saniye).", 1.0, 120.0, 1.0;
+    /// Acikma hizi carpani
+    hunger_rate = 1.0, "Acıkma hızı", "Açlık çubuğunun azalma hızı (0 = hiç acıkmaz).", 0.0, 10.0, 0.1;
+    /// Bir oyun gununun gercek suresi (dakika)
+    day_minutes = 60.0, "Gün süresi", "Bir oyun gününün (gece dahil) gerçek süresi (dakika).", 1.0, 600.0, 1.0;
+    /// Hayvan hizi carpani
+    mob_speed = 1.0, "Hayvan hızı", "Hayvanların yürüme ve kaçma hızı çarpanı.", 0.1, 5.0, 0.05;
+    /// Hayvan cani carpani
+    mob_health = 1.0, "Hayvan canı", "Hayvanların can çarpanı (yeni doğanlara uygulanır).", 0.1, 10.0, 0.1;
+    /// Yerdeki esyanin kaybolma suresi (sn)
+    item_lifetime = 300.0, "Eşya kalma süresi", "Yere atılan eşyanın kaybolma süresi (saniye).", 10.0, 3600.0, 10.0;
+}
 
 impl Tuning {
-    /// Anahtara gore deger (engine formu icin)
-    pub fn value_mut(&mut self, key: &str) -> Option<&mut f32> {
-        Some(match key {
-            "walk_speed" => &mut self.walk_speed,
-            "sprint_speed" => &mut self.sprint_speed,
-            "fly_speed" => &mut self.fly_speed,
-            "jump_power" => &mut self.jump_power,
-            "gravity" => &mut self.gravity,
-            "safe_fall" => &mut self.safe_fall,
-            "regen_secs" => &mut self.regen_secs,
-            "hunger_rate" => &mut self.hunger_rate,
-            "day_minutes" => &mut self.day_minutes,
-            "mob_speed" => &mut self.mob_speed,
-            "mob_health" => &mut self.mob_health,
-            "item_lifetime" => &mut self.item_lifetime,
-            _ => return None,
-        })
-    }
-
     pub fn value(&self, key: &str) -> Option<f32> {
         let mut c = *self;
         c.value_mut(key).map(|v| *v)
@@ -120,7 +94,7 @@ impl Tuning {
     /// Sonlu olmayan degerler varsayilana, sinir disindakiler sinira
     pub fn clamped(mut self) -> Tuning {
         let def = Tuning::default();
-        for field in &FIELDS {
+        for field in FIELDS {
             let d = def.value(field.key).unwrap_or(0.0);
             if let Some(v) = self.value_mut(field.key) {
                 *v = if v.is_finite() { v.clamp(field.min, field.max) } else { d };
@@ -136,17 +110,22 @@ pub fn path() -> PathBuf {
 
 /// Dosyadan okur (yoksa / bozuksa varsayilan)
 pub fn load_file() -> Tuning {
-    std::fs::read(path())
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Tuning>(&b).ok())
-        .unwrap_or_default()
-        .clamped()
+    try_load_file().unwrap_or_default()
+}
+
+/// Dosyadan okur; dosya yoksa varsayilan, bozuksa (JSON hatasi) None.
+pub fn try_load_file() -> Option<Tuning> {
+    match std::fs::read(path()) {
+        Ok(b) => serde_json::from_slice::<Tuning>(&b).ok().map(Tuning::clamped),
+        Err(_) => Some(Tuning::default()),
+    }
 }
 
 /// Dosyaya yazar (engine). Okunakli JSON.
 pub fn save_file(t: &Tuning) -> Result<(), String> {
     let text = serde_json::to_string_pretty(&t.clamped()).map_err(|e| e.to_string())?;
-    std::fs::write(path(), text).map_err(|e| e.to_string())
+    // Oyun dosyayi saniyede bir okur: yarim yazilmis dosya gormesin
+    crate::paths::write_atomic(&path(), text.as_bytes()).map_err(|e| e.to_string())
 }
 
 static CURRENT: RwLock<Option<Tuning>> = RwLock::new(None);
@@ -182,8 +161,15 @@ pub fn reload_if_changed() -> bool {
     if let Ok(mut l) = LAST_MTIME.write() {
         *l = mtime;
     }
-    set(load_file());
-    true
+    // Elle duzenlerken bozulan dosya gecerli degerleri sifirlamaz: dosya
+    // duzelip yeniden kaydedilince okunur
+    match try_load_file() {
+        Some(t) => {
+            set(t);
+            true
+        }
+        None => false,
+    }
 }
 
 #[cfg(test)]
@@ -193,10 +179,22 @@ mod tests {
     #[test]
     fn every_field_has_a_value_and_sane_range() {
         let def = Tuning::default();
-        for field in &FIELDS {
+        for field in FIELDS {
             let v = def.value(field.key).expect(field.key);
             assert!(field.min <= v && v <= field.max, "{}", field.key);
             assert!(field.step > 0.0 && !field.label.is_empty() && !field.tip.is_empty());
+        }
+    }
+
+    #[test]
+    fn fields_cover_every_struct_field() {
+        // Yeni alan eklenip FIELDS'e (engine formu) eklenmeyi unutulmasin
+        let v = serde_json::to_value(Tuning::default()).unwrap();
+        let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+        assert_eq!(keys.len(), FIELDS.len());
+        for k in keys {
+            assert!(FIELDS.iter().any(|f| f.key == k), "FIELDS'te yok: {k}");
+            assert!(Tuning::default().value(k).is_some(), "value_mut'ta yok: {k}");
         }
     }
 

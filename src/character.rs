@@ -581,10 +581,19 @@ fn add_held_item(batch: &mut CubeBatch, id: u8, textures: &HashMap<(u8, u8), Tex
     let m = Mat4::IDENTITY;
     if is_tool_or_item(id) {
         let color = face_color(id, 1, 1.0, 1.0);
+        let head = Color::new(0.72, 0.53, 0.28, 1.0);
         if id == WOODEN_PICKAXE {
             // Sap ileri dogru, bas ustte
             batch.color_cube(&m, vec3(0.0, 0.0, 0.0), vec3(0.06, 0.06, 0.45), color);
-            batch.color_cube(&m, vec3(0.0, 0.04, 0.2), vec3(0.36, 0.07, 0.07), Color::new(0.72, 0.53, 0.28, 1.0));
+            batch.color_cube(&m, vec3(0.0, 0.04, 0.2), vec3(0.36, 0.07, 0.07), head);
+        } else if id == crate::blocks::WOODEN_AXE {
+            // Bas sapin ucunda tek yana
+            batch.color_cube(&m, vec3(0.0, 0.0, 0.0), vec3(0.06, 0.06, 0.45), color);
+            batch.color_cube(&m, vec3(0.08, 0.04, 0.17), vec3(0.14, 0.05, 0.16), head);
+        } else if id == crate::blocks::WOODEN_SHOVEL {
+            // Sapin ucunda yassi agiz
+            batch.color_cube(&m, vec3(0.0, 0.0, 0.0), vec3(0.05, 0.05, 0.42), color);
+            batch.color_cube(&m, vec3(0.0, 0.0, 0.26), vec3(0.14, 0.03, 0.14), head);
         } else {
             batch.color_cube(&m, Vec3::ZERO, vec3(0.06, 0.24, 0.28), color);
         }

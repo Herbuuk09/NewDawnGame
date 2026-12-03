@@ -132,6 +132,7 @@ impl Bench {
 
     /// t anindaki kamera: konum, yaw, pitch
     pub fn camera_at(&self, spawn: Vec3) -> (Vec3, f32, f32) {
+        let spawn = spawn + self.args.origin.map_or(Vec3::ZERO, |(x, z)| vec3(x, 0.0, z));
         if self.args.outline {
             // Test bloguna yakindan, ust-on-capraz: ust, -x ve -z yuzleri ve
             // cercevenin 9 kenari gorunur

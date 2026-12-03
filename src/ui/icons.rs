@@ -2,7 +2,7 @@
 use crate::survival::Stack;
 use crate::theme;
 use crate::world::face_color;
-use crate::{COAL, COAL_BLOCK, COAL_ORE, COOKED_MEAT, FURNACE, RAW_MEAT, WOODEN_PICKAXE};
+use crate::{BED, COAL, COAL_BLOCK, COAL_ORE, COOKED_MEAT, FURNACE, RAW_MEAT, WOODEN_AXE, WOODEN_PICKAXE, WOODEN_SHOVEL};
 use macroquad::prelude::*;
 
 /// Kucuk piksel dunya simgesi
@@ -115,6 +115,8 @@ pub fn item_icon_name(id: u8) -> Option<String> {
     match id {
         COAL => return Some("coal".into()),
         WOODEN_PICKAXE => return Some("wooden_pickaxe".into()),
+        WOODEN_AXE => return Some("wooden_axe".into()),
+        WOODEN_SHOVEL => return Some("wooden_shovel".into()),
         RAW_MEAT => return Some("raw_meat".into()),
         COOKED_MEAT => return Some("cooked_meat".into()),
         _ => {}
@@ -196,6 +198,24 @@ pub fn draw_item_glyph(id: u8, x: f32, y: f32, size: f32) {
             cell(1.0, 1.0, 1.0, 1.0, edge);
             cell(7.0, 5.0, 1.0, 1.0, edge);
         }
+        WOODEN_AXE | WOODEN_SHOVEL => {
+            let stick = Color::new(0.45, 0.30, 0.14, 1.0);
+            let head = Color::new(0.76, 0.56, 0.30, 1.0);
+            let edge = Color::new(0.36, 0.24, 0.11, 1.0);
+            for i in 0..6 {
+                cell(1.0 + i as f32, 6.0 - i as f32, 1.0, 1.0, stick);
+            }
+            if id == WOODEN_AXE {
+                // Bas: sapin ust ucunda yana acilan genis agiz
+                cell(4.0, 0.0, 3.0, 3.0, head);
+                cell(5.0, 3.0, 2.0, 1.0, head);
+                cell(7.0, 0.0, 1.0, 3.0, edge);
+            } else {
+                // Kurek: sapin ucunda yassi agiz
+                cell(5.0, 0.0, 3.0, 3.0, head);
+                cell(6.0, 0.0, 2.0, 1.0, edge);
+            }
+        }
         RAW_MEAT | COOKED_MEAT => {
             let (meat, light) = meat_colors(id == COOKED_MEAT);
             let bone = Color::new(0.93, 0.90, 0.82, 1.0);
@@ -216,6 +236,11 @@ pub fn draw_item_glyph(id: u8, x: f32, y: f32, size: f32) {
                     let c = Color::new(0.24, 0.24, 0.26, 1.0);
                     cell(2.0, 2.0, 1.0, 1.0, c);
                     cell(5.0, 4.0, 1.0, 1.0, c);
+                }
+                BED => {
+                    // Yastik ve ahsap ayaklar
+                    cell(1.0, 1.0, 6.0, 2.0, Color::new(0.94, 0.93, 0.90, 1.0));
+                    cell(0.0, 6.0, 8.0, 2.0, Color::new(0.55, 0.38, 0.18, 1.0));
                 }
                 FURNACE => {
                     cell(2.0, 4.0, 4.0, 3.0, Color::new(0.08, 0.07, 0.07, 1.0));
@@ -302,6 +327,14 @@ pub fn draw_stack_count(stack: Option<Stack>, x: f32, y: f32, size: f32) {
     let Some(s) = stack else {
         return;
     };
+    // Asinmis alet: altta dayaniklilik cubugu (yesilden kirmiziya)
+    if let Some(left) = s.durability_left() {
+        let (bx, bw, bh) = (x + size * 0.16, size * 0.68, (size * 0.07).max(2.0));
+        let by = y + size - size * 0.16;
+        draw_rectangle(bx, by, bw, bh, Color::new(0.0, 0.0, 0.0, 0.85));
+        let c = Color::new((1.0 - left) * 1.6, left * 1.2, 0.1, 1.0);
+        draw_rectangle(bx, by, (bw * left).max(1.0), bh * 0.6, c);
+    }
     if s.count > 1 {
         let count = s.count.to_string();
         let fs = (size * 0.42).max(14.0);

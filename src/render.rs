@@ -146,7 +146,10 @@ impl ChunkRenderer {
         }
     }
 
-    /// Mesh'leri sahne hedefine hemen cizer. `clear_background`'dan SONRA,
+    /// Mesh'leri sahne hedefine hemen cizer. `view_proj` cizim kokune
+    /// (`rel`) gore kameradir: mesh kokleri `rel` cikarilarak yuklenir, boylece
+    /// uzak koordinatlarda (100 bin, milyon) da GPU kucuk sayilarla calisir
+    /// (32 bit kayan noktada titreme / ic ice gecme olmaz). `clear_background`'dan SONRA,
     /// macroquad ile cizilen diger 3B seylerden (esyalar, oyuncular) ONCE
     /// cagrilmali: onlar karenin sonunda ayni derinlik tamponuyla cizilir.
     pub fn draw(
@@ -154,6 +157,7 @@ impl ChunkRenderer {
         pass: Option<miniquad::RenderPass>,
         size: (u32, u32),
         view_proj: Mat4,
+        rel: Vec3,
         atlas: &BlockAtlas,
         opaque: &[DrawItem],
         water: &[DrawItem],
@@ -203,7 +207,8 @@ impl ChunkRenderer {
                 };
                 ctx.apply_bindings_from_slice(&[buffers.0], buffers.1, &[tex]);
                 // [World-RAM] vertex konumlari mesh kokune gore
-                let o = first.mesh.origin;
+                // Kokler tam sayi (16'nin katlari), `rel` de tam sayi: fark kayipsiz
+                let o = [first.mesh.origin[0] - rel.x, first.mesh.origin[1] - rel.y, first.mesh.origin[2] - rel.z];
                 if self.origin_loc >= 0 && is_gl {
                     // Ayni program bagli: sadece Origin (matris ve Inset degismez)
                     unsafe { miniquad::gl::glUniform4f(self.origin_loc, o[0], o[1], o[2], 0.0) };

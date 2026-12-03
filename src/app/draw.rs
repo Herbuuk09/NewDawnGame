@@ -150,6 +150,11 @@ impl App {
         let view = f.camera;
         let camera_position = view.position;
         let (target_w, target_h) = gfx.scene_target.size();
+        // Cizim koku: kameraya yakin tam sayi nokta. Her sey bu koke gore
+        // (kucuk sayilarla) cizilir; mutlak koordinatlar 100 bin / milyona
+        // cikinca 32 bit hassasiyet bitiyor, dunya ve karakter titreyip ic
+        // ice giriyordu.
+        let rel = vec3(camera_position.x.floor(), 0.0, camera_position.z.floor());
         let camera = Camera3D {
             position: camera_position,
             target: view.target,
@@ -166,7 +171,22 @@ impl App {
             },
             ..Default::default()
         };
-        set_camera(&camera);
+        let render_camera = Camera3D {
+            position: camera_position - rel,
+            target: view.target - rel,
+            up: camera.up,
+            fovy: camera.fovy,
+            aspect: camera.aspect,
+            z_near: camera.z_near,
+            z_far: camera.z_far,
+            ..Default::default()
+        };
+        set_camera(&render_camera);
+        // macroquad ile cizilenler (oyuncular, hayvanlar, esyalar, parcaciklar,
+        // secim kutusu) mutlak konumla verilir; model matrisi koku cikarir
+        unsafe {
+            get_internal_gl().quad_gl.push_model_matrix(Mat4::from_translation(-rel));
+        }
         gfx.scene_target.bind();
         clear_background(daytime::sky_color(g.world.time_of_day));
         let occlusion_started = Instant::now();
@@ -192,6 +212,7 @@ impl App {
             gfx.scene_target.pass(),
             gfx.scene_target.size(),
             gfx.view_proj,
+            (render_camera.matrix(), rel),
             camera_position,
             f.chunk,
             f.radius,
@@ -245,10 +266,7 @@ impl App {
             // Kirma ilerlemesi: blok giderek kararir
             // (--bench-shot outline: sabit ilerlemeyle hep cizilir)
             let progress = match g.breaking {
-                Some((cell, t)) if cell == hit => {
-                    let id = g.world.get(hit.0, hit.1, hit.2);
-                    Some((t / break_time(id, f.held)).clamp(0.0, 1.0))
-                }
+                Some((cell, p, _)) if cell == hit => Some(p.clamp(0.0, 1.0)),
                 _ if bench_outline => Some(bench::OUTLINE_BREAK_PROGRESS),
                 _ => None,
             };
@@ -262,13 +280,17 @@ impl App {
             }
         }
 
+        unsafe {
+            get_internal_gl().quad_gl.pop_model_matrix();
+        }
+
         // Birinci sahis: el (ve eldeki esya) her seyin onunde, yururken sallanir.
         // El, oyuncunun sectigi FOV'dan bagimsiz sabit bir acida cizilir (oyunlarda
         // "viewmodel FOV"): genis FOV'da kucuk ve kenara kacmis gorunmez.
         if view.draw_hand && !g.health.dead {
             let hand_camera = Camera3D {
-                position: f.eye,
-                target: f.eye + f.front,
+                position: f.eye - rel,
+                target: f.eye - rel + f.front,
                 up: Vec3::Y,
                 fovy: HAND_FOV.to_radians(),
                 aspect: Some(target_w.max(1) as f32 / target_h.max(1) as f32),
@@ -279,7 +301,7 @@ impl App {
             let scene_target = &gfx.scene_target;
             draw_first_person_hand(
                 hand_camera.matrix(),
-                f.eye,
+                f.eye - rel,
                 f.front,
                 &g.player_anim,
                 &Look::local(),

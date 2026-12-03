@@ -112,7 +112,7 @@ fn aimed_player(
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
-/// Bakilan hayvan: (id, uzaklik). Erim (ATTACK_REACH) icinde ve bakilan
+/// Bakilan hayvan: (id, uzaklik). Erim (blok erimi REACH) icinde ve bakilan
 /// bloktan (`block_dist`) yakin olanlarin en yakini. `boxes`: (id, kutu en
 /// kucuk, en buyuk kose).
 fn aimed_mob(
@@ -122,7 +122,8 @@ fn aimed_mob(
     block_dist: Option<f32>,
 ) -> Option<(u64, f32)> {
     let dir = front.normalize_or_zero();
-    let limit = block_dist.map_or(ATTACK_REACH, |b| b.min(ATTACK_REACH));
+    // Hayvana blok kadar uzaktan vurulur
+    let limit = block_dist.map_or(crate::world::REACH, |b| b.min(crate::world::REACH));
     boxes
         .filter_map(|(id, min, max)| ray_box(eye, dir, min, max).filter(|t| *t <= limit).map(|t| (id, t)))
         .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -200,19 +201,33 @@ impl App {
             None
         };
         let aimed = aimed.filter(|_| aimed_animal.is_none());
+        // Vurustan sonra sol tus birakilana kadar blok kirilmaz: hayvan olup /
+        // geri itilip nisandan cikinca basili tus arkasindaki (altindaki)
+        // blogu kirmaya baslamasin
+        if !is_mouse_button_down(MouseButton::Left) {
+            g.attack_latch = false;
+        }
         let held_now = g.inventory.selected_block(g.selected);
         if let Some((mob_id, _)) = aimed_animal {
             g.breaking = None;
             if is_mouse_button_pressed(MouseButton::Left) && g.attack_cooldown <= 0.0 {
                 g.attack_cooldown = protocol::CLIENT_ATTACK_INTERVAL;
+                g.attack_latch = true;
                 self.hit_mob_local(mob_id, held_now);
+                // Vurus da aleti asindirir
+                if !self.game.god_mode {
+                    self.game.inventory.wear_tool(self.game.selected);
+                }
             }
         }
+        let is_client = self.net.session.as_ref().is_some_and(|s| !s.is_host());
+        let mut bed_msg: Option<&str> = None;
         let g = &mut self.game;
         if let Some((target, _)) = aimed {
             g.breaking = None;
             if is_mouse_button_pressed(MouseButton::Left) && g.attack_cooldown <= 0.0 {
                 g.attack_cooldown = protocol::CLIENT_ATTACK_INTERVAL;
+                g.attack_latch = true;
                 if let Some(session) = self.net.session.as_mut() {
                     session.attack(target);
                 }
@@ -239,7 +254,7 @@ impl App {
         match (can_interact, f.target) {
             (true, Some((hit, prev))) => {
                 // Oyuncuya / hayvana bakarken sol tus blok kirmaz (vurus)
-                let fighting = aimed.is_some() || aimed_animal.is_some();
+                let fighting = aimed.is_some() || aimed_animal.is_some() || g.attack_latch;
                 let left_down = is_mouse_button_down(MouseButton::Left) && !fighting;
                 if g.god_mode {
                     // Tanri modu: aninda kirar, esya dusmez. Tiklayinca hemen,
@@ -251,18 +266,27 @@ impl App {
                         g.break_cooldown = HOLD_REPEAT;
                     }
                 } else if left_down && hit.1 > 0 && g.break_cooldown <= 0.0 {
-                    // Hayatta kalma: basili tutarak kirilir
+                    // Hayatta kalma: basili tutarak kirilir. Ilerleme 0..1;
+                    // baska blok ya da eldeki degisince bastan (kazmaya gecince
+                    // yarim kalan blok aninda kirilmasin). Kazma isteyen blok
+                    // elle hic ilerlemez.
                     let id = g.world.get(hit.0, hit.1, hit.2);
-                    let elapsed = match g.breaking {
-                        Some((cell, t)) if cell == hit => t + f.dt,
+                    let before = match g.breaking {
+                        Some((cell, p, tool)) if cell == hit && tool == held => p,
                         _ => 0.0,
                     };
-                    if elapsed >= break_time(id, held) {
+                    let time = break_time(id, held);
+                    let progress = if time.is_finite() { before + f.dt / time.max(0.001) } else { 0.0 };
+                    if progress >= 1.0 {
                         broke_block = Some((hit, id));
                         g.breaking = None;
                         g.break_cooldown = 0.15;
+                        // Alet her kirdigi blokta asinir; biterse kirilir
+                        if g.inventory.wear_tool(g.selected) {
+                            g.name_timer = 0.0;
+                        }
                     } else {
-                        g.breaking = Some((hit, elapsed));
+                        g.breaking = Some((hit, progress, held));
                     }
                 } else if !left_down {
                     g.breaking = None;
@@ -272,7 +296,24 @@ impl App {
                 // Basili tutulunca HOLD_REPEAT araliklarla koymaya devam eder
                 let right_held = is_mouse_button_down(MouseButton::Right) && g.place_cooldown <= 0.0;
                 let hit_id = g.world.get(hit.0, hit.1, hit.2);
-                if broke_block.is_none() && right_pressed && hit_id == FURNACE && !g.player.crouching {
+                if broke_block.is_none() && right_pressed && hit_id == BED && !g.player.crouching {
+                    // Yatak: dogus noktasi olur; geceyse sabah olur (istemci
+                    // saati degistiremez, host'unki gecer)
+                    let free = (1..=2).all(|dy| !is_solid(g.world.get(hit.0, hit.1 + dy, hit.2)));
+                    if free {
+                        // Ayak yatagin ustunde (blok ustu y + 0.5)
+                        g.spawn = vec3(hit.0 as f32, hit.1 as f32 + 0.5, hit.2 as f32);
+                        g.world.unsaved_changes = true;
+                        if !is_client && !crate::daytime::is_day(g.world.time_of_day) {
+                            g.world.time_of_day = crate::daytime::MORNING_HOUR;
+                            g.world.day += 1;
+                        }
+                        bed_msg = Some("[Sistem] Doğuş noktası yatağa ayarlandı");
+                    } else {
+                        bed_msg = Some("[Sistem] Yatağın üstü kapalı");
+                    }
+                    g.breaking = None;
+                } else if broke_block.is_none() && right_pressed && hit_id == FURNACE && !g.player.crouching {
                     // Firini ac (egilirken sag tik ise yanina blok koyar)
                     g.world.furnaces.entry(hit).or_default();
                     g.open_furnace = Some(hit);
@@ -281,7 +322,9 @@ impl App {
                     set_cursor_grab(false);
                     show_mouse(true);
                     self.skip_look = true;
-                } else if broke_block.is_none() && (right_pressed || (right_held && hit_id != FURNACE)) {
+                } else if broke_block.is_none()
+                    && (right_pressed || (right_held && hit_id != FURNACE && hit_id != BED))
+                {
                     // Konamasa da (oyuncunun icine vb.) her karede tekrar denenmesin
                     g.place_cooldown = HOLD_REPEAT;
                     let old = g.world.get(prev.0, prev.1, prev.2);
@@ -307,14 +350,11 @@ impl App {
                                     g.inventory.consume(g.selected);
                                 }
                                 placed_block = Some((prev, place_id));
-                                // Yonlu blok (firin gibi): ON yuzu koyana baksin
-                                let rot = if crate::resource_packs::is_oriented(place_id) {
-                                    let rot = facing_rot_toward_viewer(f.front);
-                                    g.world.set_facing(prev.0, prev.1, prev.2, rot);
-                                    rot
-                                } else {
-                                    0
-                                };
+                                // Her blogun ON yuzu koyana baksin. Yon her blokta
+                                // saklanir; yanlari ayni bloklarda gorunmez (mesh
+                                // onlari birlestirir), paket on yuz verince gorunur.
+                                let rot = facing_rot_toward_viewer(f.front);
+                                g.world.set_facing(prev.0, prev.1, prev.2, rot);
                                 if let Some(session) = self.net.session.as_mut() {
                                     session.send_block(prev.0, prev.1, prev.2, place_id);
                                     if rot != 0 {
@@ -332,6 +372,9 @@ impl App {
         let fresh_click = is_mouse_button_pressed(MouseButton::Left) || is_mouse_button_pressed(MouseButton::Right);
         if !fresh_click && (placed_block.is_some() || (g.god_mode && broke_block.is_some())) && g.player_anim.swing() {
             g.swing_seq = g.swing_seq.wrapping_add(1);
+        }
+        if let Some(msg) = bed_msg {
+            self.chat.push(msg);
         }
 
         // Mod betikleri: blok koyma olayi
@@ -474,7 +517,8 @@ mod tests {
         let hit = aimed_mob(eye, east, [cow(4, 2.0)].into_iter(), None).unwrap();
         assert_eq!(hit.0, 4);
         assert!((hit.1 - 1.55).abs() < 1e-4);
-        assert!(aimed_mob(eye, east, [cow(4, 4.5)].into_iter(), None).is_none(), "erim disi");
+        assert!(aimed_mob(eye, east, [cow(4, 6.0)].into_iter(), None).is_some(), "blok erimi icinde");
+        assert!(aimed_mob(eye, east, [cow(4, 7.0)].into_iter(), None).is_none(), "erim disi");
         assert!(aimed_mob(eye, east, [cow(4, 2.0)].into_iter(), Some(1.0)).is_none(), "arada blok");
         assert_eq!(aimed_mob(eye, east, [cow(1, 3.0), cow(2, 1.5)].into_iter(), None).unwrap().0, 2);
         assert!(aimed_mob(eye, east, [cow(4, -2.0)].into_iter(), None).is_none(), "arkada");

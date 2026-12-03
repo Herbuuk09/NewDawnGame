@@ -6,11 +6,14 @@
 use super::*;
 use crate::mobs::GOD_DAMAGE;
 
-/// Oyuncunun vurus hasari: tahta kazmayla 2, elle 1; tanri modunda olum
+/// Oyuncunun vurus hasari: baltayla 3, kazma / kurekle 2, elle 1; tanri
+/// modunda olum
 pub fn mob_damage(held: Option<u8>, god: bool) -> i32 {
     if god {
         GOD_DAMAGE
-    } else if held == Some(WOODEN_PICKAXE) {
+    } else if held == Some(WOODEN_AXE) {
+        3
+    } else if held.is_some_and(is_tool) {
         2
     } else {
         1

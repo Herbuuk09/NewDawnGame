@@ -403,6 +403,25 @@ pub fn draw_hunger_bar(food: i32, eating: Option<f32>) {
     }
 }
 
+/// Nefes satiri (kafa suyun altindayken): tokluk satirinin ustunde,
+/// `full` dolu kabarcik (AIR_BUBBLES uzerinden)
+pub fn draw_air_bar(full: i32) {
+    let (x0, y, bx, step) = hunger_row_layout();
+    let y = y - bx - 4.0;
+    for i in 0..crate::survival::AIR_BUBBLES {
+        let cx = x0 + i as f32 * step + bx / 2.0;
+        let cy = y + bx / 2.0;
+        let r = bx * 0.36;
+        if i < full {
+            draw_circle(cx, cy, r + 1.5, theme::MAROON);
+            draw_circle(cx, cy, r, Color::new(0.45, 0.72, 0.95, 1.0));
+            draw_circle(cx - r * 0.35, cy - r * 0.35, r * 0.28, Color::new(1.0, 1.0, 1.0, 0.8));
+        } else {
+            draw_circle_lines(cx, cy, r, 1.5, Color::new(0.45, 0.72, 0.95, 0.35));
+        }
+    }
+}
+
 /// Fare ustundeki yuvanin ortusu
 pub(super) fn draw_slot_hover(x: f32, y: f32, size: f32) {
     if !theme::draw_skin("slot_hover", x, y, size, size) {
