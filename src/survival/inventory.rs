@@ -1,6 +1,6 @@
 // Envanter: yiginlar (Stack), oyuncu envanteri ve yuva tiklama mantigi.
 use super::{
-    item_group, known_item, max_stack, slot_accepts, tool_durability, Recipe, HOTBAR_GROUPS, HOTBAR_SLOTS,
+    item_group, known_item, max_stack, slot_accepts, tool_durability, HOTBAR_GROUPS, HOTBAR_SLOTS,
     INVENTORY_LAYOUT, INVENTORY_SLOTS,
 };
 use serde::{Deserialize, Serialize};
@@ -204,24 +204,6 @@ impl Inventory {
         self.slots.iter().flatten().filter(|s| s.id == id).map(|s| s.count).sum()
     }
 
-    /// Bu kadar esya (envanterde) yer acar mi? Silinecek girdiler hesaba katilir.
-    fn room_for(&self, id: u8, freed_slot: bool) -> u32 {
-        let max = max_stack(id);
-        let mut room = 0;
-        for (i, s) in self.slots.iter().enumerate() {
-            room += match s {
-                None if slot_accepts(i, id) => max,
-                None => 0,
-                Some(s) if s.id == id => max.saturating_sub(s.count),
-                _ => 0,
-            };
-        }
-        if freed_slot {
-            room += max;
-        }
-        room
-    }
-
     /// Envanterden bu esyadan `count` tane siler (en sondaki yuvalardan baslar)
     pub fn remove(&mut self, id: u8, mut count: u32) {
         for slot in self.slots.iter_mut().rev() {
@@ -239,37 +221,6 @@ impl Inventory {
                 }
             }
         }
-    }
-
-    /// Tarif yapilabilir mi? (malzeme var ve sonuc envantere sigiyor)
-    pub fn can_craft(&self, r: &Recipe) -> bool {
-        let have = self.count_of(r.input.0);
-        if have < r.input.1 {
-            return false;
-        }
-        // Malzeme bir yuvayi tamamen bosaltiyorsa o yuva da sonuca kalir
-        let frees = self
-            .slots
-            .iter()
-            .flatten()
-            .any(|s| s.id == r.input.0 && s.count <= r.input.1);
-        self.room_for(r.output.0, frees) >= r.output.1
-    }
-
-    /// Tarifi bir kez uygular; basariliysa true
-    pub fn craft(&mut self, r: &Recipe) -> bool {
-        if !self.can_craft(r) {
-            return false;
-        }
-        self.remove(r.input.0, r.input.1);
-        let left = self.add(r.output.0, r.output.1);
-        if left > 0 {
-            // Olmamali (can_craft kontrol etti); yine de esya kaybolmasin
-            self.add(r.input.0, r.input.1);
-            self.remove(r.output.0, r.output.1 - left);
-            return false;
-        }
-        true
     }
 
     pub fn selected_block(&self, slot: usize) -> Option<u8> {
@@ -524,8 +475,7 @@ impl Inventory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::survival::recipes;
-    use crate::{COAL, COAL_BLOCK, DIRT, FURNACE, PLANKS, STONE, WOOD, WOODEN_PICKAXE};
+    use crate::{COAL, DIRT, STONE, WOOD, WOODEN_PICKAXE};
 
     fn st(id: u8, count: u32) -> Option<Stack> {
         Some(Stack::new(id, count))
@@ -643,31 +593,6 @@ mod tests {
         assert_eq!(inv.cursor, None);
         inv.consume(11);
         assert_eq!(inv.slots[11], None);
-    }
-
-    #[test]
-    fn crafting_pickaxe_and_furnace() {
-        let mut inv = Inventory::new();
-        inv.add(WOOD, 2);
-        assert!(inv.craft(&recipes()[0]));
-        assert!(inv.craft(&recipes()[0]));
-        assert!(!inv.craft(&recipes()[0]));
-        assert_eq!(inv.count_of(PLANKS), 8);
-        assert!(inv.craft(&recipes()[1]));
-        assert_eq!(inv.count_of(PLANKS), 3);
-        assert_eq!(inv.count_of(WOODEN_PICKAXE), 1);
-        // Kazmalar yigilmaz
-        inv.add(WOODEN_PICKAXE, 1);
-        assert_eq!(inv.slots.iter().flatten().filter(|s| s.id == WOODEN_PICKAXE).count(), 2);
-        inv.add(STONE, 8);
-        assert!(inv.craft(&recipes()[5]));
-        assert_eq!(inv.count_of(FURNACE), 1);
-        assert_eq!(inv.count_of(STONE), 0);
-        inv.add(COAL, 9);
-        assert!(inv.craft(&recipes()[6]));
-        assert_eq!((inv.count_of(COAL), inv.count_of(COAL_BLOCK)), (0, 1));
-        assert!(inv.craft(&recipes()[7]));
-        assert_eq!((inv.count_of(COAL), inv.count_of(COAL_BLOCK)), (9, 0));
     }
 
     #[test]

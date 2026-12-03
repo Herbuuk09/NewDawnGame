@@ -82,6 +82,11 @@ pub struct Chunk {
     /// Her blok degisikliginde artar; eski arka plan sonuclarini ayiklamak icin.
     pub version: u32,
     pub mesh_pending: bool,
+    /// Son tam detay mesh'indeki isik (16 x 16 x yukseklik; bkz. light).
+    /// Hayvan / oyuncu / esya cizimi kendi hucresinin isigini buradan alir.
+    pub light: Vec<u8>,
+    /// Ayri cizilen bloklar (mesale, kapi; son tam detay mesh'inden)
+    pub specials: Vec<Cell>,
 }
 
 impl Chunk {
@@ -91,6 +96,8 @@ impl Chunk {
             blocks,
             max_y,
             min_solid,
+            light: Vec::new(),
+            specials: Vec::new(),
             mesh: None,
             mesh_lod: NO_MESH,
             dirty: true,
@@ -105,6 +112,8 @@ impl Chunk {
             blocks: Vec::new(),
             max_y: CH - 1,
             min_solid: -1,
+            light: Vec::new(),
+            specials: Vec::new(),
             mesh: None,
             mesh_lod: NO_MESH,
             dirty: true,
@@ -170,6 +179,8 @@ pub struct World {
     pub changed: bool,
     /// Dunyadaki firinlarin icerigi (konum -> firin)
     pub furnaces: FastMap<Cell, survival::Furnace>,
+    /// Sandiklarin icerigi (kayitla birlikte; agda Msg::Chest ile eslenir)
+    pub chests: FastMap<Cell, survival::Chest>,
     /// Safak Saati (0..20), dunya ile birlikte kaydedilir
     pub time_of_day: f32,
     /// Dunyada gecen gun sayisi (1'den baslar)
@@ -257,6 +268,7 @@ impl World {
             unsaved_changes: false,
             changed: true,
             furnaces: FastMap::default(),
+            chests: FastMap::default(),
             time_of_day: daytime::START_HOUR,
             day: 1,
             uploads: Vec::new(),
@@ -330,6 +342,23 @@ impl World {
         }
     }
 
+    /// Hucrenin isigi (light::pack bicimi). Isigi henuz hesaplanmamis ya da
+    /// yuklenmemis yer acik gokyuzu sayilir.
+    pub fn light_at(&self, x: i32, y: i32, z: i32) -> u8 {
+        if y >= CH {
+            return super::light::pack(15, 0);
+        }
+        if y < 0 {
+            return 0;
+        }
+        match self.chunks.get(&(x.div_euclid(16), z.div_euclid(16))) {
+            Some(c) if !c.light.is_empty() => {
+                *c.light.get(idx(x.rem_euclid(16), y, z.rem_euclid(16))).unwrap_or(&super::light::pack(15, 0))
+            }
+            _ => super::light::pack(15, 0),
+        }
+    }
+
     pub fn get(&self, x: i32, y: i32, z: i32) -> u8 {
         if y < 0 {
             return STONE;
@@ -390,17 +419,15 @@ impl World {
                 }
                 self.unsaved_changes = true;
                 self.changed = true;
-                if lx == 0 {
-                    self.touch_neighbor(key.0 - 1, key.1);
-                }
-                if lx == 15 {
-                    self.touch_neighbor(key.0 + 1, key.1);
-                }
-                if lz == 0 {
-                    self.touch_neighbor(key.0, key.1 - 1);
-                }
-                if lz == 15 {
-                    self.touch_neighbor(key.0, key.1 + 1);
+                // Isik 15 blok yayilir: cevredeki 8 chunk da yeniden mesh'lenir
+                // (kenar yuzleri icin dort komsu zaten gerekiyordu)
+                let _ = (lx, lz);
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        if (dx, dz) != (0, 0) {
+                            self.touch_neighbor(key.0 + dx, key.1 + dz);
+                        }
+                    }
                 }
                 return;
             }
@@ -436,31 +463,48 @@ impl World {
         self.chunks.get(&(cx, cz)).map_or(false, Chunk::is_full)
     }
 
-    /// Chunk + 1 blokluk komsu kenarlari (18 x yukseklik x 18). Tam detay mesh'i
-    /// bunu kullanir; boylece mesh uretimi dunyaya erismeden arka planda yapilabilir.
-    /// Yukseklik = merkez chunk'in en yuksek dolu blogu + 1: daha yukarida merkezde
-    /// yuz yok (ustu hava sayilir, bkz. mesh::Volume). 512'lik dunyada da normal
-    /// arazi ~64 katman kopyalar.
+    /// Chunk ve cevresindeki 8 chunk (PAD x yukseklik x PAD; bkz. pidx). Tam
+    /// detay mesh'i ve isik bunu kullanir; boylece mesh uretimi dunyaya
+    /// erismeden arka planda yapilabilir. Isik 15 blok yayildigi icin komsu
+    /// chunk'lar tamamen alinir (bkz. light::LIGHT_PAD). Dort kenar komsusu
+    /// yuklu olmali; kose komsusu yoksa yerine tas (karanlik) konur.
+    /// Yukseklik = 3x3 chunk'in en yuksek dolu blogu + 1 (ustu hava).
     pub fn padded_volume(&self, cx: i32, cz: i32) -> Option<Vec<u8>> {
-        let center = self.chunks.get(&(cx, cz)).filter(|c| c.is_full())?;
-        let east = self.chunks.get(&(cx + 1, cz)).filter(|c| c.is_full())?;
-        let west = self.chunks.get(&(cx - 1, cz)).filter(|c| c.is_full())?;
-        let south = self.chunks.get(&(cx, cz + 1)).filter(|c| c.is_full())?;
-        let north = self.chunks.get(&(cx, cz - 1)).filter(|c| c.is_full())?;
-        let height = (center.max_y + 1).clamp(1, chunk_height(&center.blocks));
-        let at = |c: &Chunk, i: usize| *c.blocks.get(i).unwrap_or(&AIR);
-        let mut vol = vec![STONE; (PAD * height * PAD) as usize];
-        for y in 0..height {
-            for z in 0..16 {
-                let src = idx(0, y, z);
-                let dst = pidx(0, y, z);
-                vol[dst..dst + 16].copy_from_slice(&center.blocks[src..src + 16]);
-                vol[pidx(-1, y, z)] = at(west, idx(15, y, z));
-                vol[pidx(16, y, z)] = at(east, idx(0, y, z));
+        let get = |dx: i32, dz: i32| self.chunks.get(&(cx + dx, cz + dz)).filter(|c| c.is_full());
+        get(0, 0)?;
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            get(dx, dz)?;
+        }
+        let mut height = 1;
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if let Some(c) = get(dx, dz) {
+                    height = height.max((c.max_y + 1).clamp(1, chunk_height(&c.blocks)));
+                }
             }
-            for x in 0..16 {
-                vol[pidx(x, y, -1)] = at(north, idx(x, y, 15));
-                vol[pidx(x, y, 16)] = at(south, idx(x, y, 0));
+        }
+        let mut vol = vec![STONE; (PAD * height * PAD) as usize];
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let chunk = get(dx, dz);
+                for y in 0..height {
+                    for z in 0..16 {
+                        let dst = pidx(dx * 16, y, dz * 16 + z);
+                        let row = &mut vol[dst..dst + 16];
+                        match chunk {
+                            Some(c) => {
+                                let src = idx(0, y, z);
+                                match c.blocks.get(src..src + 16) {
+                                    Some(s) => row.copy_from_slice(s),
+                                    None => row.fill(AIR),
+                                }
+                            }
+                            // Yuklenmemis kose komsusu: arazi hizasinin ustu hava
+                            None if y >= GEN_HEIGHT => row.fill(AIR),
+                            None => {}
+                        }
+                    }
+                }
             }
         }
         Some(vol)
@@ -501,6 +545,9 @@ impl World {
         let Some(c) = self.chunks.get_mut(&(cx, cz)) else {
             return;
         };
+        let mut geometry = geometry;
+        c.light = std::mem::take(&mut geometry.light);
+        c.specials = std::mem::take(&mut geometry.specials);
         c.mesh = (!geometry.is_empty()).then(|| GpuMesh::new(geometry));
         c.mesh_lod = lod;
         c.dirty = false;

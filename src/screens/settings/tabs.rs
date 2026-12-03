@@ -384,11 +384,12 @@ impl SettingsScreen {
             "Eğilme",
             "Koşma",
             "Eşya atma",
+            "Etkileşim",
         ];
         let cw = 250.0;
         let cg = 20.0;
         let cx = (screen_width() - (cw * 2.0 + cg)) / 2.0;
-        // 8 dugme: 4 satir x 2 sutun
+        // Dugmeler: 2 sutun
         for action in 0..control_names.len() {
             let col = action % 2;
             let row = action / 2;
@@ -548,6 +549,20 @@ impl SettingsScreen {
             settings.font = choices[next].0.clone();
             crate::theme::set_ui_font(&settings.font);
             settings.request_save();
+        }
+        // Vinyet: ekran kenarlarinin kararmasi (yuzde)
+        let vig_y = font_y + 72.0;
+        hover.track(mouse, px, vig_y, panel_w, 62.0, tips::VIGNETTE);
+        let mut vig = settings.vignette;
+        let mut vig_dragging = self.dragging_slider == Some(6);
+        if slider("Vinyet (%)", px, vig_y, panel_w, 0.0, 100.0, &mut vig, mouse, &mut vig_dragging) {
+            settings.vignette = vig.round();
+            settings.request_save();
+        }
+        if vig_dragging {
+            self.dragging_slider = Some(6);
+        } else if self.dragging_slider == Some(6) {
+            self.dragging_slider = None;
         }
     }
 

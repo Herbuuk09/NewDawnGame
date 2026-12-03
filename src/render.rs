@@ -13,6 +13,8 @@ const CHUNK_VERTEX: &str = r#"#version 100
 // [World-RAM] 8 bayt, dort 16 bit alan (bkz. render/mesh.rs ChunkVertex):
 // x | golge << 11 | su << 13, y | sutun << 11, z | satir << 11, (u+128) | (v+128) << 8
 attribute vec4 position;
+// Isik: x gokyuzu 0..15, y blok (mesale) 0..15
+attribute vec4 light;
 
 varying mediump vec2 uv;
 varying mediump vec2 cell;
@@ -23,6 +25,10 @@ uniform mat4 Projection;
 uniform vec4 Origin;
 // x: doku kenar payi, y: atlas hucre boyu (1 / izgara)
 uniform mediump vec4 Inset;
+// x: gun isigi 0..1, y: en karanlik, z: egri, w: saydamlik kesmesi
+uniform mediump vec4 Light;
+// rgb: mesale rengi, a: mesale gucu
+uniform mediump vec4 LightColor;
 
 void main() {
     // [World-RAM] alanlari ayir (2'nin kuvvetleriyle: tam sayi, kayipsiz)
@@ -36,7 +42,14 @@ void main() {
     gl_Position = Projection * vec4(world, 1);
     // Golge tablosu: render/mesh.rs SHADES ile ayni sira
     float shade = si < 0.5 ? 255.0 : (si < 1.5 ? 128.0 : (si < 2.5 ? 204.0 : 166.0));
-    color = vec4(shade, shade, shade, 255.0) / 255.0;
+    // Isik (bkz. world::light ve character::light_tint ile ayni formul)
+    float sky = light.x / 15.0 * Light.x;
+    float blk = light.y / 15.0 * LightColor.a;
+    float l = max(sky, blk);
+    float bright = Light.y + (1.0 - Light.y) * pow(l, Light.z);
+    float warm = clamp((blk - sky) * 2.0, 0.0, 1.0);
+    vec3 tint = mix(vec3(1.0), LightColor.rgb, warm);
+    color = vec4(tint * (shade / 255.0 * bright), 1.0);
     float v8 = floor(position.w * (1.0 / 256.0));
     uv = vec2(position.w - v8 * 256.0, v8) - 128.0;
     cell = hi.yz * Inset.y;
@@ -49,6 +62,7 @@ varying lowp vec4 color;
 
 uniform sampler2D Texture;
 uniform mediump vec4 Inset;
+uniform mediump vec4 Light;
 
 void main() {
     // Birlestirilmis (greedy) yuzlerde doku tekrar etsin: atlas icinde fract.
@@ -60,6 +74,8 @@ void main() {
     // BlockAtlas::shader_inset; mipmap kapaliyken 1 ve 0, eskisiyle ayni).
     gl_FragColor = color * ATLAS_SAMPLE(Texture, cell + (Inset.w + t * Inset.z) * Inset.y,
         uv * (Inset.z * Inset.y));
+    // Cam gibi delikli dokular: saydam pikseller cizilmez (su gecisinde 0)
+    if (gl_FragColor.a < Light.w) discard;
 }"#;
 
 #[repr(C)]
@@ -68,6 +84,48 @@ struct ChunkUniforms {
     inset: Vec4,
     /// [World-RAM] mesh kokeni
     origin: Vec4,
+    light: Vec4,
+    light_color: Vec4,
+}
+
+/// Sahnenin isik ayarlari (her kare; bkz. app/draw.rs)
+#[derive(Clone, Copy, Debug)]
+pub struct SceneLight {
+    /// Gun isigi (gokyuzu isiginin carpani) 0..1; gece ay isigi kadar
+    pub daylight: f32,
+    /// En karanlik (isiksiz yerin parlakligi)
+    pub min: f32,
+    /// Parlaklik egrisi (1 dogrusal; buyudukce karanlik koyulasir)
+    pub curve: f32,
+    /// Mesale isiginin rengi
+    pub torch_color: [f32; 3],
+    /// Mesale isiginin gucu
+    pub torch: f32,
+}
+
+impl SceneLight {
+    /// Isik seviyelerinden parlaklik ve renk (shader ile ayni formul): hayvan,
+    /// oyuncu, esya, mesale / kapi gibi ayri cizilenler icin
+    pub fn tint(&self, sky: u8, block: u8) -> Color {
+        let s = sky as f32 / 15.0 * self.daylight;
+        let b = block as f32 / 15.0 * self.torch;
+        let l = s.max(b);
+        let bright = self.min + (1.0 - self.min) * l.powf(self.curve);
+        let warm = ((b - s) * 2.0).clamp(0.0, 1.0);
+        let mix = |c: f32| 1.0 + (c - 1.0) * warm;
+        Color::new(
+            mix(self.torch_color[0]) * bright,
+            mix(self.torch_color[1]) * bright,
+            mix(self.torch_color[2]) * bright,
+            1.0,
+        )
+    }
+}
+
+impl Default for SceneLight {
+    fn default() -> Self {
+        SceneLight { daylight: 1.0, min: 0.08, curve: 1.6, torch_color: [1.0, 0.86, 0.62], torch: 1.0 }
+    }
 }
 
 /// Chunk mesh'lerini kendi pipeline'i ile, macroquad'in toplu cizicisini
@@ -96,6 +154,8 @@ impl ChunkRenderer {
                     UniformDesc::new("Projection", UniformType::Mat4),
                     UniformDesc::new("Inset", UniformType::Float4),
                     UniformDesc::new("Origin", UniformType::Float4), // [World-RAM]
+                    UniformDesc::new("Light", UniformType::Float4),
+                    UniformDesc::new("LightColor", UniformType::Float4),
                 ],
             },
         })
@@ -103,6 +163,7 @@ impl ChunkRenderer {
         // [World-RAM] ChunkVertex ile ayni boyut (8 bayt)
         let attributes = [
             VertexAttribute::new("position", VertexFormat::Short4),
+            VertexAttribute::new("light", VertexFormat::Byte4),
         ];
         let blend = Some(BlendState::new(
             Equation::Add,
@@ -161,6 +222,7 @@ impl ChunkRenderer {
         atlas: &BlockAtlas,
         opaque: &[DrawItem],
         water: &[DrawItem],
+        light: &SceneLight,
     ) {
         let mut gl = unsafe { get_internal_gl() };
         // Daha once siraya alinmis macroquad cizimleri once islensin
@@ -177,6 +239,8 @@ impl ChunkRenderer {
             projection: view_proj,
             // MIPMAP (Dev-A): z/w = dokunun yuvadaki boyu / kenar boslugu
             inset: atlas.shader_inset(),
+            light: vec4(light.daylight, light.min, light.curve, 0.5),
+            light_color: vec4(light.torch_color[0], light.torch_color[1], light.torch_color[2], light.torch),
         };
         let tex = atlas.texture.raw_miniquad_id();
         let is_gl = matches!(ctx.info().backend, miniquad::Backend::OpenGl);
@@ -192,6 +256,8 @@ impl ChunkRenderer {
             if is_water && is_gl {
                 unsafe { miniquad::gl::glDepthMask(0) };
             }
+            // Saydamlik kesmesi: opakta delikli doku (cam), suda yok
+            uniforms.light.w = if is_water { 0.0 } else { 0.5 };
             ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
             // Ayni mesh'in araliklari arka arkaya: tampon sadece degisince baglanir.
             // NOT: mesh basina kendi VAO'su (glBindVertexArray) denendi; NVIDIA

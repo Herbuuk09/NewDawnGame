@@ -252,7 +252,9 @@ impl App {
             // Olcum (--bench-shot inventory): fare konumlanamaz; onizlemenin
             // sag ustune bakiyormus gibi yapilir (fareye bakma etkisi gorunsun)
             let mouse = match &self.bench {
-                Some(b) if b.shot() == bench::BenchShot::Inventory => bench_preview_mouse(),
+                Some(b) if matches!(b.shot(), bench::BenchShot::Inventory | bench::BenchShot::Chest | bench::BenchShot::Table) => {
+                    bench_preview_mouse()
+                }
                 _ => f.mouse,
             };
             // Surukleyerek dagitma: fare birakilmadan sonuc canli gorunur
@@ -268,6 +270,8 @@ impl App {
                 mouse,
                 f.inventory_panel,
                 g.open_furnace.and_then(|c| g.world.furnaces.get(&c)),
+                Some(&g.craft_grid),
+                g.open_chest.and_then(|c| g.world.chests.get(&c)),
                 PlayerStats {
                     hp: g.health.hp,
                     xp: g.xp,
@@ -438,9 +442,9 @@ impl App {
         // Acik ekranlar kapanir; eldeki yigin envantere doner. Sigmayan kisim
         // elde kalir: kayda o da yazilir (to_saved), yuklenince geri gelir.
         let g = &mut self.game;
+        g.close_containers(self.net.session.as_mut());
         g.inventory.cursor = g.inventory.return_cursor();
         g.inventory_open = false;
-        g.open_furnace = None;
         g.inv_drag = None;
         self.set_map_open(false);
         self.chat.close();

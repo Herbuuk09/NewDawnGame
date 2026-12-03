@@ -149,6 +149,10 @@ impl ClientState {
             }
             Msg::Heartbeat => {}
             Msg::Facing(list) => events.push(NetEvent::Facing(sanitize_facings(list))),
+            Msg::Chest { pos, slots } if crate::protocol::valid_block_y(pos.1) => {
+                let slots = crate::protocol::sanitize_chest(slots, |id| crate::survival::known_item(id));
+                events.push(NetEvent::Chest { pos, slots });
+            }
             Msg::Time { hour, day } => {
                 if valid_clock(hour) {
                     events.push(NetEvent::Time { hour, day });

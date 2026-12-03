@@ -55,6 +55,8 @@ pub struct BenchArgs {
     /// `--bench-origin X Z`: olcum dunyasi bu koordinatlarda (uzak koordinat
     /// hassasiyeti kontrolu, ornegin 1000000 1000000)
     pub origin: Option<(f32, f32)>,
+    /// `--bench-hour H`: oyun saati sabit (isik / gece kontrolu)
+    pub hour: Option<f32>,
     /// `--bench-shot-at <sn>`: ekran goruntusunun alinacagi saniye (uzak arazinin
     /// yuklenmesini beklemek icin; varsayilan isinma icinde)
     pub shot_at: Option<f32>,
@@ -78,6 +80,10 @@ pub enum BenchShot {
     Front,
     /// Dunyanin ustunde Ayarlar ekrani; sahte fare VSync dugmesinde (ipucu gorunur)
     Settings,
+    /// Acik sandik (ornek esyalarla)
+    Chest,
+    /// Acik calisma masasi (izgarada kazma tarifi)
+    Table,
 }
 
 impl BenchShot {
@@ -88,6 +94,8 @@ impl BenchShot {
             "back" => Some(BenchShot::Back),
             "front" => Some(BenchShot::Front),
             "settings" => Some(BenchShot::Settings),
+            "chest" => Some(BenchShot::Chest),
+            "table" => Some(BenchShot::Table),
             _ => None,
         }
     }
@@ -115,6 +123,7 @@ pub fn launch_args() -> &'static LaunchArgs {
             shot_at: None,
             max: false,
             origin: None,
+            hour: None,
         };
         let mut it = std::env::args().skip(1);
         while let Some(arg) = it.next() {
@@ -160,6 +169,7 @@ pub fn launch_args() -> &'static LaunchArgs {
                     bench.origin = x.zip(z);
                 }
                 "--bench-structure" => bench.structure = true,
+                "--bench-hour" => bench.hour = it.next().and_then(|v| v.parse::<f32>().ok()).filter(|h| h.is_finite()),
                 "--bench-survival" => bench.survival = true,
                 "--bench-max" => bench.max = true,
                 "--bench-shot-at" => bench.shot_at = it.next().and_then(|v| v.parse::<f32>().ok()),

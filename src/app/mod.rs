@@ -32,6 +32,7 @@ mod mobs;
 mod net;
 mod screens;
 mod scripts;
+mod sky;
 mod voice_chat;
 
 pub use loading::{resolve_seed, start_world, PendingLoad};
@@ -149,6 +150,14 @@ pub struct Game {
     pub last_pickup: Option<(usize, f64)>,
     /// Envanter ekrani bir firin icin acildiysa firinin konumu
     pub open_furnace: Option<Cell>,
+    /// Acik sandik
+    pub open_chest: Option<Cell>,
+    /// Acik calisma masasi (3x3 izgara)
+    pub open_table: Option<Cell>,
+    /// Uretim izgarasi (envanterde 2x2, masada 3x3); kapaninca bosalir
+    pub craft_grid: CraftGrid,
+    /// Bu karede E ile pencere kapandi: E bakilan blogu acmasin
+    pub interact_lock: bool,
     pub dropped: DroppedItems,
     pub particles: Particles,
     /// (kirilan blok, ilerleme 0..1, baslarken eldeki). Eldeki degisince
@@ -199,6 +208,10 @@ impl Game {
             inv_drag: None,
             last_pickup: None,
             open_furnace: None,
+            open_chest: None,
+            open_table: None,
+            craft_grid: CraftGrid::new(2),
+            interact_lock: false,
             dropped: DroppedItems::new(),
             particles: Particles::new(),
             breaking: None,
@@ -294,6 +307,10 @@ impl Game {
         }
         let cell = (x, y, z);
         let mut spilled = Vec::new();
+        // Sandik agla eslenir: kiran oyuncu sacar, digerleri kaydi siler
+        if id != CHEST && self.world.chests.remove(&cell).is_some() {
+            self.world.unsaved_changes = true;
+        }
         if id != FURNACE {
             if let Some(mut f) = self.world.furnaces.remove(&cell) {
                 spilled = f.drain();
@@ -305,6 +322,21 @@ impl Game {
             self.world.furnaces.entry(cell).or_default();
         }
         spilled
+    }
+
+    /// Acik ekran (firin, sandik, masa) kapanir: uretim izgarasindakiler ve
+    /// eldeki yigin envantere doner, sigmayan yere duser.
+    pub fn close_containers(&mut self, mut session: Option<&mut MultiplayerSession>) {
+        self.open_furnace = None;
+        self.open_chest = None;
+        self.open_table = None;
+        let at = self.player.pos + vec3(0.0, 1.2, 0.0);
+        for s in self.craft_grid.drain() {
+            if let Some(rest) = self.inventory.add_stack(s) {
+                spawn_drop(&mut self.dropped, session.as_deref_mut(), at, rest.id, rest.count, 3.0, 1.5);
+            }
+        }
+        self.craft_grid = CraftGrid::new(2);
     }
 
     /// Elde tutulan yigin envantere doner, sigmazsa yere duser
@@ -368,6 +400,8 @@ pub struct Gfx {
     /// Tepelerin arkasinda kalan chunk'lar (cizilmez)
     pub occlusion: OcclusionCache,
     pub chunk_renderer: ChunkRenderer,
+    /// Bu karenin isik ayarlari (gun isigi, mesale; bkz. draw_scene)
+    pub scene_light: crate::render::SceneLight,
     pub view_proj: Mat4,
     pub render_stats: RenderStats,
     pub diagnostics: Diagnostics,
@@ -486,6 +520,7 @@ impl App {
             scene_target: SceneTarget::new(),
             occlusion: OcclusionCache::new(),
             chunk_renderer: ChunkRenderer::new(),
+            scene_light: crate::render::SceneLight::default(),
             view_proj: Mat4::IDENTITY,
             render_stats: RenderStats::default(),
             diagnostics: Diagnostics::new(),
@@ -655,6 +690,9 @@ impl App {
         g.god_mode = false;
         g.inventory_open = false;
         g.open_furnace = None;
+        g.open_chest = None;
+        g.open_table = None;
+        g.craft_grid = CraftGrid::new(2);
         g.breaking = None;
         g.dropped.clear();
         g.particles.clear();

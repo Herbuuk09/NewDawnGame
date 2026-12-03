@@ -195,6 +195,9 @@ struct SaveMeta {
     /// Firinlarin icerigi (konum, firin)
     #[serde(default)]
     furnaces: Vec<([i32; 3], Furnace)>,
+    /// Sandiklarin icerigi (konum, sandik)
+    #[serde(default)]
+    chests: Vec<([i32; 3], crate::survival::Chest)>,
     /// Eski (24 saatlik) oyun saati; sadece okunur ve Safak Saati'ne cevrilir
     #[serde(default, skip_serializing)]
     time_of_day: Option<f32>,
@@ -704,6 +707,7 @@ fn build_meta(
             .iter()
             .map(|(c, f)| ([c.0, c.1, c.2], f.clone()))
             .collect(),
+        chests: world.chests.iter().map(|(c, ch)| ([c.0, c.1, c.2], ch.clone())).collect(),
         time_of_day: None,
         clock: Some(world.time_of_day),
         day: world.day,
@@ -764,6 +768,7 @@ fn migrate_legacy(dir: &Path) -> Result<SaveMeta, String> {
         health: None,
         inventory: Vec::new(),
         furnaces: Vec::new(),
+        chests: Vec::new(),
         inventory_layout: 0,
         time_of_day: None,
         clock: None,
@@ -1089,6 +1094,9 @@ pub fn load_world(summary: &SaveSummary, player_name: &str) -> Result<LoadedWorl
     }
     for (p, f) in &meta.furnaces {
         world.furnaces.insert((p[0], p[1], p[2]), f.clone().sanitized());
+    }
+    for (p, c) in &meta.chests {
+        world.chests.insert((p[0], p[1], p[2]), c.clone().sanitized());
     }
     // Kesif haritasi (eski kayitlarda yok: bos harita)
     if let Ok(bytes) = std::fs::read(dir.join(MAP_FILE)) {

@@ -5,6 +5,29 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.19.0 ===
+
+Yeni
+- Isik sistemi: gokyuzu isigi yukaridan iner, kapali yerlere yayilarak azalir; magaralar ve kapali odalar karanliktir. Gece dunya kararir, mesale isigi geceleri de aydinlatir. Hayvanlar, oyuncular ve yerdeki esyalar bulundugu yerin isigini alir.
+- Mesale (komur ustte, cubuk altta: 4 mesale). Isik verir, icinden gecilir, bir blogun ustune konur.
+- Gunes ve Ay gokyuzunde dolasir.
+- Calisma masasi (2x2 tahta). Tariflerin cogu masada yapilir: masaya E ile acilan 3x3 uretim izgarasi. Envanterde 2x2 izgara var (tahta, cubuk, masa, mesale).
+- Aletler sekille yapilir: iki cubuk ust uste, ustlerine malzeme (kazma 3, balta 3, kurek 1). "Tarifler" dugmesi tarif kitabini acar; tarife tiklayinca malzemeler izgaraya dizilir.
+- Tas aletler (kiriktas) ve demir aletler (demir kulcesi): daha hizli kirar, daha dayaniklidir, daha cok vurur.
+- Demir cevheri (derinde, tas kazma ister); firinda demir kulcesi olur.
+- Tas kirilinca kiriktas duser; kiriktas firinda tasa doner.
+- Sandik (8 tahta): 27 yuva. Shift + tik ile sandik ve canta arasinda tasinir. Kirilinca icindekiler yere duser. Cok oyunculuda herkes ayni sandigi gorur.
+- Kapi (6 tahta: 3 kapi): iki blok yuksek, E ya da sag tikla acilir / kapanir. Acik kapidan gecilir.
+- Cam: kum firinda cam olur. Seffaf.
+- E (Etkilesim tusu, Ayarlar > Kontroller): bakilan firini / sandigi / masayi acar, kapiyi acar-kapatir. Acik pencereyi E ya da ESC kapatir.
+- Ayarlar > Grafik: Vinyet (%) ekranin kenarlarini karartir.
+
+Degisiklik
+- Uretim: eski tek tikla tarif listesi yerine izgara. Uretimden tecrube gelmez (komur / komur blogu ile sonsuz tecrube kapandi).
+- Yatak 3x2 tahtadan (masada), firin 8 kiriktastan.
+
+Not: Cok oyunculu protokol degisti; 0.19.0 eski surumlerle ayni oyuna giremez. Dunya uretimi demir cevheri ekledi: eski dunyalarda sadece yeni kesfedilen yerlerde demir cikar.
+
 === Pre-Alpha v0.18.0 ===
 
 Yeni

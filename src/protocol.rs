@@ -14,7 +14,7 @@ pub use mob_proto::*;
 /// Protokol degisince artir: eski surumle yeni surum birbirine baglanmaz
 /// (yanlis yorumlanan mesajlar yerine temiz bir "baglanamadi" olur).
 /// (Herkes araziyi kendi uretir: dunya uretimi degisince de artirilmali.)
-pub const PROTOCOL_ID: u64 = 0x4D43_4441_5764; // + yatak, balta, kurek, bogulma
+pub const PROTOCOL_ID: u64 = 0x4D43_4441_5765; // + demir, sandik, kapi, cam, mesale, isik
 pub const DEFAULT_PORT: u16 = 5000;
 pub const MAX_CLIENTS: usize = 16;
 pub const MAX_NAME_CHARS: usize = 16;
@@ -55,6 +55,8 @@ pub const ITEM_RAW_MEAT: u8 = 102;
 pub const ITEM_COOKED_MEAT: u8 = 103;
 pub const ITEM_WOODEN_AXE: u8 = 104;
 pub const ITEM_WOODEN_SHOVEL: u8 = 105;
+/// Oyunun kendi esyalarinin son numarasi (100..=ITEM_LAST; blocks.rs ile ayni)
+pub const ITEM_LAST: u8 = 113;
 
 /// Bir oyuncunun her karede (20 Hz) yayinlanan durumu.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
@@ -454,6 +456,33 @@ pub enum Msg {
     /// koyan gonderir, sunucu erimi dogrulayip digerlerine dagitir. Host yeni
     /// gelene dunyadaki butun yonleri de bununla yollar.
     Facing(Vec<(i32, i32, i32, u8)>),
+    /// Sandigin butun icerigi (yuva, esya, adet, asinma). Degistiren
+    /// gonderir, sunucu erimi dogrulayip digerlerine dagitir; sunucu yeni
+    /// gelene butun sandiklari yollar. Son yazan gecerlidir.
+    Chest { pos: (i32, i32, i32), slots: Vec<ChestSlot> },
+}
+
+/// Sandik yuvasi: (yuva 0..CHEST_SLOTS, esya, adet, asinma)
+pub type ChestSlot = (u8, u8, u32, u16);
+/// Sandik yuva sayisi (survival::CHEST_SLOTS ile ayni)
+pub const CHEST_SLOT_COUNT: usize = 27;
+/// Sandik blogunun numarasi (blocks.rs ile ayni)
+pub const BLOCK_CHEST: u8 = 18;
+
+/// Gecerli sandik yuvalari (bilinmeyen esya / fazla adet / tekrar yuva atilir)
+pub fn sanitize_chest(slots: Vec<ChestSlot>, valid_item: impl Fn(u8) -> bool) -> Vec<ChestSlot> {
+    let mut seen = [false; CHEST_SLOT_COUNT];
+    slots
+        .into_iter()
+        .filter(|&(i, id, n, _)| {
+            let i = i as usize;
+            let ok = i < CHEST_SLOT_COUNT && !seen[i] && n >= 1 && n <= 64 && valid_item(id);
+            if ok {
+                seen[i] = true;
+            }
+            ok
+        })
+        .collect()
 }
 
 /// Gecerli blok yonu girdileri (donme 0..4, dunya yuksekligi icinde)
@@ -518,10 +547,10 @@ pub fn valid_block_y(y: i32) -> bool {
 }
 
 /// Oyunun kendi (mod olmayan) blok id'leri: AIR=0 .. PLANKS=8, WATER=10,
-/// COAL_ORE=11, COAL_BLOCK=12, FURNACE=13, BED=14. Tek kaynak: survival::known_item
+/// COAL_ORE=11 .. DOOR_TOP_OPEN=24 (bkz. blocks.rs). Tek kaynak: survival::known_item
 /// de bunu kullanir.
 pub fn is_vanilla_block(id: u8) -> bool {
-    matches!(id, 0..=8 | 10..=14)
+    matches!(id, 0..=8 | 10..=24)
 }
 
 /// Oyunun blok id'leri ve TUM mod blogu araligi (32..99). Sunucu modlari
@@ -593,8 +622,10 @@ pub fn valid_item_id_with(
 ) -> bool {
     match id {
         0 | 10 => false, // hava ve su envantere girmez
+        // Kapinin ust yarisi ve acik hali envantere girmez (esyasi DOOR)
+        22..=24 => false,
         _ if is_vanilla_block(id) => true,
-        ITEM_COAL | ITEM_WOODEN_PICKAXE | ITEM_RAW_MEAT | ITEM_COOKED_MEAT | ITEM_WOODEN_AXE | ITEM_WOODEN_SHOVEL => true,
+        100..=ITEM_LAST => true,
         32..=99 => is_mod_block(id),
         150..=254 => is_mod_item(id),
         _ => false,
@@ -935,7 +966,7 @@ mod tests {
         assert!(within_reach([0.0, 20.0, 0.0], 3, 22, 2));
         assert!(!within_reach([0.0, 20.0, 0.0], 500, 22, 2));
         assert!(valid_block_id_any_mod(10) && !valid_block_id_any_mod(9) && !valid_block_id_any_mod(200));
-        assert!(valid_block_id_any_mod(14) && !valid_block_id_any_mod(15) && !valid_block_id_any_mod(100));
+        assert!(valid_block_id_any_mod(24) && !valid_block_id_any_mod(25) && !valid_block_id_any_mod(100));
         assert!(valid_block_id_any_mod(40));
         // Kayitli olmayan mod blogu reddedilir
         assert!(!valid_block_id_with(40, |_| false) && valid_block_id_with(40, |id| id == 40));
@@ -1010,10 +1041,15 @@ mod tests {
     #[test]
     fn item_ids_and_drop_validation() {
         assert!(!valid_item_id_any_mod(0) && !valid_item_id_any_mod(10) && !valid_item_id_any_mod(9));
-        assert!(valid_item_id_any_mod(1) && valid_item_id_any_mod(14) && !valid_item_id_any_mod(15) && valid_item_id_any_mod(ITEM_WOODEN_AXE) && !valid_item_id_any_mod(106));
+        assert!(valid_item_id_any_mod(1) && valid_item_id_any_mod(21) && !valid_item_id_any_mod(25) && valid_item_id_any_mod(ITEM_WOODEN_AXE));
+        // Kapinin ust yarisi / acik hali envantere girmez; sandik yuvasi dogrulamasi
+        assert!((22..=24).all(|id| !valid_item_id_any_mod(id) && valid_block_id_any_mod(id)));
+        assert!(valid_item_id_any_mod(ITEM_LAST) && !valid_item_id_any_mod(ITEM_LAST + 1));
+        let slots = sanitize_chest(vec![(0, 1, 5, 0), (0, 2, 5, 0), (30, 1, 1, 0), (3, 1, 0, 0), (4, 1, 99, 0), (5, 9, 1, 0), (6, 2, 64, 3)], valid_item_id_any_mod);
+        assert_eq!(slots, vec![(0, 1, 5, 0), (6, 2, 64, 3)], "tekrar / sinir disi yuva, 0 / fazla adet, gecersiz esya atilir");
         assert!(valid_item_id_any_mod(ITEM_COAL) && valid_item_id_any_mod(ITEM_WOODEN_PICKAXE));
         assert!(valid_item_id_any_mod(ITEM_RAW_MEAT) && valid_item_id_any_mod(ITEM_COOKED_MEAT));
-        assert!(!valid_item_id_any_mod(106) && !valid_item_id_any_mod(149) && !valid_item_id_any_mod(255));
+        assert!(!valid_item_id_any_mod(ITEM_LAST + 1) && !valid_item_id_any_mod(149) && !valid_item_id_any_mod(255));
         assert!(valid_item_id_any_mod(150) && valid_item_id_any_mod(40));
         assert!(!valid_item_id_with(150, |_| true, |_| false));
 

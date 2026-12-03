@@ -19,6 +19,9 @@ pub(super) const INV_LEFT_W: f32 = 270.0;
 pub(super) const CRAFT_BOX: (f32, f32, f32, f32) = (290.0, 20.0, 370.0, 250.0);
 /// Canta kutusu
 pub(super) const BAG_BOX: (f32, f32, f32, f32) = (290.0, 286.0, 570.0, 214.0);
+/// Sandik kutusu (uretim kutusu ve baslik alani yerine, canta genisliginde)
+pub(super) const CHEST_BOX: (f32, f32, f32, f32) = (290.0, 20.0, 570.0, 250.0);
+const CHEST_COLS: usize = 9;
 const BAG_COLS: usize = 8;
 /// Uretim tarifi dugmeleri
 pub(super) const RECIPE_W: f32 = 168.0;
@@ -79,6 +82,17 @@ pub(super) const RECIPE_ROWS: usize = 3;
 thread_local! {
     /// Uretim kutusunda kac satir asagi kaydirildi
     static PANEL_SCROLL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Uretim kutusunda tarif kitabi acik mi (degilse izgara)
+    static BOOK_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tarif kitabi acik mi
+pub fn book_open() -> bool {
+    BOOK_OPEN.with(|b| b.get())
+}
+
+pub fn set_book_open(open: bool) {
+    BOOK_OPEN.with(|b| b.set(open));
 }
 
 fn panel_scroll() -> usize {
@@ -145,6 +159,33 @@ pub(super) fn recipe_pos(i: usize) -> (f32, f32) {
     )
 }
 
+/// Uretim izgarasi hucresi (3x3 dizide sira; `size` 2 ya da 3)
+pub(super) fn grid_slot_pos(i: usize, size: usize) -> (f32, f32) {
+    let (bx, by) = box_origin(CRAFT_BOX);
+    let top = by + 48.0 + (3 - size) as f32 * INV_STEP / 2.0;
+    (bx + 24.0 + (i % 3) as f32 * INV_STEP, top + (i / 3) as f32 * INV_STEP)
+}
+
+/// Uretim sonucu yuvasi
+pub(super) fn grid_output_pos() -> (f32, f32) {
+    let (bx, by) = box_origin(CRAFT_BOX);
+    (bx + 24.0 + 3.0 * INV_STEP + 76.0, by + 48.0 + INV_STEP)
+}
+
+/// Tarif kitabi / izgara dugmesi (uretim kutusunun sag ustu)
+pub(super) fn book_button_rect() -> (f32, f32, f32, f32) {
+    let (bx, by) = box_origin(CRAFT_BOX);
+    (bx + CRAFT_BOX.2 - 112.0, by + 8.0, 98.0, 26.0)
+}
+
+/// Sandik yuvasi
+pub(super) fn chest_slot_pos(i: usize) -> (f32, f32) {
+    let (bx, by) = box_origin(CHEST_BOX);
+    let gw = CHEST_COLS as f32 * INV_STEP - 5.0;
+    let gx = bx + (CHEST_BOX.2 - gw) / 2.0;
+    (gx + (i % CHEST_COLS) as f32 * INV_STEP, by + 48.0 + (i / CHEST_COLS) as f32 * INV_STEP)
+}
+
 /// Firin yuvalari: 0 = pisecek esya, 1 = yakit, 2 = cikti
 pub(super) fn furnace_slot_pos(k: u8) -> (f32, f32) {
     let (bx, by) = box_origin(CRAFT_BOX);
@@ -155,6 +196,7 @@ pub(super) fn furnace_slot_pos(k: u8) -> (f32, f32) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InventoryTarget {
     Slot(usize),
     /// Cantanin "Duzenle" dugmesi
@@ -162,6 +204,14 @@ pub enum InventoryTarget {
     Palette(u8),
     Recipe(usize),
     Furnace(u8),
+    /// Uretim izgarasi hucresi (3x3 dizide sira)
+    Grid(u8),
+    /// Uretim sonucu
+    GridOutput,
+    /// Tarif kitabi / izgara gecisi
+    Book,
+    /// Sandik yuvasi
+    Chest(u8),
 }
 
 /// Envanter ekraninin sag ust bolumunde ne var?
@@ -169,10 +219,25 @@ pub enum InventoryTarget {
 pub enum InventoryPanel {
     /// Yaratici mod: blok paleti
     Creative,
-    /// Hayatta kalma: uretim tarifleri
+    /// Hayatta kalma: 2x2 uretim izgarasi (envanter)
     Crafting,
+    /// Calisma masasi: 3x3 uretim izgarasi
+    Table,
     /// Acik firin
     Furnace,
+    /// Acik sandik
+    Chest,
+}
+
+impl InventoryPanel {
+    /// Uretim izgarasinin boyu (izgarasi olmayan panelde None)
+    pub fn grid_size(self) -> Option<usize> {
+        match self {
+            InventoryPanel::Crafting => Some(2),
+            InventoryPanel::Table => Some(3),
+            _ => None,
+        }
+    }
 }
 
 /// Fare envanter penceresinin (ana cerceve + alttaki hizli erisim seridi)
@@ -218,11 +283,34 @@ pub fn inventory_target_at(mouse: Vec2, panel: InventoryPanel) -> Option<Invento
                 }
             }
         }
-        InventoryPanel::Crafting => {
-            for (i, _) in visible(recipes(), RECIPE_COLS, RECIPE_ROWS) {
-                let (rx, ry) = recipe_pos(i);
-                if hit(mouse, rx, ry, RECIPE_W, RECIPE_H) {
-                    return Some(InventoryTarget::Recipe(i));
+        InventoryPanel::Crafting | InventoryPanel::Table => {
+            let (bx, byy, bw, bh) = book_button_rect();
+            if hit(mouse, bx, byy, bw, bh) {
+                return Some(InventoryTarget::Book);
+            }
+            if book_open() {
+                for (i, _) in visible(recipes(), RECIPE_COLS, RECIPE_ROWS) {
+                    let (rx, ry) = recipe_pos(i);
+                    if hit(mouse, rx, ry, RECIPE_W, RECIPE_H) {
+                        return Some(InventoryTarget::Recipe(i));
+                    }
+                }
+            } else {
+                let size = panel.grid_size().unwrap_or(2);
+                for i in 0..9 {
+                    if i % 3 < size && i / 3 < size && inside(grid_slot_pos(i, size)) {
+                        return Some(InventoryTarget::Grid(i as u8));
+                    }
+                }
+                if inside(grid_output_pos()) {
+                    return Some(InventoryTarget::GridOutput);
+                }
+            }
+        }
+        InventoryPanel::Chest => {
+            for i in 0..crate::survival::CHEST_SLOTS {
+                if inside(chest_slot_pos(i)) {
+                    return Some(InventoryTarget::Chest(i as u8));
                 }
             }
         }

@@ -36,9 +36,15 @@ impl App {
             self.set_map_open(open);
         }
         let map_open = self.game.map_open;
-        if playing && !map_open && !self.game.health.dead && !self.chat.open && is_key_pressed(KeyCode::Tab) {
+        // Etkilesim tusu (E) acik pencereyi kapatir; ayni karede bakilan blogu
+        // yeniden acmasin diye o kare kilitlenir (bkz. interact_blocks)
+        let close_with_e = self.game.inventory_open && is_key_pressed(self.settings.interact);
+        if close_with_e {
+            self.game.interact_lock = true;
+        }
+        if playing && !map_open && !self.game.health.dead && !self.chat.open && (is_key_pressed(KeyCode::Tab) || close_with_e) {
             self.game.inventory_open = !self.game.inventory_open;
-            self.game.open_furnace = None;
+            self.game.close_containers(self.net.session.as_mut());
             if !self.game.inventory_open {
                 self.game.return_cursor_item(self.net.session.as_mut());
             }
@@ -349,7 +355,7 @@ impl App {
                     self.set_map_open(false);
                 } else if self.game.inventory_open {
                     self.game.inventory_open = false;
-                    self.game.open_furnace = None;
+                    self.game.close_containers(self.net.session.as_mut());
                     self.game.return_cursor_item(self.net.session.as_mut());
                     set_cursor_grab(true);
                     show_mouse(false);

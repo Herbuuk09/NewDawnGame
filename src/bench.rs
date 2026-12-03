@@ -104,6 +104,11 @@ impl Bench {
         self.args.map
     }
 
+    /// `--bench-hour`: sabit oyun saati
+    pub fn hour(&self) -> Option<f32> {
+        self.args.hour
+    }
+
     /// `--bench-shot`: olcum boyunca acik tutulacak gorunum
     pub fn shot(&self) -> BenchShot {
         self.args.shot

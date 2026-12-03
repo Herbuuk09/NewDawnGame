@@ -89,17 +89,16 @@ impl App {
         let full_screen = |color: Color| {
             draw_rectangle(0.0, 0.0, screen_width(), screen_height(), color);
         };
-        // Gece karartmasi (gokyuzu rengi zaten degisiyor; arazi de kararsin)
+        // Gece karartmasi artik isikta (chunk shader'i ve isikla boyanan
+        // varliklar: bkz. SceneLight); mesale geceleri de aydinlatir
         let world = &self.game.world;
-        let dark = daytime::darkness(world.time_of_day);
-        if dark > 0.001 {
-            full_screen(Color::new(0.01, 0.02, 0.08, dark));
-        }
         // Su alti efekti
         let ec = cell_of(f.eye);
         if self.settings.water_quality > 0 && world.get(ec.0, ec.1, ec.2) == WATER {
             full_screen(Color::new(0.1, 0.3, 0.7, 0.35));
         }
+        // Ekran kenarlarinin kararmasi (ayarlar: vinyet %)
+        sky::draw_vignette(self.settings.vignette);
         self.draw_nameplates(f);
     }
 
@@ -136,8 +135,10 @@ impl App {
             world.set(t.0, y, t.2, PLANKS);
             y -= 1;
         }
-        // Yaninda tek tas: komsu blokla hizasi da gorunsun
+        // Yaninda tek tas: komsu blokla hizasi da gorunsun; ustunde mesale
+        // (isik kontrolu: --bench-hour ile gece)
         world.set(t.0, t.1, t.2 + 1, STONE);
+        world.set(t.0, t.1 + 1, t.2 + 1, TORCH);
     }
 
     /// 3B sahne: sahne hedefine (32-bit derinlik) cizilir
@@ -189,6 +190,19 @@ impl App {
         }
         gfx.scene_target.bind();
         clear_background(daytime::sky_color(g.world.time_of_day));
+        sky::draw_sky_bodies(camera_position, g.world.time_of_day);
+        // Isik: gokyuzu isigi gun isigiyla (gece ay isigi kadar), mesale rengi
+        let t = crate::tuning::get();
+        let day = daytime::daylight(g.world.time_of_day);
+        let warm = t.light_warm;
+        let scene_light = crate::render::SceneLight {
+            daylight: t.light_moon + (1.0 - t.light_moon) * day,
+            min: t.light_min,
+            curve: t.light_curve,
+            torch_color: [1.0, 1.0 - 0.28 * warm, 1.0 - 0.58 * warm],
+            torch: t.light_torch,
+        };
+        gfx.scene_light = scene_light;
         let occlusion_started = Instant::now();
         gfx.occlusion.update(
             self.settings.occlusion_culling,
@@ -222,7 +236,10 @@ impl App {
                 occlusion: self.settings.occlusion_culling,
             },
             &gfx.occlusion.hidden,
+            &scene_light,
         );
+        // Mesale ve kapilar (ince geometri: ayri cizilir)
+        sky::draw_special_blocks(&g.world, &gfx.textures.blocks, camera_position, &scene_light);
         if let Some(b) = self.bench.as_mut() {
             b.add(bench::S_DRAW, draw_started);
         }
@@ -239,6 +256,7 @@ impl App {
                 crouch: g.player.crouching,
                 ..Default::default()
             };
+            crate::character::set_light_tint(sky::tint_at(&g.world, &scene_light, g.player.pos + vec3(0.0, 1.2, 0.0)));
             let hand = draw_character(g.player.render_pos(), &pose, &Look::local(), 1.0);
             if let Some(id) = f.held {
                 draw_held_item(hand, id, &gfx.textures.blocks, 0.7);
@@ -249,6 +267,7 @@ impl App {
         // Olu oyuncu cizilmez.
         for r in self.net.remotes.values_mut().filter(|r| r.visible()) {
             r.avatar.tick(f.dt);
+            crate::character::set_light_tint(sky::tint_at(&g.world, &scene_light, r.avatar.pos + vec3(0.0, 1.2, 0.0)));
             let hand = draw_character(r.avatar.pos, &r.avatar.pose(), &r.look, 1.0);
             if let Some(id) = r.avatar.held() {
                 draw_held_item(hand, id, &gfx.textures.blocks, 0.7);
@@ -256,8 +275,10 @@ impl App {
         }
 
         // Hayvanlar (inek, koyun): tek model tamponu, uzaktakiler cizilmez
-        g.mobs.draw(camera_position);
-        g.dropped.draw(&gfx.textures.blocks, get_time() as f32);
+        let tint = |p: Vec3| sky::tint_at(&g.world, &scene_light, p);
+        g.mobs.draw(camera_position, &tint);
+        g.dropped.draw(&gfx.textures.blocks, get_time() as f32, &tint);
+        crate::character::clear_light_tint();
         g.particles.draw();
 
         if let Some((hit, _)) = f.target {
@@ -299,6 +320,7 @@ impl App {
                 ..Default::default()
             };
             let scene_target = &gfx.scene_target;
+            crate::character::set_light_tint(sky::tint_at(&g.world, &gfx.scene_light, f.eye));
             draw_first_person_hand(
                 hand_camera.matrix(),
                 f.eye - rel,
@@ -311,6 +333,7 @@ impl App {
                 get_time() as f32,
                 || scene_target.bind(),
             );
+            crate::character::clear_light_tint();
         }
     }
 

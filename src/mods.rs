@@ -222,7 +222,7 @@ pub struct Registry {
 }
 
 /// Oyunun kendi bloklari / esyalari (tariflerde bu adlarla anilir)
-pub const VANILLA_NAMES: [(&str, u8); 19] = [
+pub const VANILLA_NAMES: [(&str, u8); 37] = [
     ("grass", GRASS),
     ("stone", STONE),
     ("dirt", DIRT),
@@ -236,27 +236,36 @@ pub const VANILLA_NAMES: [(&str, u8); 19] = [
     ("coal_block", COAL_BLOCK),
     ("furnace", FURNACE),
     ("bed", BED),
+    ("cobblestone", COBBLESTONE),
+    ("iron_ore", IRON_ORE),
+    ("crafting_table", CRAFTING_TABLE),
+    ("chest", CHEST),
+    ("glass", GLASS),
+    ("torch", TORCH),
+    ("door", DOOR),
+    ("door_upper", DOOR_TOP),
+    ("door_open", DOOR_OPEN),
+    ("door_upper_open", DOOR_TOP_OPEN),
     ("coal", COAL),
     ("wooden_pickaxe", WOODEN_PICKAXE),
     ("raw_meat", RAW_MEAT),
     ("cooked_meat", COOKED_MEAT),
     ("wooden_axe", WOODEN_AXE),
     ("wooden_shovel", WOODEN_SHOVEL),
+    ("stick", STICK),
+    ("iron_ingot", IRON_INGOT),
+    ("stone_pickaxe", STONE_PICKAXE),
+    ("stone_axe", STONE_AXE),
+    ("stone_shovel", STONE_SHOVEL),
+    ("iron_pickaxe", IRON_PICKAXE),
+    ("iron_axe", IRON_AXE),
+    ("iron_shovel", IRON_SHOVEL),
 ];
 
 /// Atlasta yeri olan oyun bloklari (eski sirasi korunur)
-const VANILLA_ATLAS: [u8; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14];
+const VANILLA_ATLAS: [u8; 23] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24];
 
-pub const VANILLA_RECIPES: [Recipe; 8] = [
-    Recipe { input: (WOOD, 1), output: (PLANKS, 4) },
-    Recipe { input: (PLANKS, 5), output: (WOODEN_PICKAXE, 1) },
-    Recipe { input: (PLANKS, 4), output: (WOODEN_AXE, 1) },
-    Recipe { input: (PLANKS, 3), output: (WOODEN_SHOVEL, 1) },
-    Recipe { input: (PLANKS, 6), output: (BED, 1) },
-    Recipe { input: (STONE, 8), output: (FURNACE, 1) },
-    Recipe { input: (COAL, 9), output: (COAL_BLOCK, 1) },
-    Recipe { input: (COAL_BLOCK, 1), output: (COAL, 9) },
-];
+/// Oyunun kendi tarifleri: bkz. survival::crafting::vanilla_recipes
 
 /// Gecerli mod kaydi. Yeniden yuklemede (`reload`) yenisiyle degistirilir.
 /// Eski kayit bilerek serbest birakilmaz: o an baska bir thread'de (chunk
@@ -353,7 +362,7 @@ impl Registry {
             atlas_index: [u16::MAX; 256],
             ores: Vec::new(),
         };
-        r.recipes.extend_from_slice(&VANILLA_RECIPES);
+        r.recipes.extend(crate::survival::crafting::vanilla_recipes());
         r
     }
 
@@ -560,10 +569,8 @@ impl Registry {
             for r in &m.recipes {
                 match (reg.resolve(&r.input.0, &m.id), reg.resolve(&r.output.0, &m.id)) {
                     (Some(a), Some(b)) if r.input.1 >= 1 && r.output.1 >= 1 => {
-                        reg.recipes.push(Recipe {
-                            input: (a, r.input.1.min(64)),
-                            output: (b, r.output.1.min(64)),
-                        });
+                        // Sekilsiz: izgarada `adet` hucre (en fazla 9)
+                        reg.recipes.push(Recipe::simple(a, r.input.1.min(9), (b, r.output.1.min(64))));
                         n_recipes += 1;
                     }
                     _ => warnings.push(format!(
@@ -793,7 +800,7 @@ mod tests {
         assert_eq!(reg.resolve("stone", ""), Some(STONE));
         assert_eq!(reg.resolve("wooden_pickaxe", "biri"), Some(WOODEN_PICKAXE));
         assert_eq!(reg.resolve("yok", ""), None);
-        assert_eq!(reg.recipes().len(), VANILLA_RECIPES.len());
+        assert_eq!(reg.recipes().len(), crate::survival::crafting::vanilla_recipes().len());
         assert_eq!(reg.atlas_index(STONE), Some(1));
     }
 }

@@ -56,6 +56,10 @@ pub struct Settings {
     pub sprint: KeyCode,
     /// Secili yuvadan esya at (basili tutunca tek tek hizli)
     pub drop: KeyCode,
+    /// Bakilan firini / sandigi / calisma masasini ac, kapiyi ac-kapa
+    pub interact: KeyCode,
+    /// Ekran kenarlarinin kararmasi (vinyet), yuzde 0..100
+    pub vignette: f32,
     /// Sesli sohbette diger oyuncularin ses seviyesi (yuzde, 0..MAX_VOICE_VOLUME)
     pub voice_volume: f32,
     /// Mikrofon hassasiyeti (0..100): yuksek = kisik sesler de gonderilir
@@ -103,6 +107,8 @@ impl Settings {
             crouch: KeyCode::LeftShift,
             sprint: KeyCode::LeftControl,
             drop: KeyCode::Q,
+            interact: KeyCode::E,
+            vignette: 25.0,
             voice_volume: 100.0,
             mic_sensitivity: 50.0,
             pending_save: false,
@@ -265,6 +271,18 @@ impl Settings {
                                 }
                             }
                         }
+                        "interact" => {
+                            if let Some(k) = parse_key(v) {
+                                s.interact = k
+                            }
+                        }
+                        "vignette" => {
+                            if let Ok(f) = v.parse::<f32>() {
+                                if f.is_finite() {
+                                    s.vignette = f.clamp(0.0, 100.0);
+                                }
+                            }
+                        }
                         "mic_sensitivity" => {
                             if let Ok(f) = v.parse::<f32>() {
                                 if f.is_finite() {
@@ -363,8 +381,8 @@ impl Settings {
             self.voice_volume, self.mic_sensitivity, self.entity_distance
         ));
         text.push_str(&format!(
-            "anti_aliasing={}\nmipmap={}\nfont={}\n",
-            self.anti_aliasing, self.mipmap, self.font
+            "anti_aliasing={}\nmipmap={}\nfont={}\ninteract={}\nvignette={}\n",
+            self.anti_aliasing, self.mipmap, self.font, key_name(self.interact), self.vignette
         ));
         let _ = std::fs::write(Settings::path(), text);
     }
@@ -502,6 +520,7 @@ pub fn binding_key(settings: &Settings, action: usize) -> KeyCode {
         settings.crouch,
         settings.sprint,
         settings.drop,
+        settings.interact,
     ][action]
 }
 

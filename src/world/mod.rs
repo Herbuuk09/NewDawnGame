@@ -12,6 +12,7 @@ mod cull;
 mod jobs;
 mod lod;
 mod mesh;
+pub mod light;
 mod physics;
 mod store;
 mod stream;
@@ -164,12 +165,13 @@ pub fn region_chunks(rk: RegionKey) -> impl Iterator<Item = (i32, i32)> {
     let span = region_span(rk);
     (0..span).flat_map(move |dz| (0..span).map(move |dx| (rk.0 * span + dx, rk.1 * span + dz)))
 }
-/// Kenar komsulari dahil (18 x yukseklik x 18) dolgulu hacim genisligi.
-/// Hacmin yuksekligi chunk'in dolu kismi kadardir (bkz. World::padded_volume).
-const PAD: i32 = 18;
+/// Cevre chunk'lar dahil dolgulu hacim genisligi: chunk + her yanda
+/// light::LIGHT_PAD (isik komsu chunk'lardan da gelir). Hacmin yuksekligi
+/// 3x3 chunk'in dolu kismi kadardir (bkz. World::padded_volume).
+const PAD: i32 = 16 + 2 * light::LIGHT_PAD;
 
 fn pidx(x: i32, y: i32, z: i32) -> usize {
-    ((y * PAD + (z + 1)) * PAD + (x + 1)) as usize
+    ((y * PAD + (z + light::LIGHT_PAD)) * PAD + (x + light::LIGHT_PAD)) as usize
 }
 
 pub use crate::blocks::{block_name, face_color};

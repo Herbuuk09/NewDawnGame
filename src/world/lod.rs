@@ -122,6 +122,8 @@ pub(super) fn build_lod_mesh(blocks: Option<&[u8]>, cx: i32, cz: i32, seed: u32,
     emit_walls(parts.walls, &mut parts.builders);
     emit_tops(&mut parts.tops, 16 / step, (cx * 16, cz * 16), step, &mut parts.builders, &mut water);
     MeshOutput {
+        light: Vec::new(),
+        specials: Vec::new(),
         // LOD mesh'lerinde ayni anahtarda farkli yonde yuzler olabilir: yon culling'i yok.
         opaque: finish_builders(parts.builders, false),
         water: water_mesh(water),
@@ -420,6 +422,8 @@ pub(super) fn build_region(job: &RegionJob) -> (PackedGeometry, i32) {
     let origin = (job.rk.0 * span * 16, job.rk.1 * span * 16);
     emit_tops(&mut tops, size, origin, step, &mut builders, &mut water);
     let geometry = pack_geometry(MeshOutput {
+        light: Vec::new(),
+        specials: Vec::new(),
         opaque: finish_builders(builders, false),
         water: water_mesh(water),
     });

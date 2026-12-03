@@ -90,6 +90,7 @@ pub fn draw_chunks(
     radius: i32,
     culling: Culling,
     occluded: &FastSet<(i32, i32)>,
+    light: &crate::render::SceneLight,
 ) -> RenderStats {
     let mut stats = RenderStats::default();
     let frustum = Frustum::from_matrix(view_proj);
@@ -205,6 +206,6 @@ pub fn draw_chunks(
     }
     stats.vertices = visible.iter().map(|v| v.3.vertex_count).sum();
     // Gorunurluk mutlak matrisle; cizim kameraya yakin koke gore (bkz. ChunkRenderer::draw)
-    renderer.draw(pass, target_size, render.0, render.1, atlas, &opaque, &water);
+    renderer.draw(pass, target_size, render.0, render.1, atlas, &opaque, &water, light);
     stats
 }

@@ -272,7 +272,7 @@ impl DroppedItems {
         picked_any
     }
 
-    pub fn draw(&self, textures: &HashMap<(u8, u8), Texture2D>, time: f32) {
+    pub fn draw(&self, textures: &HashMap<(u8, u8), Texture2D>, time: f32, tint: &dyn Fn(Vec3) -> Color) {
         // Butun esyalar tek biriktiricide: doku basina tek cizim (bkz. CubeBatch)
         let mut batch = crate::character::CubeBatch::new();
         for (i, item) in self.items.iter().enumerate() {
@@ -282,6 +282,7 @@ impl DroppedItems {
             let center = item.pos + vec3(0.0, bob, 0.0);
             let copies = if item.count > 16 { 3 } else if item.count > 1 { 2 } else { 1 };
             let m = Mat4::from_rotation_translation(Quat::from_rotation_y(angle), center);
+            crate::character::set_light_tint(tint(item.pos));
             for k in 0..copies {
                 let off = vec3(k as f32 * 0.07, k as f32 * 0.06, k as f32 * -0.05);
                 if is_tool_or_item(item.id) {

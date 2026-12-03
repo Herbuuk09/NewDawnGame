@@ -1,12 +1,10 @@
 // ======================= HAYATTA KALMA =======================
 // Can, dusme hasari, blok kirma sureleri, yere dusen esyalar ve envanter.
-use super::{
-    BED, COAL, COAL_BLOCK, COAL_ORE, COOKED_MEAT, DIRT, FURNACE, GRASS, LEAVES, PLANKS, RAW_MEAT, SAND,
-    SNOW, STONE, WATER, WOOD, WOODEN_AXE, WOODEN_PICKAXE, WOODEN_SHOVEL,
-};
+use crate::blocks::*;
 use serde::{Deserialize, Serialize};
 
 mod breath;
+pub mod crafting;
 pub mod hunger;
 mod inventory;
 mod items;
@@ -76,48 +74,88 @@ pub fn xp_level(points: u32) -> (u32, f32) {
 }
 
 /// Oyunda var olan bir blok ya da esya mi? (kayitlardan bozuk veri gelmesin)
+/// Kapinin ust yarisi / acik hali envantere girmez (esyasi DOOR).
 pub fn known_item(id: u8) -> bool {
     // Hava ve su envantere girmez; diger oyun bloklari protocol.rs'teki tek listeden
-    (id != crate::AIR && id != WATER && crate::protocol::is_vanilla_block(id))
+    (id != crate::AIR && id != WATER && crate::protocol::is_vanilla_block(id) && !matches!(id, 22..=24))
         || is_tool_or_item(id)
         || crate::mods::is_mod_block(id)
 }
 
-/// Yere konamayan esya mi (komur, kazma, mod esyalari)?
+/// Yere konamayan esya mi (komur, aletler, mod esyalari)?
 pub fn is_tool_or_item(id: u8) -> bool {
-    matches!(id, COAL | RAW_MEAT | COOKED_MEAT) || is_tool(id) || crate::mods::is_mod_item(id)
+    matches!(id, COAL | RAW_MEAT | COOKED_MEAT | STICK | IRON_INGOT) || is_tool(id) || crate::mods::is_mod_item(id)
+}
+
+/// Alet turu
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolKind {
+    Pickaxe,
+    Axe,
+    Shovel,
+}
+
+/// Aletin turu ve seviyesi (0 tahta, 1 tas, 2 demir)
+pub fn tool_info(id: u8) -> Option<(ToolKind, u8)> {
+    use ToolKind::*;
+    Some(match id {
+        WOODEN_PICKAXE => (Pickaxe, 0),
+        WOODEN_AXE => (Axe, 0),
+        WOODEN_SHOVEL => (Shovel, 0),
+        STONE_PICKAXE => (Pickaxe, 1),
+        STONE_AXE => (Axe, 1),
+        STONE_SHOVEL => (Shovel, 1),
+        IRON_PICKAXE => (Pickaxe, 2),
+        IRON_AXE => (Axe, 2),
+        IRON_SHOVEL => (Shovel, 2),
+        _ => return None,
+    })
 }
 
 /// Alet mi (kazma, balta, kurek)? Aletler yigilmaz ve asinir.
 pub fn is_tool(id: u8) -> bool {
-    matches!(id, WOODEN_PICKAXE | WOODEN_AXE | WOODEN_SHOVEL)
+    tool_info(id).is_some()
 }
 
 /// Aletin kac kullanimda kirildigi (blok kirma ya da vurus basina bir)
 pub fn tool_durability(id: u8) -> Option<u16> {
-    is_tool(id).then_some(60)
+    tool_info(id).map(|(_, tier)| [60, 132, 251][tier as usize])
 }
 
-/// Bu blogu hizli kiran alet
-pub fn tool_for(block: u8) -> Option<u8> {
+/// Dogru aletle kirma hizi carpani (seviyeye gore)
+const TOOL_SPEED: [f32; 3] = [2.0, 3.5, 5.0];
+
+/// Bu blogu hizli kiran alet turu
+pub fn tool_kind_for(block: u8) -> Option<ToolKind> {
+    use ToolKind::*;
     match block {
-        STONE | COAL_ORE | COAL_BLOCK | FURNACE => Some(WOODEN_PICKAXE),
-        WOOD | PLANKS | BED => Some(WOODEN_AXE),
-        GRASS | DIRT | SAND | SNOW => Some(WOODEN_SHOVEL),
-        _ => crate::mods::block_def(block).is_some_and(|b| b.needs_pickaxe).then_some(WOODEN_PICKAXE),
+        STONE | COBBLESTONE | COAL_ORE | COAL_BLOCK | FURNACE | IRON_ORE => Some(Pickaxe),
+        WOOD | PLANKS | BED | CRAFTING_TABLE | CHEST | DOOR | DOOR_TOP | DOOR_OPEN | DOOR_TOP_OPEN => Some(Axe),
+        GRASS | DIRT | SAND | SNOW => Some(Shovel),
+        _ => crate::mods::block_def(block).is_some_and(|b| b.needs_pickaxe).then_some(Pickaxe),
     }
 }
 
-/// Elle kirilamayan (kazma isteyen) blok mu? Tas, komur, firin ve kazma
-/// isteyen mod bloklari.
-pub fn needs_pickaxe(block: u8) -> bool {
-    matches!(block, STONE | COAL_ORE | COAL_BLOCK | FURNACE)
-        || crate::mods::block_def(block).is_some_and(|b| b.needs_pickaxe)
+/// Bu blogu kirmak icin gereken en dusuk kazma seviyesi (None: elle de kirilir)
+pub fn required_pickaxe(block: u8) -> Option<u8> {
+    match block {
+        STONE | COBBLESTONE | COAL_ORE | COAL_BLOCK | FURNACE => Some(0),
+        IRON_ORE => Some(1),
+        _ => crate::mods::block_def(block).is_some_and(|b| b.needs_pickaxe).then_some(0),
+    }
 }
 
-/// Bu blok eldekiyle kirilabilir mi?
+/// Elle kirilamayan (kazma isteyen) blok mu?
+pub fn needs_pickaxe(block: u8) -> bool {
+    required_pickaxe(block).is_some()
+}
+
+/// Bu blok eldekiyle kirilabilir mi? (kazma isteyen blok yeterli seviyede kazmayla)
 pub fn can_break(block: u8, held: Option<u8>) -> bool {
-    !needs_pickaxe(block) || held == Some(WOODEN_PICKAXE)
+    match required_pickaxe(block) {
+        None => true,
+        Some(min) => held.and_then(tool_info).is_some_and(|(k, tier)| k == ToolKind::Pickaxe && tier >= min),
+    }
 }
 
 /// Yere konabilir blok mu?
@@ -138,51 +176,58 @@ pub fn food_value(id: u8) -> Option<i32> {
 pub fn max_stack(id: u8) -> u32 {
     match id {
         _ if is_tool(id) => 1,
+        DOOR => 16,
         _ => crate::mods::item_def(id).map_or(STACK_SIZE, |i| i.stack),
     }
 }
 
-/// Kirma suresi (sn). Blogun aleti eldeyse daha hizli kirilir; kazma
-/// isteyen blok elle hic kirilmaz (sonsuz).
+/// Elle kirma suresi (sn); kazma isteyen bloklarda tahta kazmanin 2 kati
+fn hand_time(id: u8) -> f32 {
+    match id {
+        LEAVES => 0.35,
+        SNOW | GLASS => 0.5,
+        TORCH => 0.05,
+        GRASS | DIRT | SAND => 0.75,
+        BED => 0.8,
+        PLANKS | WOOD | CRAFTING_TABLE | CHEST => 2.0,
+        DOOR | DOOR_TOP | DOOR_OPEN | DOOR_TOP_OPEN => 1.6,
+        STONE => 1.8,
+        COBBLESTONE => 2.0,
+        COAL_ORE => 2.6,
+        IRON_ORE => 3.0,
+        FURNACE => 3.2,
+        COAL_BLOCK => 4.0,
+        _ => match crate::mods::block_def(id) {
+            // Mod bloklari: kazmayla 3 kat hizli (eski kural korunur)
+            Some(b) if b.needs_pickaxe => b.hardness / 3.0 * TOOL_SPEED[0],
+            Some(b) => b.hardness,
+            None => 1.0,
+        },
+    }
+}
+
+/// Kirma suresi (sn). Blogun aleti eldeyse seviyesine gore hizli kirilir;
+/// kazma isteyen blok elle (ya da dusuk seviye kazmayla) hic kirilmaz.
 pub fn break_time(id: u8, held: Option<u8>) -> f32 {
     if !can_break(id, held) {
         return f32::INFINITY;
     }
-    let right_tool = held.is_some() && tool_for(id) == held;
-    let hand = match id {
-        LEAVES => 0.35,
-        SNOW => 0.5,
-        GRASS | DIRT | SAND => 0.75,
-        PLANKS | WOOD => 2.0,
-        BED => 0.8,
-        // Kazmayla (elle kirilmaz)
-        STONE => 0.9,
-        COAL_ORE => 1.3,
-        FURNACE => 1.6,
-        COAL_BLOCK => 2.0,
-        _ => match crate::mods::block_def(id) {
-            // Mod bloklari: kazmayla 3 kat hizli
-            Some(b) if b.needs_pickaxe => return b.hardness / 3.0,
-            Some(b) if right_tool => return b.hardness / 3.0,
-            Some(b) => return b.hardness,
-            None => 1.0,
-        },
-    };
-    // Kazma bloklarinin sureleri zaten kazmayla; diger aletler yariya indirir
-    if right_tool && !needs_pickaxe(id) {
-        hand * 0.5
-    } else {
-        hand
+    let hand = hand_time(id);
+    match (held.and_then(tool_info), tool_kind_for(id)) {
+        (Some((kind, tier)), Some(want)) if kind == want => hand / TOOL_SPEED[tier as usize],
+        _ => hand,
     }
 }
 
-/// Kirilinca yere dusen blok (cimen toprak birakir)
+/// Kirilinca yere dusen blok
 pub fn drop_for(id: u8) -> Option<u8> {
     match id {
         GRASS => Some(DIRT),
+        STONE => Some(COBBLESTONE),
+        COAL_ORE => Some(COAL),
         // Simdilik yapraktan bir sey dusmez (fidan sonra)
         LEAVES => None,
-        COAL_ORE => Some(COAL),
+        DOOR | DOOR_TOP | DOOR_OPEN | DOOR_TOP_OPEN => Some(DOOR),
         WATER | 0 => None,
         other => match crate::mods::block_def(other) {
             Some(b) => b.drop,
@@ -191,8 +236,7 @@ pub fn drop_for(id: u8) -> Option<u8> {
     }
 }
 
-/// Hayatta kalmada kirilan blogun dusurdugu esya. Komur cevheri, komur blogu ve
-/// firin sadece kazmayla kirilirsa bir sey birakir (tas elle de toplanabilir).
+/// Hayatta kalmada kirilan blogun dusurdugu esya (kirilamiyorsa None)
 pub fn mined_drop(id: u8, held: Option<u8>) -> Option<u8> {
     if !can_break(id, held) {
         return None;
@@ -200,17 +244,18 @@ pub fn mined_drop(id: u8, held: Option<u8>) -> Option<u8> {
     drop_for(id)
 }
 
-// ---------------------------------------------------------------- uretim (crafting)
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Recipe {
-    pub input: (u8, u32),
-    pub output: (u8, u32),
+/// Oyuncunun vurus hasari: elle 1; balta 3 / 4 / 5, kazma 2 / 3 / 4, kurek 2 / 2 / 3
+pub fn tool_damage(held: Option<u8>) -> i32 {
+    match held.and_then(tool_info) {
+        Some((ToolKind::Axe, t)) => 3 + t as i32,
+        Some((ToolKind::Pickaxe, t)) => 2 + t as i32,
+        Some((ToolKind::Shovel, t)) => 2 + (t / 2) as i32,
+        None => 1,
+    }
 }
 
-/// Tum uretim tarifleri: oyunun kendileri + modlarin ekledikleri
-pub fn recipes() -> &'static [Recipe] {
-    crate::mods::registry().recipes()
-}
+// ---------------------------------------------------------------- uretim (crafting)
+pub use crafting::{recipes, CraftGrid, Recipe};
 
 // ---------------------------------------------------------------- firin
 /// Bir esyanin pisme suresi (sn)
@@ -220,6 +265,9 @@ pub const SMELT_TIME: f32 = 5.0;
 pub fn smelt_result(id: u8) -> Option<u8> {
     match id {
         WOOD | COAL_ORE => Some(COAL),
+        IRON_ORE => Some(IRON_INGOT),
+        COBBLESTONE => Some(STONE),
+        SAND => Some(GLASS),
         RAW_MEAT => Some(COOKED_MEAT),
         _ => crate::mods::registry().smelt(id),
     }
@@ -231,7 +279,9 @@ pub fn fuel_time(id: u8) -> Option<f32> {
         COAL => Some(40.0),
         COAL_BLOCK => Some(400.0),
         WOOD | PLANKS => Some(7.5),
-        WOODEN_PICKAXE | WOODEN_AXE | WOODEN_SHOVEL => Some(5.0),
+        WOODEN_PICKAXE | WOODEN_AXE | WOODEN_SHOVEL | DOOR => Some(5.0),
+        CRAFTING_TABLE | CHEST => Some(7.5),
+        STICK => Some(2.5),
         _ => crate::mods::block_def(id)
             .and_then(|b| b.fuel)
             .or_else(|| crate::mods::item_def(id).and_then(|i| i.fuel)),
@@ -329,6 +379,89 @@ impl Furnace {
         self.burn = fin(self.burn, self.burn_max);
         self.progress = fin(self.progress, SMELT_TIME);
         self
+    }
+}
+
+// ---------------------------------------------------------------- sandik
+/// Sandigin yuva sayisi (9 x 3)
+pub const CHEST_SLOTS: usize = 27;
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+pub struct Chest {
+    pub slots: Vec<Option<Stack>>,
+}
+
+impl Default for Chest {
+    fn default() -> Self {
+        Chest { slots: vec![None; CHEST_SLOTS] }
+    }
+}
+
+impl Chest {
+    /// Kayittan / agdan gelen veriyi temizler (bilinmeyen esya, fazla adet)
+    pub fn sanitized(mut self) -> Chest {
+        self.slots.resize(CHEST_SLOTS, None);
+        for s in self.slots.iter_mut() {
+            if let Some(st) = s {
+                if !known_item(st.id) || st.count == 0 {
+                    *s = None;
+                } else {
+                    st.count = st.count.min(max_stack(st.id));
+                    if !is_tool(st.id) {
+                        st.wear = 0;
+                    }
+                }
+            }
+        }
+        self
+    }
+
+    /// Icindekilerin hepsi (kirilinca yere sacilir)
+    pub fn drain(&mut self) -> Vec<Stack> {
+        self.slots.iter_mut().filter_map(|s| s.take()).collect()
+    }
+
+    /// Ag bicimi: dolu yuvalar (yuva, esya, adet, asinma)
+    pub fn to_net(&self) -> Vec<crate::protocol::ChestSlot> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.map(|s| (i as u8, s.id, s.count, s.wear)))
+            .collect()
+    }
+
+    /// Ag bicimindan (dogrulanmis yuvalar)
+    pub fn from_net(slots: &[crate::protocol::ChestSlot]) -> Chest {
+        let mut c = Chest::default();
+        for &(i, id, count, wear) in slots {
+            if let Some(s) = c.slots.get_mut(i as usize) {
+                *s = Some(Stack { id, count, wear });
+            }
+        }
+        c.sanitized()
+    }
+
+    /// Yigini sandiga koyar (once ayni esyali yiginlar, sonra bos yuvalar);
+    /// sigmayan kismi doner
+    pub fn insert(&mut self, stack: Stack) -> Option<Stack> {
+        let max = max_stack(stack.id);
+        let mut left = stack.count;
+        if stack.wear == 0 {
+            for s in self.slots.iter_mut().flatten().filter(|s| s.id == stack.id && s.wear == 0) {
+                let n = max.saturating_sub(s.count).min(left);
+                s.count += n;
+                left -= n;
+            }
+        }
+        for s in self.slots.iter_mut().filter(|s| s.is_none()) {
+            if left == 0 {
+                break;
+            }
+            let n = left.min(max);
+            *s = Some(stack.with_count(n));
+            left -= n;
+        }
+        (left > 0).then_some(stack.with_count(left))
     }
 }
 
@@ -468,7 +601,7 @@ mod tests {
     #[test]
     fn known_item_matches_old_definition() {
         let old = |id: u8| {
-            matches!(id, 1..=8 | 11..=14) || is_tool_or_item(id) || crate::mods::is_mod_block(id)
+            matches!(id, 1..=8 | 11..=21) || is_tool_or_item(id) || crate::mods::is_mod_block(id)
         };
         for id in 0..=255u8 {
             assert_eq!(known_item(id), old(id), "id {id}");
@@ -500,7 +633,20 @@ mod tests {
         assert!(break_time(STONE, Some(WOODEN_PICKAXE)) < break_time(STONE, None));
         assert_eq!(mined_drop(COAL_ORE, None), None);
         assert_eq!(mined_drop(COAL_ORE, Some(WOODEN_PICKAXE)), Some(COAL));
-        assert_eq!(mined_drop(STONE, Some(WOODEN_PICKAXE)), Some(STONE));
+        assert_eq!(mined_drop(STONE, Some(WOODEN_PICKAXE)), Some(COBBLESTONE));
+        // Demir cevheri tas kazma ister; tahta kazmayla hic kirilmaz
+        assert!(!can_break(IRON_ORE, Some(WOODEN_PICKAXE)) && can_break(IRON_ORE, Some(STONE_PICKAXE)));
+        assert_eq!(mined_drop(IRON_ORE, Some(IRON_PICKAXE)), Some(IRON_ORE));
+        assert_eq!(smelt_result(IRON_ORE), Some(IRON_INGOT));
+        assert_eq!(smelt_result(SAND), Some(GLASS));
+        // Seviye arttikca hizlanir; dayaniklilik artar
+        assert!(break_time(STONE, Some(IRON_PICKAXE)) < break_time(STONE, Some(STONE_PICKAXE)));
+        assert!(break_time(STONE, Some(STONE_PICKAXE)) < break_time(STONE, Some(WOODEN_PICKAXE)));
+        assert!(tool_durability(IRON_AXE) > tool_durability(STONE_AXE));
+        assert!(tool_damage(Some(IRON_AXE)) > tool_damage(Some(WOODEN_AXE)) && tool_damage(None) == 1);
+        // Kapi tek esya dusurur (hangi yarisi kirilirsa)
+        assert_eq!(drop_for(DOOR_TOP_OPEN), Some(DOOR));
+        assert!(!is_placeable(DOOR_TOP) && is_placeable(DOOR) && is_placeable(TORCH));
         assert!(!is_placeable(COAL) && !is_placeable(WOODEN_PICKAXE) && is_placeable(FURNACE));
     }
 
@@ -525,6 +671,31 @@ mod tests {
             assert!(is_tool(t) && max_stack(t) == 1 && item_group(t) == 0 && !is_placeable(t));
         }
         assert!(is_placeable(BED) && known_item(BED));
+    }
+
+    #[test]
+    fn chest_insert_net_roundtrip_and_sanitize() {
+        let mut c = Chest::default();
+        assert_eq!(c.slots.len(), CHEST_SLOTS);
+        assert_eq!(c.insert(Stack::new(COBBLESTONE, 100)), None);
+        assert_eq!(c.slots[0], Some(Stack::new(COBBLESTONE, 64)));
+        assert_eq!(c.slots[1], Some(Stack::new(COBBLESTONE, 36)));
+        // Asinmis alet ayri yuvaya, asinmasi korunur
+        let worn = Stack { id: IRON_AXE, count: 1, wear: 30 };
+        assert_eq!(c.insert(worn), None);
+        let back = Chest::from_net(&c.to_net());
+        assert_eq!(back, c);
+        // Dolu sandik: sigmayan doner
+        let mut full = Chest::default();
+        for s in full.slots.iter_mut() {
+            *s = Some(Stack::new(DIRT, 64));
+        }
+        assert_eq!(full.insert(Stack::new(DIRT, 5)), Some(Stack::new(DIRT, 5)));
+        // Bozuk veri: bilinmeyen esya ve sinir disi adet
+        let mut bad = Chest::from_net(&[(0, 9, 5, 0), (1, DIRT, 500, 7)]);
+        assert_eq!(bad.slots[0], None);
+        assert_eq!(bad.slots[1], Some(Stack::new(DIRT, 64)));
+        assert_eq!(bad.drain().len(), 1);
     }
 
     #[test]

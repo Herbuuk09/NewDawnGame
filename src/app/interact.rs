@@ -36,6 +36,11 @@ fn facing_rot_toward_viewer(front: Vec3) -> u8 {
     crate::world::rot_for_front(dir)
 }
 
+/// E / sag tikla kullanilan blok mu
+fn is_usable_block(b: u8) -> bool {
+    matches!(b, FURNACE | CHEST | CRAFTING_TABLE | BED) || is_door(b)
+}
+
 /// Bir kirimda suyun dolabilecegi en fazla hucre (dev bosluklarda takilmasin)
 const WATER_FILL_MAX: usize = 4096;
 
@@ -220,8 +225,8 @@ impl App {
                 }
             }
         }
-        let is_client = self.net.session.as_ref().is_some_and(|s| !s.is_host());
-        let mut bed_msg: Option<&str> = None;
+        let interact_pressed = is_key_pressed(self.settings.interact) && !std::mem::take(&mut self.game.interact_lock);
+        let mut use_cell: Option<Cell> = None;
         let g = &mut self.game;
         if let Some((target, _)) = aimed {
             g.breaking = None;
@@ -296,55 +301,53 @@ impl App {
                 // Basili tutulunca HOLD_REPEAT araliklarla koymaya devam eder
                 let right_held = is_mouse_button_down(MouseButton::Right) && g.place_cooldown <= 0.0;
                 let hit_id = g.world.get(hit.0, hit.1, hit.2);
-                if broke_block.is_none() && right_pressed && hit_id == BED && !g.player.crouching {
-                    // Yatak: dogus noktasi olur; geceyse sabah olur (istemci
-                    // saati degistiremez, host'unki gecer)
-                    let free = (1..=2).all(|dy| !is_solid(g.world.get(hit.0, hit.1 + dy, hit.2)));
-                    if free {
-                        // Ayak yatagin ustunde (blok ustu y + 0.5)
-                        g.spawn = vec3(hit.0 as f32, hit.1 as f32 + 0.5, hit.2 as f32);
-                        g.world.unsaved_changes = true;
-                        if !is_client && !crate::daytime::is_day(g.world.time_of_day) {
-                            g.world.time_of_day = crate::daytime::MORNING_HOUR;
-                            g.world.day += 1;
-                        }
-                        bed_msg = Some("[Sistem] Doğuş noktası yatağa ayarlandı");
-                    } else {
-                        bed_msg = Some("[Sistem] Yatağın üstü kapalı");
-                    }
+                let usable = is_usable_block(hit_id);
+                if broke_block.is_none() && usable && (interact_pressed || (right_pressed && !g.player.crouching)) {
+                    // Firin / sandik / masa acilir, kapi acilip kapanir, yatak
+                    // dogus noktasi olur (egilirken sag tik ise yanina blok koyar)
+                    use_cell = Some(hit);
                     g.breaking = None;
-                } else if broke_block.is_none() && right_pressed && hit_id == FURNACE && !g.player.crouching {
-                    // Firini ac (egilirken sag tik ise yanina blok koyar)
-                    g.world.furnaces.entry(hit).or_default();
-                    g.open_furnace = Some(hit);
-                    g.inventory_open = true;
-                    g.breaking = None;
-                    set_cursor_grab(false);
-                    show_mouse(true);
-                    self.skip_look = true;
-                } else if broke_block.is_none()
-                    && (right_pressed || (right_held && hit_id != FURNACE && hit_id != BED))
-                {
+                } else if broke_block.is_none() && (right_pressed || (right_held && !usable)) {
                     // Konamasa da (oyuncunun icine vb.) her karede tekrar denenmesin
                     g.place_cooldown = HOLD_REPEAT;
                     let old = g.world.get(prev.0, prev.1, prev.2);
                     // Tanri modunda envantere paletten blok alinir; koyunca azalmaz.
                     // Komur ve kazma gibi esyalar yere konamaz.
                     if let Some(place_id) = held.filter(|id| is_placeable(*id)) {
-                        if (old == AIR || old == WATER) && prev.1 >= 0 && prev.1 < CH {
+                        let free = |b: u8| b == AIR || b == WATER;
+                        let top = (prev.0, prev.1 + 1, prev.2);
+                        // Kapi iki blok yuksek (ustu de bos olmali); mesale bir
+                        // blogun ustune konur
+                        let fits = match place_id {
+                            DOOR => prev.1 + 1 < CH && free(g.world.get(top.0, top.1, top.2)),
+                            TORCH => is_solid(g.world.get(prev.0, prev.1 - 1, prev.2)),
+                            _ => true,
+                        };
+                        if free(old) && fits && prev.1 >= 0 && prev.1 < CH {
                             // Baska bir oyuncunun icine blok konmaz (onu hapsetmesin)
+                            let door = place_id == DOOR;
                             let blocks_other = self
                                 .net
                                 .remotes
                                 .values()
                                 .filter_map(|r| r.feet())
-                                .any(|feet| cell_hits_player(prev, feet));
+                                .any(|feet| cell_hits_player(prev, feet) || (door && cell_hits_player(top, feet)));
+                            let old_top = g.world.get(top.0, top.1, top.2);
                             g.world.set(prev.0, prev.1, prev.2, place_id);
+                            if door {
+                                g.world.set(top.0, top.1, top.2, DOOR_TOP);
+                            }
                             if blocks_other || collides(&g.world, g.player.pos) {
                                 g.world.set(prev.0, prev.1, prev.2, old);
+                                if door {
+                                    g.world.set(top.0, top.1, top.2, old_top);
+                                }
                             } else {
                                 if place_id == FURNACE {
                                     g.world.furnaces.insert(prev, Furnace::default());
+                                }
+                                if place_id == CHEST {
+                                    g.world.chests.insert(prev, Chest::default());
                                 }
                                 if !g.god_mode {
                                     g.inventory.consume(g.selected);
@@ -355,10 +358,19 @@ impl App {
                                 // onlari birlestirir), paket on yuz verince gorunur.
                                 let rot = facing_rot_toward_viewer(f.front);
                                 g.world.set_facing(prev.0, prev.1, prev.2, rot);
+                                if door {
+                                    g.world.set_facing(top.0, top.1, top.2, rot);
+                                }
                                 if let Some(session) = self.net.session.as_mut() {
                                     session.send_block(prev.0, prev.1, prev.2, place_id);
+                                    if door {
+                                        session.send_block(top.0, top.1, top.2, DOOR_TOP);
+                                    }
                                     if rot != 0 {
                                         session.send_facing(prev.0, prev.1, prev.2, rot);
+                                        if door {
+                                            session.send_facing(top.0, top.1, top.2, rot);
+                                        }
                                     }
                                 }
                             }
@@ -373,8 +385,8 @@ impl App {
         if !fresh_click && (placed_block.is_some() || (g.god_mode && broke_block.is_some())) && g.player_anim.swing() {
             g.swing_seq = g.swing_seq.wrapping_add(1);
         }
-        if let Some(msg) = bed_msg {
-            self.chat.push(msg);
+        if let Some(cell) = use_cell {
+            self.use_block(cell);
         }
 
         // Mod betikleri: blok koyma olayi
@@ -385,6 +397,80 @@ impl App {
         }
         if let Some((hit, old_id)) = broke_block {
             self.break_block(f, hit, old_id, held);
+        }
+    }
+
+    /// Bakilan blogu kullan (E ya da sag tik): firin / sandik / calisma
+    /// masasi acilir, kapi acilip kapanir, yatak dogus noktasi olur.
+    pub(super) fn use_block(&mut self, cell: Cell) {
+        let is_client = self.net.session.as_ref().is_some_and(|s| !s.is_host());
+        let g = &mut self.game;
+        let id = g.world.get(cell.0, cell.1, cell.2);
+        let open_screen = |g: &mut Game| {
+            g.inventory_open = true;
+            g.breaking = None;
+            set_cursor_grab(false);
+            show_mouse(true);
+        };
+        match id {
+            FURNACE => {
+                g.world.furnaces.entry(cell).or_default();
+                g.open_furnace = Some(cell);
+                open_screen(g);
+                self.skip_look = true;
+            }
+            CHEST => {
+                g.world.chests.entry(cell).or_default();
+                g.open_chest = Some(cell);
+                open_screen(g);
+                self.skip_look = true;
+            }
+            CRAFTING_TABLE => {
+                g.open_table = Some(cell);
+                g.craft_grid.size = 3;
+                crate::ui::set_book_open(false);
+                open_screen(g);
+                self.skip_look = true;
+            }
+            BED => {
+                // Dogus noktasi olur; geceyse sabah olur (istemci saati
+                // degistiremez, host'unki gecer)
+                let free = (1..=2).all(|dy| !is_solid(g.world.get(cell.0, cell.1 + dy, cell.2)));
+                let msg = if free {
+                    // Ayak yatagin ustunde (blok ustu y + 0.5)
+                    g.spawn = vec3(cell.0 as f32, cell.1 as f32 + 0.5, cell.2 as f32);
+                    g.world.unsaved_changes = true;
+                    if !is_client && !crate::daytime::is_day(g.world.time_of_day) {
+                        g.world.time_of_day = crate::daytime::MORNING_HOUR;
+                        g.world.day += 1;
+                    }
+                    "[Sistem] Doğuş noktası yatağa ayarlandı"
+                } else {
+                    "[Sistem] Yatağın üstü kapalı"
+                };
+                self.chat.push(msg);
+            }
+            _ if is_door(id) => {
+                // Iki yari birlikte acilir / kapanir
+                let lower = if is_door_top(id) { (cell.0, cell.1 - 1, cell.2) } else { cell };
+                let upper = (lower.0, lower.1 + 1, lower.2);
+                for c in [lower, upper] {
+                    let b = g.world.get(c.0, c.1, c.2);
+                    if is_door(b) {
+                        let rot = g.world.facing_of(c.0, c.1, c.2);
+                        let nb = door_toggled(b);
+                        g.world.set(c.0, c.1, c.2, nb);
+                        g.world.set_facing(c.0, c.1, c.2, rot);
+                        if let Some(session) = self.net.session.as_mut() {
+                            session.send_block(c.0, c.1, c.2, nb);
+                            if rot != 0 {
+                                session.send_facing(c.0, c.1, c.2, rot);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -413,6 +499,42 @@ impl App {
             session.send_block(hit.0, hit.1, hit.2, if filled.is_empty() { AIR } else { WATER });
         }
         let center = vec3(hit.0 as f32, hit.1 as f32, hit.2 as f32);
+        // Birlikte gidenler: kapinin diger yarisi, ustteki mesale / kapi
+        // (altindaki blok gitti). Kapi tek esya dusurur.
+        let mut extra: Vec<(Cell, u8)> = Vec::new();
+        if is_door(old_id) {
+            let other = if is_door_top(old_id) { (hit.0, hit.1 - 1, hit.2) } else { (hit.0, hit.1 + 1, hit.2) };
+            let b = g.world.get(other.0, other.1, other.2);
+            if is_door(b) {
+                extra.push((other, 0));
+            }
+        } else {
+            let above = (hit.0, hit.1 + 1, hit.2);
+            let a = g.world.get(above.0, above.1, above.2);
+            if a == TORCH || (is_door(a) && !is_door_top(a)) {
+                extra.push((above, drop_for(a).unwrap_or(0)));
+                if is_door(a) {
+                    extra.push(((above.0, above.1 + 1, above.2), 0));
+                }
+            }
+        }
+        for &(c, drop) in &extra {
+            g.world.set(c.0, c.1, c.2, AIR);
+            if let Some(session) = self.net.session.as_mut() {
+                session.send_block(c.0, c.1, c.2, AIR);
+            }
+            if drop != 0 && !g.god_mode {
+                let at = vec3(c.0 as f32, c.1 as f32, c.2 as f32);
+                spawn_drop(&mut g.dropped, self.net.session.as_mut(), at, drop, 1, 2.0, 0.4);
+            }
+        }
+        // Kirilan sandigin icindekiler (sandik agla eslenir: sadece kiran sacar)
+        if let Some(mut chest) = g.world.chests.remove(&hit) {
+            for s in chest.drain() {
+                spawn_drop(&mut g.dropped, self.net.session.as_mut(), center, s.id, s.count, 3.0, 0.4);
+            }
+            g.world.unsaved_changes = true;
+        }
         // Kirilan firinin icindekiler (her modda) yere sacilir. Firin icerigi
         // eslenmez: diger oyuncular kendi kopyalarini sacar (net.rs).
         if let Some(mut fur) = g.world.furnaces.remove(&hit) {

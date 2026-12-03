@@ -37,8 +37,11 @@ const MAX_ITEM_SIDE: u32 = 256;
 const MAX_UI_SIDE: u32 = 512;
 
 /// Oyunun bloklari (dokusu olanlar), resource_packs ile ayni sira
-pub const VANILLA_BLOCKS: [u8; 13] =
-    [GRASS, STONE, DIRT, SAND, WOOD, LEAVES, SNOW, PLANKS, WATER, COAL_ORE, COAL_BLOCK, FURNACE, BED];
+pub const VANILLA_BLOCKS: [u8; 21] = [
+    GRASS, STONE, DIRT, SAND, WOOD, LEAVES, SNOW, PLANKS, WATER, COAL_ORE, COAL_BLOCK, FURNACE, BED,
+    crate::COBBLESTONE, crate::IRON_ORE, crate::CRAFTING_TABLE, crate::CHEST, crate::GLASS, crate::TORCH,
+    crate::DOOR, crate::DOOR_TOP,
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PackEntry {
@@ -444,7 +447,22 @@ impl FlatRef {
 }
 
 /// Oyunun kendi esyalari (blok olmayan)
-const VANILLA_ITEMS: [u8; 6] = [COAL, WOODEN_PICKAXE, WOODEN_AXE, WOODEN_SHOVEL, RAW_MEAT, COOKED_MEAT];
+const VANILLA_ITEMS: [u8; 14] = [
+    COAL,
+    crate::STICK,
+    crate::IRON_INGOT,
+    WOODEN_PICKAXE,
+    WOODEN_AXE,
+    WOODEN_SHOVEL,
+    crate::STONE_PICKAXE,
+    crate::STONE_AXE,
+    crate::STONE_SHOVEL,
+    crate::IRON_PICKAXE,
+    crate::IRON_AXE,
+    crate::IRON_SHOVEL,
+    RAW_MEAT,
+    COOKED_MEAT,
+];
 
 /// Esya simgesinin dosya adi (ui::icons::item_icon_name ile ayni kural)
 fn item_file_key(id: u8) -> Option<String> {
@@ -454,6 +472,9 @@ fn item_file_key(id: u8) -> Option<String> {
         WOODEN_AXE => return Some("wooden_axe".into()),
         WOODEN_SHOVEL => return Some("wooden_shovel".into()),
         RAW_MEAT => return Some("raw_meat".into()),
+        _ if crate::mods::VANILLA_NAMES.iter().any(|(_, v)| *v == id) && id >= 100 => {
+            return crate::mods::VANILLA_NAMES.iter().find(|(_, v)| *v == id).map(|(n, _)| n.to_string());
+        }
         COOKED_MEAT => return Some("cooked_meat".into()),
         _ => {}
     }

@@ -8,9 +8,11 @@ use std::f32::consts::FRAC_PI_2;
 
 impl Mobs {
     /// Kameraya varlik mesafesinden (active_radius, yatay) yakin hayvanlari ciz
-    pub fn draw(&mut self, camera: Vec3) {
+    /// `tint`: konumdaki isik rengi (bkz. app/sky.rs tint_at)
+    pub fn draw(&mut self, camera: Vec3, tint: &dyn Fn(Vec3) -> Color) {
         let mut batch = CubeBatch::new();
         for m in visible(&self.list, camera, self.active_radius) {
+            crate::character::set_light_tint(tint(m.pos + vec3(0.0, 0.6, 0.0)));
             draw_mob(&mut batch, m);
         }
         batch.flush();

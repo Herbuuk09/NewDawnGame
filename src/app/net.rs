@@ -339,10 +339,17 @@ impl App {
                     if !list.is_empty() {
                         session.send_facings_to(id, &list);
                     }
+                    for (pos, chest) in &self.game.world.chests {
+                        session.send_chest_to(id, *pos, chest.to_net());
+                    }
                 }
                 self.net.remote_mut(id).name = name;
             }
             NetEvent::Facing(list) => self.net.pending_facings.extend(list),
+            NetEvent::Chest { pos, slots } => {
+                self.game.world.chests.insert(pos, crate::survival::Chest::from_net(&slots));
+                self.game.world.unsaved_changes = true;
+            }
             NetEvent::PlayerSkin { id, skin } => self.net.remote_mut(id).look = look_from_skin(&skin),
             NetEvent::PlayerState { id, state } => self.net.remote_mut(id).apply_state(state, get_time()),
             NetEvent::Leave { id } => self.net.remove_remote(id),

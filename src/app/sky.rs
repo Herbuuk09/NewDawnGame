@@ -1,0 +1,180 @@
+//! Gokyuzu ve ayri cizilen dunya parcalari: Gunes ve Ay, mesale ve kapi
+//! (ince geometri chunk mesh'ine sigmaz), ekran kenari kararmasi (vinyet).
+use super::*;
+use crate::character::{block_cube_textures, clear_light_tint, set_light_tint, CubeBatch};
+use crate::render::SceneLight;
+use crate::world::light::{block_of, sky_of};
+use std::f32::consts::TAU;
+
+/// Gunes / Ay'in kameraya uzakligi (gorunen boy buna gore)
+const SKY_DISTANCE: f32 = 400.0;
+const SUN_SIZE: f32 = 46.0;
+const MOON_SIZE: f32 = 34.0;
+/// Mesale / kapi bu kadar chunk yakinsa cizilir
+const SPECIAL_CHUNKS: i32 = 6;
+
+/// Gunesin gokteki yonu: oglen (saat 5) tepede, dogu (-X) safak, bati (+X) aksam
+pub fn sun_direction(hour: f32) -> Vec3 {
+    let a = (hour - 5.0) / daytime::HOURS_PER_DAY * TAU;
+    vec3(a.sin(), a.cos(), 0.18).normalize()
+}
+
+/// Kameraya bakan kare (dunya ekseninde `dir` yonunde, `size` kenar)
+fn sky_square(batch: &mut CubeBatch, camera: Vec3, dir: Vec3, size: f32, color: Color) {
+    let center = camera + dir * SKY_DISTANCE;
+    let right = dir.cross(Vec3::Z).normalize_or_zero() * (size / 2.0);
+    let up = right.cross(dir).normalize_or_zero() * (size / 2.0);
+    let v = |p: Vec3| macroquad::models::Vertex::new2(p, vec2(0.0, 0.0), color);
+    let (a, b, c, d) = (center - right - up, center + right - up, center + right + up, center - right + up);
+    batch.tri(None, [v(a), v(b), v(c)]);
+    batch.tri(None, [v(a), v(c), v(d)]);
+}
+
+/// Gunes ve Ay (arazinin arkasinda kalir: derinlige yazilmadan once cizilir)
+pub fn draw_sky_bodies(camera: Vec3, hour: f32) {
+    clear_light_tint();
+    let sun = sun_direction(hour);
+    let mut batch = CubeBatch::new();
+    unsafe {
+        get_internal_gl().quad_gl.depth_test(false);
+    }
+    if sun.y > -0.2 {
+        sky_square(&mut batch, camera, sun, SUN_SIZE * 1.6, Color::new(1.0, 0.85, 0.45, 0.18));
+        sky_square(&mut batch, camera, sun, SUN_SIZE, Color::new(1.0, 0.93, 0.62, 1.0));
+    }
+    let moon = -sun;
+    if moon.y > -0.2 {
+        sky_square(&mut batch, camera, moon, MOON_SIZE, Color::new(0.86, 0.88, 0.92, 1.0));
+        // Ay lekeleri
+        let right = moon.cross(Vec3::Z).normalize_or_zero();
+        let up = right.cross(moon).normalize_or_zero();
+        for (dx, dy, s) in [(-0.2, 0.15, 0.28), (0.22, -0.1, 0.22), (0.05, -0.28, 0.16)] {
+            let off = (right * dx + up * dy) * MOON_SIZE / SKY_DISTANCE;
+            sky_square(&mut batch, camera, (moon + off).normalize(), MOON_SIZE * s, Color::new(0.70, 0.72, 0.78, 1.0));
+        }
+    }
+    batch.flush();
+    unsafe {
+        get_internal_gl().quad_gl.depth_test(true);
+    }
+}
+
+/// Hucrenin isik rengi (dunya cizimleri icin)
+pub fn tint_at(world: &World, light: &SceneLight, p: Vec3) -> Color {
+    let c = cell_of(p);
+    let l = world.light_at(c.0, c.1, c.2);
+    light.tint(sky_of(l), block_of(l))
+}
+
+/// Yan yonun birim vektoru (2 +X, 3 -X, 4 +Z, 5 -Z)
+fn dir_vec(dir: usize) -> Vec3 {
+    match dir {
+        2 => Vec3::X,
+        3 => -Vec3::X,
+        4 => Vec3::Z,
+        _ => -Vec3::Z,
+    }
+}
+
+/// Mesaleler ve kapilar (kameraya yakin chunk'lardaki)
+pub fn draw_special_blocks(world: &World, textures: &HashMap<(u8, u8), Texture2D>, camera: Vec3, light: &SceneLight) {
+    let (ccx, ccz) = ((camera.x / 16.0).floor() as i32, (camera.z / 16.0).floor() as i32);
+    let mut batch = CubeBatch::new();
+    let m = Mat4::IDENTITY;
+    for dz in -SPECIAL_CHUNKS..=SPECIAL_CHUNKS {
+        for dx in -SPECIAL_CHUNKS..=SPECIAL_CHUNKS {
+            let Some(chunk) = world.chunks.get(&(ccx + dx, ccz + dz)) else {
+                continue;
+            };
+            for &(x, y, z) in &chunk.specials {
+                let b = world.get(x, y, z);
+                let p = vec3(x as f32, y as f32, z as f32);
+                if b == TORCH {
+                    set_light_tint(tint_at(world, light, p));
+                    batch.color_cube(&m, p + vec3(0.0, -0.2, 0.0), vec3(0.125, 0.6, 0.125), Color::new(0.45, 0.30, 0.14, 1.0));
+                    // Alev kendi isigini verir: boyanmaz
+                    clear_light_tint();
+                    batch.color_cube(&m, p + vec3(0.0, 0.14, 0.0), vec3(0.16, 0.16, 0.16), Color::new(1.0, 0.80, 0.30, 1.0));
+                    batch.color_cube(&m, p + vec3(0.0, 0.17, 0.0), vec3(0.09, 0.09, 0.09), Color::new(1.0, 0.97, 0.75, 1.0));
+                } else if is_door(b) {
+                    set_light_tint(tint_at(world, light, p));
+                    // Kapali: on yuzde (koyana bakan kenar); acik: yan kenara yatar
+                    let rot = world.facing_of(x, y, z) as usize;
+                    let cycle = [4usize, 2, 5, 3];
+                    let front = cycle[rot % 4];
+                    let side = if is_door_open(b) { cycle[(rot + 1) % 4] } else { front };
+                    let n = dir_vec(side);
+                    let thick = 3.0 / 16.0;
+                    let center = p + n * (0.5 - thick / 2.0);
+                    let size = vec3(
+                        if n.x != 0.0 { thick } else { 1.0 },
+                        1.0,
+                        if n.z != 0.0 { thick } else { 1.0 },
+                    );
+                    match block_cube_textures(textures, b) {
+                        Some(t) => batch.block_cube(&m, center, size, t, WHITE),
+                        None => batch.color_cube(&m, center, size, face_color(b, 0, 1.0, 1.0)),
+                    }
+                }
+            }
+        }
+    }
+    batch.flush();
+    clear_light_tint();
+}
+
+thread_local! {
+    /// Vinyet dokusu (bir kez uretilir)
+    static VIGNETTE: std::cell::RefCell<Option<Texture2D>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Ekran kenarlarini karartir. `percent` 0..100 (ayarlardaki vinyet)
+pub fn draw_vignette(percent: f32) {
+    if percent <= 0.5 {
+        return;
+    }
+    let tex = VIGNETTE.with(|v| {
+        v.borrow_mut()
+            .get_or_insert_with(|| {
+                const S: u16 = 128;
+                let mut img = Image::gen_image_color(S, S, Color::new(0.0, 0.0, 0.0, 0.0));
+                for y in 0..S as u32 {
+                    for x in 0..S as u32 {
+                        let dx = (x as f32 + 0.5) / S as f32 * 2.0 - 1.0;
+                        let dy = (y as f32 + 0.5) / S as f32 * 2.0 - 1.0;
+                        // Ortasi acik, kenara dogru yumusak kararir
+                        let d = (dx * dx + dy * dy).sqrt() / std::f32::consts::SQRT_2;
+                        let a = ((d - 0.35) / 0.65).clamp(0.0, 1.0);
+                        img.set_pixel(x, y, Color::new(0.0, 0.0, 0.0, a * a));
+                    }
+                }
+                let t = Texture2D::from_image(&img);
+                t.set_filter(FilterMode::Linear);
+                t
+            })
+            .clone()
+    });
+    let alpha = (percent / 100.0).clamp(0.0, 1.0) * 0.95;
+    draw_texture_ex(
+        &tex,
+        0.0,
+        0.0,
+        Color::new(1.0, 1.0, 1.0, alpha),
+        DrawTextureParams { dest_size: Some(vec2(screen_width(), screen_height())), ..Default::default() },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sun_is_overhead_at_noon_and_below_at_midnight() {
+        assert!(sun_direction(5.0).y > 0.9, "oglen tepede");
+        assert!(sun_direction(15.0).y < -0.9, "gece yarisi altta");
+        // Safak ve aksam ufka yakin, ters yonlerde
+        let (dawn, dusk) = (sun_direction(0.0), sun_direction(10.0));
+        assert!(dawn.y.abs() < 0.2 && dusk.y.abs() < 0.2);
+        assert!(dawn.x < 0.0 && dusk.x > 0.0);
+    }
+}

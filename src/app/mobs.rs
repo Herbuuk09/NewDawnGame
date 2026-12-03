@@ -6,17 +6,12 @@
 use super::*;
 use crate::mobs::GOD_DAMAGE;
 
-/// Oyuncunun vurus hasari: baltayla 3, kazma / kurekle 2, elle 1; tanri
-/// modunda olum
+/// Oyuncunun vurus hasari: alete gore (bkz. survival::tool_damage); tanri modunda olum
 pub fn mob_damage(held: Option<u8>, god: bool) -> i32 {
     if god {
         GOD_DAMAGE
-    } else if held == Some(WOODEN_AXE) {
-        3
-    } else if held.is_some_and(is_tool) {
-        2
     } else {
-        1
+        crate::survival::tool_damage(held)
     }
 }
 

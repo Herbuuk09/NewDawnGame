@@ -15,6 +15,8 @@ pub struct MeshVertex {
     pub pos: [f32; 3],
     pub tex: [u8; 4],
     pub color: [u8; 4],
+    /// Isik: [gokyuzu 0..15, blok 0..15] (bkz. world::light)
+    pub light: [u8; 2],
 }
 
 impl MeshVertex {
@@ -24,6 +26,8 @@ impl MeshVertex {
             pos,
             tex: [enc(uv[0]), enc(uv[1]), 0, 0],
             color: [shade, shade, shade, 255],
+            // Varsayilan: acik gokyuzu (uzak / LOD arazi)
+            light: [15, 0],
         }
     }
 }
@@ -44,6 +48,8 @@ impl MeshVertex {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ChunkVertex {
     pub packed: [u16; 4],
+    /// Isik: [gokyuzu, blok, 0, 0] (0..15). Shader'da `light` niteligi.
+    pub light: [u8; 4],
 }
 
 /// Konum birimi: yarim blok
@@ -71,6 +77,7 @@ impl ChunkVertex {
         debug_assert!(cell[0] < 32 && cell[1] < 32, "atlas hucresi 5 bite sigmiyor");
         let (col, row) = ((cell[0] & 31) as u32, (cell[1] & 31) as u32);
         ChunkVertex {
+            light: [v.light[0].min(15), v.light[1].min(15), 0, 0],
             packed: [
                 (q(v.pos[0], origin[0]) | shade << 11 | (water as u32) << 13) as u16,
                 (q(v.pos[1] + lift, origin[1]) | col << 11) as u16,
@@ -211,6 +218,10 @@ pub struct PackedGeometry {
     pub vertices: Vec<ChunkVertex>,
     /// Vertex konumlarinin koku (bkz. ChunkVertex)
     pub origin: [f32; 3],
+    /// Merkez chunk'in isigi (tam detayda; bkz. world::MeshOutput::light)
+    pub light: Vec<u8>,
+    /// Ayri cizilen bloklar (mesale, kapi): dunya konumlari
+    pub specials: Vec<(i32, i32, i32)>,
     /// Opak yuzler, yone gore sirali
     pub opaque: Vec<DrawRange>,
     /// Su (ayri, seffaf cizilir)

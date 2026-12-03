@@ -32,6 +32,9 @@ fn default_true() -> bool {
 struct ServerWorld {
     seed: u32,
     edits: Vec<(i32, i32, i32, u8)>,
+    /// Sandiklarin icerigi (konum, yuvalar)
+    #[serde(default)]
+    chests: Vec<((i32, i32, i32), Vec<protocol::ChestSlot>)>,
     /// Oyuncular birbirine vurabilir mi (eski dosya: acik)
     #[serde(default = "default_true")]
     pvp: bool,
@@ -45,10 +48,13 @@ fn arg_value(args: &[String], name: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
-fn save_edits(path: &PathBuf, seed: u32, edits: &HashMap<(i32, i32, i32), u8>, pvp: bool) {
+type Chests = HashMap<(i32, i32, i32), Vec<protocol::ChestSlot>>;
+
+fn save_edits(path: &PathBuf, seed: u32, edits: &HashMap<(i32, i32, i32), u8>, chests: &Chests, pvp: bool) {
     let data = ServerWorld {
         seed,
         edits: edits.iter().map(|(p, id)| (p.0, p.1, p.2, *id)).collect(),
+        chests: chests.iter().map(|(p, s)| (*p, s.clone())).collect(),
         pvp,
     };
     let bytes = match serde_json::to_vec(&data) {
@@ -160,6 +166,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "off" | "0" | "false" => false,
         _ => saved.as_ref().map_or(true, |w| w.pvp),
     };
+    let mut chests: Chests = saved
+        .as_ref()
+        .map(|w| {
+            w.chests
+                .iter()
+                .map(|(p, s)| (*p, protocol::sanitize_chest(s.clone(), protocol::valid_item_id_any_mod)))
+                .collect()
+        })
+        .unwrap_or_default();
     let mut edits: HashMap<(i32, i32, i32), u8> = saved
         .map(|w| w.edits.into_iter().map(|(x, y, z, id)| ((x, y, z), id)).collect())
         .unwrap_or_default();
@@ -243,6 +258,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     for part in all.chunks(300) {
                         send(&mut server, &Msg::Edits(part.to_vec()));
                     }
+                    for (pos, slots) in &chests {
+                        send(&mut server, &Msg::Chest { pos: *pos, slots: slots.clone() });
+                    }
                     for msg in items.spawn_messages() {
                         send(&mut server, &msg);
                     }
@@ -306,6 +324,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         && positions.get(&sender).map_or(false, |p| within_reach(*p, x, y, z));
                     if ok {
                         edits.insert((x, y, z), id);
+                        // Sandik kirildi / yerine baska blok kondu: icerigi gider
+                        if id != BLOCK_CHEST {
+                            chests.remove(&(x, y, z));
+                        }
                         dirty = true;
                         server.broadcast_message_except(
                             sender,
@@ -315,6 +337,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 // Blok yonleri: erim dogrulanip digerlerine dagitilir (sunucu saklamaz)
+                // Sandik: erim dogrulanip saklanir ve digerlerine dagitilir
+                Some(Msg::Chest { pos, slots }) => {
+                    let near = positions.get(&sender).is_some_and(|p| within_reach(*p, pos.0, pos.1, pos.2));
+                    if near && protocol::valid_block_y(pos.1) {
+                        let slots = protocol::sanitize_chest(slots, protocol::valid_item_id_any_mod);
+                        chests.insert(pos, slots.clone());
+                        server.broadcast_message_except(sender, DefaultChannel::ReliableOrdered, encode(&Msg::Chest { pos, slots }));
+                    }
+                }
                 Some(Msg::Facing(list)) => {
                     let ok: Vec<_> = sanitize_facings(list)
                         .into_iter()
@@ -492,7 +523,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         transport.send_packets(&mut server);
         if dirty && last_save.elapsed() > Duration::from_secs(30) {
-            save_edits(&world_path, seed, &edits, pvp);
+            save_edits(&world_path, seed, &edits, &chests, pvp);
             last_save = Instant::now();
             dirty = false;
         }
@@ -500,7 +531,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     println!("Kapatılıyor, dünya kaydediliyor...");
-    save_edits(&world_path, seed, &edits, pvp);
+    save_edits(&world_path, seed, &edits, &chests, pvp);
     // Oyunculara hemen haber ver (15 sn zaman asimi beklemesinler): guvenilir
     // kanal + 3 kopya guvenilmez kanal, sonra netcode kapanisi.
     let bye = encode(&Msg::Disconnect { reason: HOST_CLOSED_TEXT.to_string() });

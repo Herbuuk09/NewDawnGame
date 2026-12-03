@@ -9,7 +9,7 @@ pub mod text_input;
 mod widgets;
 
 pub use hud::*;
-pub use icons::{clear_mod_icons, draw_speaking_icon};
+pub use icons::{clear_mod_icons, draw_speaking_icon, tool_head_colors};
 pub use inventory::*;
 pub use text_input::{TextInput, TextStyle};
 pub use widgets::*;

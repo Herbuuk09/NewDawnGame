@@ -73,6 +73,8 @@ pub enum NetEvent {
     MobAttacked { attacker: u64, id: u64 },
     /// Blok yonleri (dogrulanmis): dunyaya uygulanir
     Facing(Vec<(i32, i32, i32, u8)>),
+    /// Sandigin icerigi (dogrulanmis): yerel kopyanin yerine gecer
+    Chest { pos: (i32, i32, i32), slots: Vec<crate::protocol::ChestSlot> },
     /// Istemci: sunucunun oyun saati (dogrulanmis). Yerel saat buna esitlenir.
     Time { hour: f32, day: u32 },
 }
@@ -127,6 +129,7 @@ const _: () = assert!(ITEM_RAW_MEAT == crate::blocks::RAW_MEAT);
 const _: () = assert!(ITEM_COOKED_MEAT == crate::blocks::COOKED_MEAT);
 const _: () = assert!(ITEM_WOODEN_AXE == crate::blocks::WOODEN_AXE);
 const _: () = assert!(ITEM_WOODEN_SHOVEL == crate::blocks::WOODEN_SHOVEL);
+const _: () = assert!(ITEM_LAST == crate::blocks::IRON_SHOVEL);
 const _: () = assert!(MAX_DEATH_STACKS == crate::survival::INVENTORY_SLOTS + 1);
 const _: () = assert!(MAX_STACK_COUNT == crate::survival::STACK_SIZE);
 
@@ -519,6 +522,23 @@ impl MultiplayerSession {
             state.send_reliable(&msg);
         } else if let Some(host) = self.host.as_mut() {
             host.broadcast_reliable(None, &msg);
+        }
+    }
+
+    /// Degistirdigin sandigin icerigi (herkese)
+    pub fn send_chest(&mut self, pos: (i32, i32, i32), slots: Vec<crate::protocol::ChestSlot>) {
+        let msg = Msg::Chest { pos, slots };
+        if let Some(state) = self.client.as_mut() {
+            state.send_reliable(&msg);
+        } else if let Some(host) = self.host.as_mut() {
+            host.broadcast_reliable(None, &msg);
+        }
+    }
+
+    /// Host: yeni gelen oyuncuya bir sandigin icerigi
+    pub fn send_chest_to(&mut self, id: u64, pos: (i32, i32, i32), slots: Vec<crate::protocol::ChestSlot>) {
+        if let Some(host) = self.host.as_mut() {
+            host.send_reliable(id, encode(&Msg::Chest { pos, slots }));
         }
     }
 

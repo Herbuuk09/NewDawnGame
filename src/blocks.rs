@@ -26,6 +26,23 @@ pub const COAL_BLOCK: u8 = 12;
 pub const FURNACE: u8 = 13;
 /// Sag tik: dogus noktasi olur, geceyse sabah olur
 pub const BED: u8 = 14;
+/// Tas kirilinca duser
+pub const COBBLESTONE: u8 = 15;
+/// Tas kazma ister; firinda demir kulcesi olur
+pub const IRON_ORE: u8 = 16;
+/// 3x3 uretim izgarasi
+pub const CRAFTING_TABLE: u8 = 17;
+/// 27 yuvalik depo
+pub const CHEST: u8 = 18;
+/// Seffaf blok
+pub const GLASS: u8 = 19;
+/// Isik verir; icinden gecilir
+pub const TORCH: u8 = 20;
+/// Kapi: alt / ust yari, kapali / acik (envanterde sadece DOOR)
+pub const DOOR: u8 = 21;
+pub const DOOR_TOP: u8 = 22;
+pub const DOOR_OPEN: u8 = 23;
+pub const DOOR_TOP_OPEN: u8 = 24;
 
 // ---- Esyalar (100 ve ustu): envanterde durur ama yere konamaz
 pub const COAL: u8 = 100;
@@ -37,9 +54,44 @@ pub const COOKED_MEAT: u8 = 103;
 pub const WOODEN_AXE: u8 = 104;
 /// Toprak, cimen, kum ve kari hizli kirar
 pub const WOODEN_SHOVEL: u8 = 105;
+/// Aletlerin sapi, mesale
+pub const STICK: u8 = 106;
+pub const IRON_INGOT: u8 = 107;
+pub const STONE_PICKAXE: u8 = 108;
+pub const STONE_AXE: u8 = 109;
+pub const STONE_SHOVEL: u8 = 110;
+pub const IRON_PICKAXE: u8 = 111;
+pub const IRON_AXE: u8 = 112;
+pub const IRON_SHOVEL: u8 = 113;
+
+/// Kapi blogu mu (dort hali)
+pub fn is_door(b: u8) -> bool {
+    (DOOR..=DOOR_TOP_OPEN).contains(&b)
+}
+
+/// Kapinin ust yarisi mi
+pub fn is_door_top(b: u8) -> bool {
+    b == DOOR_TOP || b == DOOR_TOP_OPEN
+}
+
+/// Acik kapi mi (icinden gecilir)
+pub fn is_door_open(b: u8) -> bool {
+    b == DOOR_OPEN || b == DOOR_TOP_OPEN
+}
+
+/// Kapinin acilip kapanmis hali (ayni yari)
+pub fn door_toggled(b: u8) -> u8 {
+    match b {
+        DOOR => DOOR_OPEN,
+        DOOR_OPEN => DOOR,
+        DOOR_TOP => DOOR_TOP_OPEN,
+        DOOR_TOP_OPEN => DOOR_TOP,
+        other => other,
+    }
+}
 
 /// Yaratici modu paletindeki bloklar / esyalar
-pub const HOTBAR: [u8; 18] = [
+pub const HOTBAR: [u8; 33] = [
     GRASS,
     DIRT,
     STONE,
@@ -52,10 +104,25 @@ pub const HOTBAR: [u8; 18] = [
     COAL_BLOCK,
     FURNACE,
     BED,
+    COBBLESTONE,
+    IRON_ORE,
+    CRAFTING_TABLE,
+    CHEST,
+    GLASS,
+    TORCH,
+    DOOR,
     COAL,
+    STICK,
+    IRON_INGOT,
     WOODEN_PICKAXE,
     WOODEN_AXE,
     WOODEN_SHOVEL,
+    STONE_PICKAXE,
+    STONE_AXE,
+    STONE_SHOVEL,
+    IRON_PICKAXE,
+    IRON_AXE,
+    IRON_SHOVEL,
     RAW_MEAT,
     COOKED_MEAT,
 ];
@@ -81,8 +148,19 @@ pub fn face_color(b: u8, ny: i32, var: f32, shade: f32) -> Color {
         COAL_BLOCK => (0.13, 0.13, 0.14),
         FURNACE => (0.46, 0.46, 0.48),
         BED => (0.72, 0.16, 0.16),
+        COBBLESTONE => (0.44, 0.44, 0.46),
+        IRON_ORE => (0.58, 0.52, 0.48),
+        CRAFTING_TABLE => (0.62, 0.44, 0.24),
+        CHEST => (0.66, 0.46, 0.20),
+        GLASS => (0.78, 0.90, 0.95),
+        TORCH => (0.98, 0.78, 0.30),
+        DOOR | DOOR_TOP | DOOR_OPEN | DOOR_TOP_OPEN => (0.62, 0.44, 0.22),
+        STICK => (0.52, 0.36, 0.18),
+        IRON_INGOT => (0.82, 0.82, 0.84),
         COAL => (0.10, 0.10, 0.11),
         WOODEN_PICKAXE | WOODEN_AXE | WOODEN_SHOVEL => (0.55, 0.38, 0.18),
+        STONE_PICKAXE | STONE_AXE | STONE_SHOVEL => (0.55, 0.38, 0.18),
+        IRON_PICKAXE | IRON_AXE | IRON_SHOVEL => (0.55, 0.38, 0.18),
         RAW_MEAT => (0.86, 0.36, 0.38),
         COOKED_MEAT => (0.55, 0.32, 0.18),
         _ => match crate::mods::mod_color(b) {
@@ -108,6 +186,21 @@ pub fn block_name(b: u8) -> &'static str {
         COAL_BLOCK => "Kömür Bloğu",
         FURNACE => "Fırın",
         BED => "Yatak",
+        COBBLESTONE => "Kırıktaş",
+        IRON_ORE => "Demir Cevheri",
+        CRAFTING_TABLE => "Çalışma Masası",
+        CHEST => "Sandık",
+        GLASS => "Cam",
+        TORCH => "Meşale",
+        DOOR | DOOR_TOP | DOOR_OPEN | DOOR_TOP_OPEN => "Kapı",
+        STICK => "Çubuk",
+        IRON_INGOT => "Demir Külçesi",
+        STONE_PICKAXE => "Taş Kazma",
+        STONE_AXE => "Taş Balta",
+        STONE_SHOVEL => "Taş Kürek",
+        IRON_PICKAXE => "Demir Kazma",
+        IRON_AXE => "Demir Balta",
+        IRON_SHOVEL => "Demir Kürek",
         WATER => "Su",
         COAL => "Kömür",
         WOODEN_PICKAXE => "Tahta Kazma",

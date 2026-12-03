@@ -2,7 +2,10 @@
 use crate::survival::Stack;
 use crate::theme;
 use crate::world::face_color;
-use crate::{BED, COAL, COAL_BLOCK, COAL_ORE, COOKED_MEAT, FURNACE, RAW_MEAT, WOODEN_AXE, WOODEN_PICKAXE, WOODEN_SHOVEL};
+use crate::{
+    BED, CHEST, COAL, COAL_BLOCK, COAL_ORE, COBBLESTONE, COOKED_MEAT, CRAFTING_TABLE, DOOR, FURNACE, GLASS, IRON_INGOT,
+    IRON_ORE, RAW_MEAT, STICK, TORCH, WOODEN_AXE, WOODEN_PICKAXE, WOODEN_SHOVEL,
+};
 use macroquad::prelude::*;
 
 /// Kucuk piksel dunya simgesi
@@ -119,6 +122,10 @@ pub fn item_icon_name(id: u8) -> Option<String> {
         WOODEN_SHOVEL => return Some("wooden_shovel".into()),
         RAW_MEAT => return Some("raw_meat".into()),
         COOKED_MEAT => return Some("cooked_meat".into()),
+        // Diger oyun esyalari: VANILLA_NAMES'teki adlari (iron_ingot, stone_axe...)
+        100..=crate::protocol::ITEM_LAST => {
+            return crate::mods::VANILLA_NAMES.iter().find(|(_, v)| *v == id).map(|(n, _)| n.to_string());
+        }
         _ => {}
     }
     let vanilla = crate::resource_packs::block_key(id);
@@ -183,38 +190,60 @@ pub fn draw_item_glyph(id: u8, x: f32, y: f32, size: f32) {
             cell(5.0, 4.0, 1.0, 1.0, mid);
             cell(3.0, 5.0, 1.0, 1.0, mid);
         }
-        WOODEN_PICKAXE => {
+        _ if crate::survival::is_tool(id) => {
             let stick = Color::new(0.45, 0.30, 0.14, 1.0);
-            let head = Color::new(0.76, 0.56, 0.30, 1.0);
-            let edge = Color::new(0.36, 0.24, 0.11, 1.0);
+            let (head, edge) = tool_head_colors(id);
             // Sap: sol alttan sag uste capraz
             for i in 0..6 {
                 cell(1.0 + i as f32, 6.0 - i as f32, 1.0, 1.0, stick);
             }
-            // Bas: ustte yay
-            cell(2.0, 0.0, 5.0, 1.0, head);
-            cell(6.0, 1.0, 2.0, 1.0, head);
-            cell(7.0, 2.0, 1.0, 3.0, head);
-            cell(1.0, 1.0, 1.0, 1.0, edge);
-            cell(7.0, 5.0, 1.0, 1.0, edge);
+            match crate::survival::tool_info(id).map(|(k, _)| k) {
+                Some(crate::survival::ToolKind::Pickaxe) => {
+                    // Bas: ustte yay
+                    cell(2.0, 0.0, 5.0, 1.0, head);
+                    cell(6.0, 1.0, 2.0, 1.0, head);
+                    cell(7.0, 2.0, 1.0, 3.0, head);
+                    cell(1.0, 1.0, 1.0, 1.0, edge);
+                    cell(7.0, 5.0, 1.0, 1.0, edge);
+                }
+                Some(crate::survival::ToolKind::Axe) => {
+                    // Bas: sapin ust ucunda yana acilan genis agiz
+                    cell(4.0, 0.0, 3.0, 3.0, head);
+                    cell(5.0, 3.0, 2.0, 1.0, head);
+                    cell(7.0, 0.0, 1.0, 3.0, edge);
+                }
+                _ => {
+                    // Kurek: sapin ucunda yassi agiz
+                    cell(5.0, 0.0, 3.0, 3.0, head);
+                    cell(6.0, 0.0, 2.0, 1.0, edge);
+                }
+            }
         }
-        WOODEN_AXE | WOODEN_SHOVEL => {
-            let stick = Color::new(0.45, 0.30, 0.14, 1.0);
-            let head = Color::new(0.76, 0.56, 0.30, 1.0);
-            let edge = Color::new(0.36, 0.24, 0.11, 1.0);
-            for i in 0..6 {
-                cell(1.0 + i as f32, 6.0 - i as f32, 1.0, 1.0, stick);
+        STICK => {
+            let stick = Color::new(0.50, 0.34, 0.16, 1.0);
+            for i in 0..7 {
+                cell(0.5 + i as f32, 6.5 - i as f32, 1.0, 1.0, stick);
             }
-            if id == WOODEN_AXE {
-                // Bas: sapin ust ucunda yana acilan genis agiz
-                cell(4.0, 0.0, 3.0, 3.0, head);
-                cell(5.0, 3.0, 2.0, 1.0, head);
-                cell(7.0, 0.0, 1.0, 3.0, edge);
-            } else {
-                // Kurek: sapin ucunda yassi agiz
-                cell(5.0, 0.0, 3.0, 3.0, head);
-                cell(6.0, 0.0, 2.0, 1.0, edge);
-            }
+        }
+        IRON_INGOT => {
+            let (light, dark) = (Color::new(0.88, 0.88, 0.90, 1.0), Color::new(0.58, 0.58, 0.62, 1.0));
+            cell(1.0, 3.0, 6.0, 3.0, dark);
+            cell(2.0, 2.0, 5.0, 3.0, light);
+            cell(2.0, 2.0, 5.0, 1.0, WHITE);
+        }
+        TORCH => {
+            cell(3.5, 3.0, 1.0, 5.0, Color::new(0.45, 0.30, 0.14, 1.0));
+            cell(3.0, 1.0, 2.0, 2.0, Color::new(1.0, 0.72, 0.22, 1.0));
+            cell(3.5, 0.5, 1.0, 1.0, Color::new(1.0, 0.95, 0.65, 1.0));
+        }
+        DOOR => {
+            let wood = Color::new(0.62, 0.44, 0.22, 1.0);
+            let dark = Color::new(0.40, 0.27, 0.12, 1.0);
+            cell(2.0, 0.0, 4.0, 8.0, wood);
+            cell(2.0, 0.0, 4.0, 0.5, dark);
+            cell(2.0, 3.7, 4.0, 0.5, dark);
+            cell(2.5, 1.0, 3.0, 2.0, Color::new(0.75, 0.88, 0.95, 1.0));
+            cell(4.7, 4.6, 0.6, 0.6, Color::new(0.20, 0.20, 0.22, 1.0));
         }
         RAW_MEAT | COOKED_MEAT => {
             let (meat, light) = meat_colors(id == COOKED_MEAT);
@@ -242,6 +271,38 @@ pub fn draw_item_glyph(id: u8, x: f32, y: f32, size: f32) {
                     cell(1.0, 1.0, 6.0, 2.0, Color::new(0.94, 0.93, 0.90, 1.0));
                     cell(0.0, 6.0, 8.0, 2.0, Color::new(0.55, 0.38, 0.18, 1.0));
                 }
+                COBBLESTONE => {
+                    let c = Color::new(0.32, 0.32, 0.34, 1.0);
+                    for (cx, cy) in [(0.5, 1.0), (3.0, 0.5), (5.5, 2.0), (1.5, 4.0), (4.0, 3.5), (6.0, 5.5), (2.5, 6.0)] {
+                        cell(cx, cy, 1.5, 1.0, c);
+                    }
+                }
+                IRON_ORE => {
+                    let c = Color::new(0.85, 0.66, 0.50, 1.0);
+                    for (cx, cy) in [(1.0, 1.0), (5.0, 2.0), (2.0, 5.0), (6.0, 6.0)] {
+                        cell(cx, cy, 1.5, 1.5, c);
+                    }
+                }
+                CRAFTING_TABLE => {
+                    let c = Color::new(0.36, 0.24, 0.10, 1.0);
+                    cell(0.0, 0.0, 8.0, 0.6, c);
+                    cell(2.6, 0.0, 0.5, 8.0, c);
+                    cell(5.2, 0.0, 0.5, 8.0, c);
+                    cell(0.0, 2.6, 8.0, 0.5, c);
+                }
+                CHEST => {
+                    let c = Color::new(0.40, 0.26, 0.10, 1.0);
+                    cell(0.0, 3.0, 8.0, 0.6, c);
+                    cell(3.4, 2.4, 1.2, 2.0, Color::new(0.80, 0.78, 0.72, 1.0));
+                }
+                GLASS => {
+                    let c = Color::new(0.92, 0.97, 1.0, 1.0);
+                    cell(0.0, 0.0, 8.0, 0.6, c);
+                    cell(0.0, 7.4, 8.0, 0.6, c);
+                    cell(0.0, 0.0, 0.6, 8.0, c);
+                    cell(7.4, 0.0, 0.6, 8.0, c);
+                    cell(2.0, 2.0, 1.0, 1.0, WHITE);
+                }
                 FURNACE => {
                     cell(2.0, 4.0, 4.0, 3.0, Color::new(0.08, 0.07, 0.07, 1.0));
                     cell(2.5, 5.5, 3.0, 1.0, Color::new(0.95, 0.50, 0.12, 1.0));
@@ -258,6 +319,15 @@ pub fn draw_item_glyph(id: u8, x: f32, y: f32, size: f32) {
                 Color::new(0.0, 0.0, 0.0, 0.22),
             );
         }
+    }
+}
+
+/// Aletin bas renkleri seviyesine gore: (bas, kenar)
+pub fn tool_head_colors(id: u8) -> (Color, Color) {
+    match crate::survival::tool_info(id).map(|(_, t)| t) {
+        Some(1) => (Color::new(0.58, 0.58, 0.60, 1.0), Color::new(0.38, 0.38, 0.40, 1.0)),
+        Some(2) => (Color::new(0.88, 0.88, 0.90, 1.0), Color::new(0.62, 0.62, 0.66, 1.0)),
+        _ => (Color::new(0.76, 0.56, 0.30, 1.0), Color::new(0.36, 0.24, 0.11, 1.0)),
     }
 }
 

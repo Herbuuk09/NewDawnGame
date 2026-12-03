@@ -108,7 +108,7 @@ pub mod tips {
     pub const MIC_SENSITIVITY: &str = "Mikrofonun ne kadar kısık sesi konuşma sayacağı. Yüksek: fısıltı da gider. \
         Düşük: yalnızca yüksek sesle konuşunca gider; ortam gürültüsü gönderilmez.";
     /// Tus atamalari (sira = eylem numarasi)
-    pub const BINDINGS: [&str; 8] = [
+    pub const BINDINGS: [&str; 9] = [
         "İleri yürür.",
         "Geri yürür.",
         "Sola yürür.",
@@ -117,7 +117,9 @@ pub mod tips {
         "Eğilir: yavaş yürür ve kenardan düşmezsin. Uçarken alçalır.",
         "İleri giderken basılı tutunca koşar; görüş açısı biraz genişler.",
         "Elindeki eşyadan birini yere atar. Basılı tutunca hızlıca birer birer atar. Ctrl ile basınca yığının tamamını atar.",
+        "Baktığın fırını, sandığı ya da çalışma masasını açar; kapıyı açıp kapatır. Açık pencereyi kapatır.",
     ];
+    pub const VIGNETTE: &str = "Ekranın kenarlarını karartır. 0 kapalı.";
     /// Her tus ipucunun sonuna eklenir
     pub const BINDING_HOW: &str = " Değiştirmek için tıkla, sonra yeni tuşa bas (ESC atanamaz).";
 
@@ -128,7 +130,7 @@ pub mod tips {
             VIEW_DISTANCE, LOD, LOD_DISTANCE, LOD_DISTANCE_OFF, FPS_LIMIT, DISPLAY_MODE, RESOLUTION,
             GRAPHICS_QUALITY, ANTI_ALIASING, MIPMAP, VSYNC, CULLING_TAB, FRUSTUM, BACKFACE, OCCLUSION, CHUNK_LOADING,
             PARTICLES, LEAF_QUALITY, WATER_QUALITY, FOV, FONT, PACK, BINDING_HOW, VOICE_VOLUME,
-            MIC_SENSITIVITY,
+            MIC_SENSITIVITY, VIGNETTE,
         ];
         v.extend(BINDINGS);
         v
@@ -204,6 +206,7 @@ impl SettingsScreen {
             5 => settings.crouch = key,
             6 => settings.sprint = key,
             7 => settings.drop = key,
+            8 => settings.interact = key,
             _ => {}
         }
         settings.request_save();
@@ -306,7 +309,7 @@ mod tests {
     #[test]
     fn every_tooltip_is_non_empty_and_renderable() {
         let all = tips::all();
-        assert_eq!(all.len(), 33);
+        assert_eq!(all.len(), 35);
         for tip in all {
             assert!(!tip.trim().is_empty());
             // Her harf oyun fontunda olmali (yoksa kutu cizilir)

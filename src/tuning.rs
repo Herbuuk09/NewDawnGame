@@ -83,6 +83,78 @@ tuning_fields! {
     mob_health = 1.0, "Hayvan canı", "Hayvanların can çarpanı (yeni doğanlara uygulanır).", 0.1, 10.0, 0.1;
     /// Yerdeki esyanin kaybolma suresi (sn)
     item_lifetime = 300.0, "Eşya kalma süresi", "Yere atılan eşyanın kaybolma süresi (saniye).", 10.0, 3600.0, 10.0;
+    /// Isiksiz yerin parlakligi
+    light_min = 0.06, "En karanlık", "Hiç ışık almayan yerin (mağara, kapalı oda) parlaklığı. 0 zifiri karanlık.", 0.0, 0.6, 0.01;
+    /// Isik egrisi
+    light_curve = 1.6, "Işık eğrisi", "Işığın uzaklaştıkça azalma şekli. 1 doğrusal; büyüdükçe gölgeler koyulaşır.", 0.5, 4.0, 0.05;
+    /// Gece gokyuzu isigi
+    light_moon = 0.2, "Ay ışığı", "Gece açık havadaki aydınlık (1 = gündüz kadar).", 0.0, 1.0, 0.01;
+    /// Mesale isiginin gucu
+    light_torch = 1.0, "Meşale gücü", "Meşale (ve ışık veren bloklar) ışığının parlaklık çarpanı.", 0.0, 2.0, 0.05;
+    /// Mesale isiginin sicakligi
+    light_warm = 0.7, "Meşale rengi", "Meşale ışığının sarı / turuncu tonu. 0 beyaz ışık.", 0.0, 1.0, 0.05;
+}
+
+// ---------------------------------------------------------------- isik kaynaklari
+/// Isik veren bloklar dosyasi: { "blok_adi": seviye 0..15 }. Motor duzenler,
+/// oyun saniyede bir okur (bkz. reload_lights_if_changed).
+pub const LIGHTS_FILE: &str = "isik_kaynaklari.json";
+
+pub fn lights_path() -> PathBuf {
+    crate::paths::game_dir().join(LIGHTS_FILE)
+}
+
+/// Varsayilan isik kaynaklari (dosya yoksa)
+pub fn default_lights() -> std::collections::BTreeMap<String, u8> {
+    crate::world::light::DEFAULT_EMISSION
+        .iter()
+        .filter_map(|&(id, l)| crate::mods::VANILLA_NAMES.iter().find(|(_, v)| *v == id).map(|(n, _)| (n.to_string(), l)))
+        .collect()
+}
+
+/// Dosyadan okur (yoksa / bozuksa varsayilan)
+pub fn load_lights() -> std::collections::BTreeMap<String, u8> {
+    std::fs::read(lights_path())
+        .ok()
+        .and_then(|b| serde_json::from_slice::<std::collections::BTreeMap<String, u8>>(&b).ok())
+        .map(|m| m.into_iter().map(|(k, v)| (k, v.min(15))).collect())
+        .unwrap_or_else(default_lights)
+}
+
+/// Dosyaya yazar (motor)
+pub fn save_lights(map: &std::collections::BTreeMap<String, u8>) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
+    crate::paths::write_atomic(&lights_path(), text.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// Isik seviyelerini mesh iscilerinin tablosuna yazar (bilinmeyen ad atlanir)
+pub fn apply_lights(map: &std::collections::BTreeMap<String, u8>) {
+    let reg = crate::mods::registry();
+    for id in 0..=255u8 {
+        crate::world::light::set_emission(id, 0);
+    }
+    for (name, level) in map {
+        if let Some(id) = reg.resolve(name, "") {
+            crate::world::light::set_emission(id, *level);
+        }
+    }
+}
+
+static LIGHTS_MTIME: RwLock<Option<Option<SystemTime>>> = RwLock::new(None);
+
+/// Isik dosyasi degistiyse (ya da ilk kez) okuyup uygular. Degistiyse true:
+/// cagiran dunyayi yeniden mesh'ler.
+pub fn reload_lights_if_changed() -> bool {
+    let mtime = std::fs::metadata(lights_path()).and_then(|m| m.modified()).ok();
+    let changed = LIGHTS_MTIME.read().map_or(true, |l| *l != Some(mtime));
+    if !changed {
+        return false;
+    }
+    if let Ok(mut l) = LIGHTS_MTIME.write() {
+        *l = Some(mtime);
+    }
+    apply_lights(&load_lights());
+    true
 }
 
 impl Tuning {

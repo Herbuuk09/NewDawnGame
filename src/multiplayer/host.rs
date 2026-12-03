@@ -281,6 +281,17 @@ impl HostState {
                     self.broadcast_reliable(Some(sender), &Msg::Block { x, y, z, id });
                 }
             }
+            Msg::Chest { pos, slots } => {
+                let Some(p) = self.positions.get(&sender).copied() else {
+                    return;
+                };
+                if !crate::protocol::valid_block_y(pos.1) || !within_reach(p, pos.0, pos.1, pos.2) {
+                    return;
+                }
+                let slots = crate::protocol::sanitize_chest(slots, |id| crate::survival::known_item(id));
+                self.local_events.push(NetEvent::Chest { pos, slots: slots.clone() });
+                self.broadcast_reliable(Some(sender), &Msg::Chest { pos, slots });
+            }
             Msg::Facing(list) => {
                 let Some(p) = self.positions.get(&sender).copied() else {
                     return;

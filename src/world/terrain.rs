@@ -103,6 +103,27 @@ pub fn tree_at(x: i32, z: i32, seed: u32) -> Option<(i32, i32)> {
 
 /// Yer altindaki taslarin arasina kucuk komur damarlari serpistirilir:
 /// 3x3x3'luk bolgelerin bir kismi damar olur, damarin bloklarinin yarisi komurdur.
+/// Demir cevheri: komurden seyrek, daha derinde (y <= 40), kucuk damarlar
+pub fn iron_at(x: i32, y: i32, z: i32, seed: u32) -> bool {
+    if y > 40 {
+        return false;
+    }
+    let (rx, ry, rz) = (x.div_euclid(2), y.div_euclid(2), z.div_euclid(2));
+    let region = hash2(
+        rx.wrapping_mul(53).wrapping_add(ry.wrapping_mul(6007)),
+        rz.wrapping_sub(ry.wrapping_mul(92_821)),
+        seed.wrapping_add(5151),
+    );
+    if region >= 0.025 {
+        return false;
+    }
+    hash2(
+        x.wrapping_mul(17).wrapping_add(y.wrapping_mul(613)),
+        z.wrapping_mul(11).wrapping_sub(y.wrapping_mul(457)),
+        seed.wrapping_add(5252),
+    ) < 0.6
+}
+
 pub fn coal_at(x: i32, y: i32, z: i32, seed: u32) -> bool {
     let (rx, ry, rz) = (x.div_euclid(3), y.div_euclid(3), z.div_euclid(3));
     let region = hash2(
@@ -201,6 +222,8 @@ pub fn gen_chunk_data(cx: i32, cz: i32, seed: u32) -> ChunkData {
                     sub
                 } else if y > 0 && coal_at(wx, y, wz, seed) {
                     COAL_ORE
+                } else if y > 0 && iron_at(wx, y, wz, seed) {
+                    IRON_ORE
                 } else if let Some(ore) = crate::mods::ore_at(wx, y, wz, seed) {
                     ore // mod madenleri
                 } else {

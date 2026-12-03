@@ -89,6 +89,10 @@ impl App {
         if self.tuning_checked.elapsed().as_secs_f32() >= 1.0 {
             self.tuning_checked = Instant::now();
             crate::tuning::reload_if_changed();
+            // Isik kaynaklari degisti: isik mesh'lerde, dunya yeniden mesh'lenir
+            if crate::tuning::reload_lights_if_changed() {
+                self.game.world.remesh_all();
+            }
         }
         for change in self.engine_watch.poll() {
             match change {
@@ -104,6 +108,9 @@ impl App {
                 crate::engine_link::Change::Models => crate::mobs::models::reload(),
                 crate::engine_link::Change::Tuning => {
                     crate::tuning::reload_if_changed();
+                    if crate::tuning::reload_lights_if_changed() {
+                        self.game.world.remesh_all();
+                    }
                 }
             }
         }

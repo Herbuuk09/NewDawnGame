@@ -115,6 +115,10 @@ impl App {
         // yerel olarak. Cok oyunculu: asagidaki TEK olum mesajiyla (host
         // dogrular, herkese ItemSpawn; esya atma siniri ve paket sirasi esya
         // kaybettirmez).
+        // Uretim izgarasindakiler de duser (once envantere)
+        for s in g.craft_grid.drain() {
+            g.inventory.add_stack(s);
+        }
         let drained = g.inventory.drain_all();
         let stacks: Vec<(u8, u32)> = drained.iter().map(|s| (s.id, s.count)).collect();
         if self.net.session.is_none() {
@@ -125,7 +129,7 @@ impl App {
         }
         g.inv_drag = None;
         g.inventory_open = false;
-        g.open_furnace = None;
+        g.close_containers(None);
         g.breaking = None;
         if g.map_open {
             g.map_open = false;
@@ -229,6 +233,30 @@ impl App {
                 // Durum Playing kalir (olcum ve ekran goruntusu Playing'de
                 // isler); Ayarlar ekrani HUD yerine cizilir (bkz. draw_hud)
                 bench::BenchShot::Settings => {}
+                bench::BenchShot::Chest | bench::BenchShot::Table => {
+                    // Oyuncunun altina sandik / masa; ekran acik
+                    let c = cell_of(g.player.pos);
+                    let cell = (c.0, c.1 - 1, c.2);
+                    let chest = b.shot() == bench::BenchShot::Chest;
+                    let id = if chest { CHEST } else { CRAFTING_TABLE };
+                    if g.world.get(cell.0, cell.1, cell.2) != id {
+                        g.world.set(cell.0, cell.1, cell.2, id);
+                    }
+                    if chest {
+                        let ch = g.world.chests.entry(cell).or_default();
+                        for (i, (it, n)) in [(COBBLESTONE, 64), (IRON_INGOT, 12), (TORCH, 20), (STONE_PICKAXE, 1), (DOOR, 3)].into_iter().enumerate() {
+                            ch.slots[i * 3] = Some(Stack::new(it, n));
+                        }
+                        g.open_chest = Some(cell);
+                    } else if g.open_table.is_none() {
+                        g.open_table = Some(cell);
+                        g.craft_grid = CraftGrid::new(3);
+                        for (i, it) in [(0, IRON_INGOT), (1, IRON_INGOT), (2, IRON_INGOT), (4, STICK), (7, STICK)] {
+                            g.craft_grid.cells[i] = Some(Stack::new(it, 1));
+                        }
+                    }
+                    g.inventory_open = true;
+                }
             }
         }
         g.player_anim.update(g.player.pos, g.player.on_ground, f.dt);
@@ -379,26 +407,37 @@ impl App {
     /// Firin ekraninin kapanmasi ve envanter tiklamalari
     pub(super) fn handle_inventory(&mut self, f: &mut Frame) {
         let g = &mut self.game;
-        // Acik firin kirildiysa (baska oyuncu) ya da cok uzaklasildiysa ekran kapanir
-        if let Some(cell) = g.open_furnace {
-            let far = (vec3(cell.0 as f32, cell.1 as f32, cell.2 as f32) - f.eye).length() > 8.0;
-            if g.world.get(cell.0, cell.1, cell.2) != FURNACE || far {
-                g.open_furnace = None;
-                if g.inventory_open {
-                    g.inventory_open = false;
-                    g.return_cursor_item(self.net.session.as_mut());
-                    set_cursor_grab(!self.chat.open);
-                    show_mouse(self.chat.open);
-                }
+        // Acik firin / sandik / masa kirildiysa (baska oyuncu) ya da cok
+        // uzaklasildiysa ekran kapanir
+        let gone = |cell: Option<Cell>, id: u8| {
+            cell.is_some_and(|c| {
+                let far = (vec3(c.0 as f32, c.1 as f32, c.2 as f32) - f.eye).length() > 8.0;
+                far || g.world.get(c.0, c.1, c.2) != id
+            })
+        };
+        if gone(g.open_furnace, FURNACE) || gone(g.open_chest, CHEST) || gone(g.open_table, CRAFTING_TABLE) {
+            g.close_containers(self.net.session.as_mut());
+            if g.inventory_open {
+                g.inventory_open = false;
+                g.return_cursor_item(self.net.session.as_mut());
+                set_cursor_grab(!self.chat.open);
+                show_mouse(self.chat.open);
             }
         }
         f.inventory_panel = if g.open_furnace.is_some() {
             InventoryPanel::Furnace
+        } else if g.open_chest.is_some() {
+            InventoryPanel::Chest
+        } else if g.open_table.is_some() {
+            InventoryPanel::Table
         } else if g.god_mode {
             InventoryPanel::Creative
         } else {
             InventoryPanel::Crafting
         };
+        if let Some(size) = f.inventory_panel.grid_size() {
+            g.craft_grid.size = size;
+        }
 
         // Envanter ekrani (Minecraft'taki gibi):
         //  sol / sag tik: al, birak, yarisini al, tek birak
@@ -458,10 +497,18 @@ impl App {
             return;
         }
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+        // Degisen sandik: kaydedilir ve diger oyunculara gider
+        let mut chest_changed: Option<Cell> = None;
         match target {
             Some(InventoryTarget::Slot(i)) => {
                 if shift && left {
-                    if !move_to_furnace(g, i) {
+                    if let Some(cell) = g.open_chest {
+                        // Sandiga tasi
+                        if let (Some(s), Some(chest)) = (g.inventory.slots[i], g.world.chests.get_mut(&cell)) {
+                            g.inventory.slots[i] = chest.insert(s);
+                            chest_changed = Some(cell);
+                        }
+                    } else if !move_to_furnace(g, i) {
                         g.inventory.quick_move(i);
                     }
                 } else if g.inventory.cursor.is_some() {
@@ -480,14 +527,79 @@ impl App {
             }
             Some(InventoryTarget::Palette(id)) => g.inventory.take_from_palette(id, right),
             Some(InventoryTarget::Recipe(i)) => {
-                // Shift + tik: yapilabildigi kadar (en fazla bir yigin) uret
-                let times = if shift { 64 } else { 1 };
-                for _ in 0..times {
-                    if !(left && g.inventory.craft(&recipes()[i])) {
-                        break;
+                // Tarif kitabi: malzemeler envanterden izgaraya dizilir
+                if left && g.inventory.cursor.is_none() {
+                    if let Some(r) = recipes().get(i) {
+                        if g.craft_grid.fill_from(&mut g.inventory, r) {
+                            crate::ui::set_book_open(false);
+                        }
                     }
-                    g.xp += XP_CRAFT;
+                }
+            }
+            Some(InventoryTarget::Book) => {
+                if left {
+                    crate::ui::set_book_open(!crate::ui::book_open());
+                }
+            }
+            Some(InventoryTarget::Grid(i)) => {
+                let i = i as usize;
+                if shift && left {
+                    if let Some(s) = g.craft_grid.cells[i].take() {
+                        g.craft_grid.cells[i] = g.inventory.add_stack(s);
+                    }
+                } else {
+                    click_slot(&mut g.inventory.cursor, &mut g.craft_grid.cells[i], right);
+                }
+            }
+            Some(InventoryTarget::GridOutput) => {
+                if shift && left {
+                    // Shift + tik: malzeme yettikce (en fazla bir yigin) uret, envantere
+                    for _ in 0..64 {
+                        let Some(out) = g.craft_grid.output(recipes()) else {
+                            break;
+                        };
+                        if !g.inventory.can_accept(out.id) {
+                            break;
+                        }
+                        if let Some(s) = g.craft_grid.take_output(recipes()) {
+                            if let Some(rest) = g.inventory.add_stack(s) {
+                                g.inventory.cursor = Some(rest);
+                                break;
+                            }
+                        }
+                    }
                     g.name_timer = g.name_timer.max(1.2);
+                } else if left || right {
+                    // Sonuc ele alinir (elde ayni esya varsa ustune, sigarsa)
+                    if let Some(out) = g.craft_grid.output(recipes()) {
+                        let fits = match g.inventory.cursor {
+                            None => true,
+                            Some(c) => c.id == out.id && c.wear == 0 && c.count + out.count <= max_stack(c.id),
+                        };
+                        if fits {
+                            if let Some(s) = g.craft_grid.take_output(recipes()) {
+                                match g.inventory.cursor.as_mut() {
+                                    Some(c) => c.count += s.count,
+                                    None => g.inventory.cursor = Some(s),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Some(InventoryTarget::Chest(k)) => {
+                if let Some(cell) = g.open_chest {
+                    if let Some(chest) = g.world.chests.get_mut(&cell) {
+                        let k = k as usize;
+                        if shift && left {
+                            if let Some(s) = chest.slots[k].take() {
+                                chest.slots[k] = g.inventory.add_stack(s);
+                            }
+                        } else {
+                            click_slot(&mut g.inventory.cursor, &mut chest.slots[k], right);
+                        }
+                        chest_changed = Some(cell);
+                    }
                 }
             }
             Some(InventoryTarget::Furnace(k)) => {
@@ -538,6 +650,12 @@ impl App {
                 }
             }
         }
+        if let Some(cell) = chest_changed {
+            self.game.world.unsaved_changes = true;
+            if let (Some(session), Some(chest)) = (self.net.session.as_mut(), self.game.world.chests.get(&cell)) {
+                session.send_chest(cell, chest.to_net());
+            }
+        }
     }
 
     /// Firinlar acik olmasa da yanmaya / pisirmeye devam eder; gun ilerler
@@ -547,6 +665,10 @@ impl App {
         }
         let world = &mut self.game.world;
         daytime::advance(&mut world.time_of_day, &mut world.day, f.dt);
+        // Olcum: saat sabit (--bench-hour)
+        if let Some(h) = self.bench.as_ref().and_then(|b| b.hour()) {
+            world.time_of_day = h.rem_euclid(daytime::HOURS_PER_DAY);
+        }
         let mut active = false;
         for fur in world.furnaces.values_mut() {
             if fur.is_lit() || fur.input.is_some() {

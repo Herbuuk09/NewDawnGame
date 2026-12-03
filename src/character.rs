@@ -470,6 +470,27 @@ pub struct CubeBatch {
     parts: Vec<(Option<Texture2D>, Vec<Vertex>, Vec<u16>)>,
 }
 
+thread_local! {
+    /// Dunyada cizilenlerin (hayvan, oyuncu, esya, mesale...) isik rengi:
+    /// biriktiriciye eklenen her kosenin rengiyle carpilir. Arayuzde beyaz.
+    static LIGHT_TINT: std::cell::Cell<[f32; 3]> = const { std::cell::Cell::new([1.0, 1.0, 1.0]) };
+}
+
+/// Bundan sonra eklenen kupler bu isikla boyanir (bkz. render::SceneLight::tint)
+pub fn set_light_tint(c: Color) {
+    LIGHT_TINT.with(|t| t.set([c.r, c.g, c.b]));
+}
+
+/// Isik rengini kaldirir (arayuz cizimi oncesi)
+pub fn clear_light_tint() {
+    LIGHT_TINT.with(|t| t.set([1.0, 1.0, 1.0]));
+}
+
+fn tinted(c: Color) -> Color {
+    let t = LIGHT_TINT.with(|t| t.get());
+    Color::new(c.r * t[0], c.g * t[1], c.b * t[2], c.a)
+}
+
 impl CubeBatch {
     pub fn new() -> Self {
         CubeBatch { parts: Vec::new() }
@@ -507,7 +528,15 @@ impl CubeBatch {
     }
 
     /// Hazir koseli ucgen (koseler dunya ekseninde)
-    pub fn tri(&mut self, texture: Option<&Texture2D>, v: [Vertex; 3]) {
+    pub fn tri(&mut self, texture: Option<&Texture2D>, mut v: [Vertex; 3]) {
+        let t = LIGHT_TINT.with(|t| t.get());
+        if t != [1.0, 1.0, 1.0] {
+            for vx in v.iter_mut() {
+                for k in 0..3 {
+                    vx.color[k] = (vx.color[k] as f32 * t[k]).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
         let (_, verts, idx) = self.part(texture, 3);
         let base = verts.len() as u16;
         verts.extend_from_slice(&v);
@@ -515,6 +544,7 @@ impl CubeBatch {
     }
 
     fn quad(&mut self, texture: Option<&Texture2D>, m: &Mat4, corners: [Vec3; 4], uv: [[f32; 2]; 4], color: Color) {
+        let color = tinted(color);
         let (_, v, i) = self.part(texture, 4);
         let base = v.len() as u16;
         for k in 0..4 {
@@ -581,19 +611,29 @@ fn add_held_item(batch: &mut CubeBatch, id: u8, textures: &HashMap<(u8, u8), Tex
     let m = Mat4::IDENTITY;
     if is_tool_or_item(id) {
         let color = face_color(id, 1, 1.0, 1.0);
-        let head = Color::new(0.72, 0.53, 0.28, 1.0);
-        if id == WOODEN_PICKAXE {
-            // Sap ileri dogru, bas ustte
-            batch.color_cube(&m, vec3(0.0, 0.0, 0.0), vec3(0.06, 0.06, 0.45), color);
-            batch.color_cube(&m, vec3(0.0, 0.04, 0.2), vec3(0.36, 0.07, 0.07), head);
-        } else if id == crate::blocks::WOODEN_AXE {
-            // Bas sapin ucunda tek yana
-            batch.color_cube(&m, vec3(0.0, 0.0, 0.0), vec3(0.06, 0.06, 0.45), color);
-            batch.color_cube(&m, vec3(0.08, 0.04, 0.17), vec3(0.14, 0.05, 0.16), head);
-        } else if id == crate::blocks::WOODEN_SHOVEL {
-            // Sapin ucunda yassi agiz
+        use crate::survival::{tool_info, ToolKind};
+        let head = crate::ui::tool_head_colors(id).0;
+        let _ = WOODEN_PICKAXE;
+        if let Some((kind, _)) = tool_info(id) {
+            match kind {
+                // Sap ileri dogru, bas ustte
+                ToolKind::Pickaxe => {
+                    batch.color_cube(&m, vec3(0.0, 0.0, 0.0), vec3(0.06, 0.06, 0.45), color);
+                    batch.color_cube(&m, vec3(0.0, 0.04, 0.2), vec3(0.36, 0.07, 0.07), head);
+                }
+                // Bas sapin ucunda tek yana
+                ToolKind::Axe => {
+                    batch.color_cube(&m, vec3(0.0, 0.0, 0.0), vec3(0.06, 0.06, 0.45), color);
+                    batch.color_cube(&m, vec3(0.08, 0.04, 0.17), vec3(0.14, 0.05, 0.16), head);
+                }
+                // Sapin ucunda yassi agiz
+                ToolKind::Shovel => {
+                    batch.color_cube(&m, vec3(0.0, 0.0, 0.0), vec3(0.05, 0.05, 0.42), color);
+                    batch.color_cube(&m, vec3(0.0, 0.0, 0.26), vec3(0.14, 0.03, 0.14), head);
+                }
+            }
+        } else if id == crate::blocks::STICK {
             batch.color_cube(&m, vec3(0.0, 0.0, 0.0), vec3(0.05, 0.05, 0.42), color);
-            batch.color_cube(&m, vec3(0.0, 0.0, 0.26), vec3(0.14, 0.03, 0.14), head);
         } else {
             batch.color_cube(&m, Vec3::ZERO, vec3(0.06, 0.24, 0.28), color);
         }

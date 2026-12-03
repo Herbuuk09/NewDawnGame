@@ -4,8 +4,8 @@ use super::hud::{draw_heart_box, draw_slot_group, draw_slot_hover, draw_slots_la
 use super::icons::{draw_globe_icon, draw_item_glyph, draw_stack_count, draw_stack_icon, HEART_SIZE};
 use super::widgets::UI_MUTED;
 use crate::survival::{
-    slot_accepts, xp_level, Furnace, Inventory, Recipe, Stack, HOTBAR_SLOTS, INVENTORY_SLOTS, MAX_HEALTH,
-    recipes, SMELT_TIME,
+    slot_accepts, xp_level, Chest, CraftGrid, Furnace, Inventory, Recipe, Stack, HOTBAR_SLOTS, INVENTORY_SLOTS,
+    MAX_HEALTH, recipes, SMELT_TIME,
 };
 use crate::character::{draw_character, draw_held_item, head_yaw_for, Look, Pose};
 use crate::theme;
@@ -17,13 +17,14 @@ use std::collections::HashMap;
 mod layout;
 
 use layout::{
+    book_button_rect, chest_slot_pos, grid_output_pos, grid_slot_pos, CHEST_BOX,
     box_origin, furnace_slot_pos, inventory_hotbar_x, inventory_origin, inventory_slot_pos,
     palette, palette_slot_pos, recipe_pos, scroll_panel, sort_button_rect, visible, BAG_BOX,
     CRAFT_BOX, INV_H, INV_LEFT_W, INV_SLOT, INV_STRIP_H, INV_W, PALETTE_COLS, PALETTE_ROWS,
     RECIPE_COLS, RECIPE_H, RECIPE_ROWS, RECIPE_W,
 };
 #[allow(unused_imports)]
-pub use layout::{inventory_target_at, inventory_window_contains, InventoryPanel, InventoryTarget};
+pub use layout::{book_open, inventory_target_at, inventory_window_contains, set_book_open, InventoryPanel, InventoryTarget};
 /// Cerceveli ic kutu (cizimdeki siyah cerceveli alanlar)
 fn draw_inner_box(x: f32, y: f32, w: f32, h: f32) {
     if theme::draw_skin("inner_box", x, y, w, h) {
@@ -400,6 +401,114 @@ fn draw_left_column(
     }
 }
 
+/// Uretim izgarasi, ok ve sonuc yuvasi
+fn draw_craft_grid(grid: Option<&CraftGrid>, size: usize, hover: Option<InventoryTarget>) {
+    let mut slots: Vec<(f32, f32, Option<Stack>)> = (0..9)
+        .filter(|i| i % 3 < size && i / 3 < size)
+        .map(|i| {
+            let (sx, sy) = grid_slot_pos(i, size);
+            (sx, sy, grid.and_then(|g| g.cells[i]))
+        })
+        .collect();
+    let (ox, oy) = grid_output_pos();
+    slots.push((ox, oy, grid.and_then(|g| g.output(recipes()))));
+    let cells: Vec<usize> = (0..9).filter(|i| i % 3 < size && i / 3 < size).collect();
+    draw_slots_layered(
+        &slots,
+        INV_SLOT,
+        |k, sx, sy| {
+            let hovered = match hover {
+                Some(InventoryTarget::Grid(h)) => cells.get(k) == Some(&(h as usize)),
+                Some(InventoryTarget::GridOutput) => k == cells.len(),
+                _ => false,
+            };
+            draw_slot_box(sx, sy, hovered)
+        },
+        |_, _, _| {},
+    );
+    // Ok: izgaradan sonuca
+    let (lx, _) = grid_slot_pos(size - 1, size);
+    let ax = lx + INV_SLOT + 14.0;
+    let ay = oy + INV_SLOT / 2.0 - 6.0;
+    let aw = ox - ax - 26.0;
+    draw_rectangle(ax, ay, aw, 12.0, Color::new(0.85, 0.80, 0.70, 0.9));
+    draw_triangle(
+        vec2(ax + aw, ay - 9.0),
+        vec2(ax + aw, ay + 21.0),
+        vec2(ax + aw + 18.0, ay + 6.0),
+        Color::new(0.85, 0.80, 0.70, 0.9),
+    );
+}
+
+/// Tarif kitabi: tiklanan tarifin malzemeleri izgaraya dizilir. Malzemesi
+/// yetmeyen ya da calisma masasi isteyen (envanterde) tarif soluk.
+fn draw_recipe_book(
+    inventory: &Inventory,
+    grid: Option<&CraftGrid>,
+    size: usize,
+    hover: Option<InventoryTarget>,
+    mouse: Vec2,
+) {
+    scroll_panel(mouse, recipes().len(), RECIPE_COLS, RECIPE_ROWS);
+    let empty = CraftGrid::new(size);
+    let g = grid.unwrap_or(&empty);
+    // Katman katman (zeminler, simgeler, yazilar, soluk ortu): cizim cagrisi
+    // tarif basina degil katman basina (bkz. draw_slots_layered)
+    let shown: Vec<(f32, f32, bool, bool, &Recipe)> = visible(recipes(), RECIPE_COLS, RECIPE_ROWS)
+        .map(|(i, r)| {
+            let (rx, ry) = recipe_pos(i);
+            let hovered = matches!(hover, Some(InventoryTarget::Recipe(h)) if h == i);
+            (rx, ry, g.can_make(inventory, r), hovered, r)
+        })
+        .collect();
+    let icon = RECIPE_H;
+    for &(rx, ry, ok, hovered, _) in &shown {
+        let key = match (ok, hovered) {
+            (false, _) => "recipe_disabled",
+            (true, true) => "recipe_hover",
+            (true, false) => "recipe",
+        };
+        if !theme::draw_skin(key, rx, ry, RECIPE_W, RECIPE_H) {
+            let bg = if hovered && ok { Color::new(0.55, 0.32, 0.18, 1.0) } else { Color::new(0.30, 0.20, 0.18, 0.9) };
+            draw_rectangle(rx, ry, RECIPE_W, RECIPE_H, bg);
+            draw_rectangle_lines(
+                rx,
+                ry,
+                RECIPE_W,
+                RECIPE_H,
+                if hovered { 2.0 } else { 1.0 },
+                if ok { theme::GOLD } else { theme::MAROON },
+            );
+        }
+    }
+    for &(rx, ry, ok, _, r) in &shown {
+        let ing = r.ingredients();
+        // Ilk malzeme buyuk, ikincisi (varsa) sag ustte kucuk
+        if let Some(&(id, n)) = ing.first() {
+            draw_item_glyph(id, rx + 4.0, ry, icon);
+            draw_stack_count(Some(Stack::new(id, n)), rx + 4.0, ry, icon);
+        }
+        if let Some(&(id, n)) = ing.get(1) {
+            draw_item_glyph(id, rx + 44.0, ry - 2.0, 26.0);
+            let t = format!("{n}");
+            theme::text(&t, rx + 62.0, ry + 20.0, 14.0, WHITE);
+        }
+        theme::text("->", rx + 72.0, ry + 30.0, 24.0, if ok { WHITE } else { GRAY });
+        let (ox, oy) = (rx + RECIPE_W - icon - 30.0, ry);
+        draw_item_glyph(r.output.0, ox, oy, icon);
+        draw_stack_count(Some(Stack::new(r.output.0, r.output.1)), ox, oy, icon);
+        if r.needs_table() {
+            // Calisma masasi gerekir: kucuk masa simgesi
+            draw_item_glyph(crate::CRAFTING_TABLE, rx + RECIPE_W - 30.0, ry + 2.0, 26.0);
+        }
+    }
+    for &(rx, ry, ok, _, _) in &shown {
+        if !ok {
+            draw_rectangle(rx, ry, RECIPE_W, RECIPE_H, Color::new(0.0, 0.0, 0.0, 0.45));
+        }
+    }
+}
+
 pub fn draw_inventory(
     inventory: &Inventory,
     selected: usize,
@@ -407,6 +516,8 @@ pub fn draw_inventory(
     mouse: Vec2,
     panel: InventoryPanel,
     furnace: Option<&Furnace>,
+    grid: Option<&CraftGrid>,
+    chest: Option<&Chest>,
     stats: PlayerStats,
     dragging: &[usize],
     textures: &HashMap<(u8, u8), Texture2D>,
@@ -437,16 +548,21 @@ pub fn draw_inventory(
         mouse,
     );
 
-    // Sag ust bos alan (uretim kutusunun sagi): baslik + oyuncu adi, dikeyde
-    // uretim kutusuna gore ortali
-    let title_x = x + CRAFT_BOX.0 + CRAFT_BOX.2 + 24.0;
-    let mid_y = y + CRAFT_BOX.1 + CRAFT_BOX.3 / 2.0;
-    theme::shadow_text("ENVANTER", title_x, mid_y - 2.0, 30.0, theme::GOLD);
-    theme::shadow_text(player_name, title_x, mid_y + 26.0, 20.0, UI_MUTED);
-
-    // Uretim kutusu (firin / yaratici palet de burada)
-    let (cbx, cby) = box_origin(CRAFT_BOX);
-    draw_inner_box(cbx, cby, CRAFT_BOX.2, CRAFT_BOX.3);
+    if panel == InventoryPanel::Chest {
+        // Sandik: uretim kutusu ve baslik yerine genis kutu
+        let (cbx, cby) = box_origin(CHEST_BOX);
+        draw_inner_box(cbx, cby, CHEST_BOX.2, CHEST_BOX.3);
+    } else {
+        // Sag ust bos alan (uretim kutusunun sagi): baslik + oyuncu adi, dikeyde
+        // uretim kutusuna gore ortali
+        let title_x = x + CRAFT_BOX.0 + CRAFT_BOX.2 + 24.0;
+        let mid_y = y + CRAFT_BOX.1 + CRAFT_BOX.3 / 2.0;
+        theme::shadow_text("ENVANTER", title_x, mid_y - 2.0, 30.0, theme::GOLD);
+        theme::shadow_text(player_name, title_x, mid_y + 26.0, 20.0, UI_MUTED);
+        // Uretim kutusu (firin / yaratici palet de burada)
+        let (cbx, cby) = box_origin(CRAFT_BOX);
+        draw_inner_box(cbx, cby, CRAFT_BOX.2, CRAFT_BOX.3);
+    }
     // Canta kutusu
     let (bbx, bby) = box_origin(BAG_BOX);
     draw_inner_box(bbx, bby, BAG_BOX.2, BAG_BOX.3);
@@ -476,71 +592,47 @@ pub fn draw_inventory(
                 },
             );
         }
-        InventoryPanel::Crafting => {
-            theme::shadow_text("Üretim", px, py - 10.0, 20.0, theme::GOLD);
-            scroll_panel(mouse, recipes().len(), RECIPE_COLS, RECIPE_ROWS);
-            // Katman katman (zeminler, simgeler, yazilar, soluk ortu): tarifler
-            // ust uste binmez, goruntu ayni; cizim cagrisi tarif basina degil
-            // katman basina (bkz. draw_slots_layered)
-            let shown: Vec<(f32, f32, bool, bool, &Recipe)> = visible(recipes(), RECIPE_COLS, RECIPE_ROWS)
-                .map(|(i, r)| {
-                    let (rx, ry) = recipe_pos(i);
-                    let hovered = matches!(hover, Some(InventoryTarget::Recipe(h)) if h == i);
-                    (rx, ry, inventory.can_craft(r), hovered, r)
+        InventoryPanel::Crafting | InventoryPanel::Table => {
+            let title = if panel == InventoryPanel::Table { "Çalışma Masası" } else { "Üretim" };
+            theme::shadow_text(title, px, py - 10.0, 20.0, theme::GOLD);
+            // Tarif kitabi / izgara gecisi
+            let (bx2, by2, bw, bh) = book_button_rect();
+            let book_hover = matches!(hover, Some(InventoryTarget::Book));
+            let key = if book_hover { "button_small_hover" } else { "button_small" };
+            if !theme::draw_skin(key, bx2, by2, bw, bh) {
+                draw_rectangle(bx2, by2, bw, bh, theme::MAROON);
+                draw_rectangle(
+                    bx2 + 2.0,
+                    by2 + 2.0,
+                    bw - 4.0,
+                    bh - 4.0,
+                    if book_hover { theme::ORANGE_HOVER } else { theme::ORANGE },
+                );
+            }
+            let label = if book_open() { "Izgara" } else { "Tarifler" };
+            theme::centered_shadow_text(label, bx2 + bw / 2.0, by2 + 19.0, 18.0, WHITE);
+            let size = panel.grid_size().unwrap_or(2);
+            if book_open() {
+                draw_recipe_book(inventory, grid, size, hover, mouse);
+            } else {
+                draw_craft_grid(grid, size, hover);
+            }
+        }
+        InventoryPanel::Chest => {
+            let (cx, cy) = box_origin(CHEST_BOX);
+            theme::shadow_text("Sandık", cx + 14.0, cy + 30.0, 22.0, theme::GOLD);
+            let slots: Vec<(f32, f32, Option<Stack>)> = (0..crate::survival::CHEST_SLOTS)
+                .map(|i| {
+                    let (sx, sy) = chest_slot_pos(i);
+                    (sx, sy, chest.and_then(|c| c.slots.get(i).copied().flatten()))
                 })
                 .collect();
-            let icon = RECIPE_H;
-            let stacks = |r: &Recipe, rx: f32, ry: f32| {
-                [
-                    (Stack::new(r.input.0, r.input.1), rx + 4.0, ry),
-                    (Stack::new(r.output.0, r.output.1), rx + RECIPE_W - icon - 30.0, ry),
-                ]
-            };
-            for &(rx, ry, ok, hovered, _) in &shown {
-                let key = match (ok, hovered) {
-                    (false, _) => "recipe_disabled",
-                    (true, true) => "recipe_hover",
-                    (true, false) => "recipe",
-                };
-                if !theme::draw_skin(key, rx, ry, RECIPE_W, RECIPE_H) {
-                    let bg = if hovered && ok {
-                        Color::new(0.55, 0.32, 0.18, 1.0)
-                    } else {
-                        Color::new(0.30, 0.20, 0.18, 0.9)
-                    };
-                    draw_rectangle(rx, ry, RECIPE_W, RECIPE_H, bg);
-                    draw_rectangle_lines(
-                        rx,
-                        ry,
-                        RECIPE_W,
-                        RECIPE_H,
-                        if hovered { 2.0 } else { 1.0 },
-                        if ok { theme::GOLD } else { theme::MAROON },
-                    );
-                }
-            }
-            for &(rx, ry, _, _, r) in &shown {
-                for (st, sx, sy) in stacks(r, rx, ry) {
-                    draw_item_glyph(st.id, sx, sy, icon);
-                }
-            }
-            for &(rx, ry, ok, _, r) in &shown {
-                let [(a, ax, ay), (b, bx2, by2)] = stacks(r, rx, ry);
-                draw_stack_count(Some(a), ax, ay, icon);
-                theme::text(
-                    "->",
-                    rx + 68.0,
-                    ry + 30.0,
-                    24.0,
-                    if ok { WHITE } else { GRAY },
-                );
-                draw_stack_count(Some(b), bx2, by2, icon);
-            }
-            for &(rx, ry, ok, _, _) in &shown {
-                if !ok {
-                    draw_rectangle(rx, ry, RECIPE_W, RECIPE_H, Color::new(0.0, 0.0, 0.0, 0.45));
-                }
-            }
+            draw_slots_layered(
+                &slots,
+                INV_SLOT,
+                |k, sx, sy| draw_slot_box(sx, sy, matches!(hover, Some(InventoryTarget::Chest(h)) if h as usize == k)),
+                |_, _, _| {},
+            );
         }
         InventoryPanel::Furnace => {
             theme::shadow_text("Fırın", px, py - 10.0, 22.0, theme::GOLD);
@@ -696,6 +788,10 @@ pub fn draw_inventory(
         Some(InventoryTarget::Slot(i)) => inventory.selected_block(i),
         Some(InventoryTarget::Palette(id)) => Some(id),
         Some(InventoryTarget::Recipe(i)) => recipes().get(i).map(|r| r.output.0),
+        Some(InventoryTarget::Grid(i)) => grid.and_then(|g| g.cells.get(i as usize).copied().flatten()).map(|s| s.id),
+        Some(InventoryTarget::GridOutput) => grid.and_then(|g| g.output(recipes())).map(|s| s.id),
+        Some(InventoryTarget::Chest(i)) => chest.and_then(|c| c.slots.get(i as usize).copied().flatten()).map(|s| s.id),
+        Some(InventoryTarget::Book) => None,
         Some(InventoryTarget::Furnace(k)) => furnace.and_then(|f| match k {
             0 => f.input.map(|s| s.id),
             1 => f.fuel.map(|s| s.id),

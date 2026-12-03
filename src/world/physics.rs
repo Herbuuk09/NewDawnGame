@@ -9,7 +9,13 @@ pub fn cell_of(p: Vec3) -> Cell {
     )
 }
 
+/// Carpisan blok mu (mesale ve acik kapidan gecilir)
 pub fn is_solid(b: u8) -> bool {
+    b != AIR && b != WATER && b != TORCH && b != DOOR_OPEN && b != DOOR_TOP_OPEN
+}
+
+/// Nisan alinabilen (kirilabilen / kullanilabilen) blok mu
+pub fn is_targetable(b: u8) -> bool {
     b != AIR && b != WATER
 }
 
@@ -78,7 +84,7 @@ pub fn raycast(world: &World, eye: Vec3, dir: Vec3) -> Option<(Cell, Cell)> {
     let t_delta = vec3(delta(dir.x), delta(dir.y), delta(dir.z));
     let mut t = 0.0;
     while t <= REACH {
-        if is_solid(world.get(cell.0, cell.1, cell.2)) {
+        if is_targetable(world.get(cell.0, cell.1, cell.2)) {
             return Some((cell, prev));
         }
         prev = cell;

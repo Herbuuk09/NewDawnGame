@@ -1,3 +1,4 @@
+use crate::blocks::{CHEST, COBBLESTONE, CRAFTING_TABLE, DOOR, DOOR_OPEN, DOOR_TOP, DOOR_TOP_OPEN, GLASS, IRON_ORE, TORCH};
 use super::{
     BED, COAL_BLOCK, COAL_ORE, DIRT, FURNACE, GRASS, LEAVES, PLANKS, SAND, SNOW, STONE, WATER, WOOD,
 };
@@ -287,6 +288,16 @@ pub fn block_key(id: u8) -> &'static str {
         COAL_BLOCK => "coal_block",
         FURNACE => "furnace",
         BED => "bed",
+        COBBLESTONE => "cobblestone",
+        IRON_ORE => "iron_ore",
+        CRAFTING_TABLE => "crafting_table",
+        CHEST => "chest",
+        GLASS => "glass",
+        TORCH => "torch",
+        // Kapinin acik / kapali hali ayni dokuyu kullanir
+        DOOR | DOOR_OPEN => "door",
+        // "door_top" olamaz: eski "<blok>_top" yuz dosyasi kuraliyla karisir
+        DOOR_TOP | DOOR_TOP_OPEN => "door_upper",
         _ => "",
     }
 }
@@ -442,6 +453,7 @@ pub async fn load_pack_textures(pack: &ResourcePack) -> PackTextures {
     let mut all_faces: Vec<(u8, [Option<Image>; DIR_COUNT])> = Vec::new();
     for id in [
         GRASS, STONE, DIRT, SAND, WOOD, LEAVES, SNOW, PLANKS, WATER, COAL_ORE, COAL_BLOCK, FURNACE, BED,
+        COBBLESTONE, IRON_ORE, CRAFTING_TABLE, CHEST, GLASS, TORCH, DOOR, DOOR_TOP, DOOR_OPEN, DOOR_TOP_OPEN,
     ] {
         let key = block_key(id);
         // Paketin dosyasi eksik / bozuk / fazla buyukse o yuz Default'tan
@@ -1030,9 +1042,13 @@ mod tests {
         // yatagin on yuzu farkli (koyulunca koyana doner)
         let default = Path::new("ResourcePack").join("Default");
         let m = read_manifest(&default).expect("Default/pack.json");
-        let all = [GRASS, STONE, DIRT, SAND, WOOD, LEAVES, SNOW, PLANKS, WATER, COAL_ORE, COAL_BLOCK, FURNACE, BED];
+        let all = [
+            GRASS, STONE, DIRT, SAND, WOOD, LEAVES, SNOW, PLANKS, WATER, COAL_ORE, COAL_BLOCK, FURNACE, BED,
+            COBBLESTONE, IRON_ORE, CRAFTING_TABLE, CHEST, GLASS, DOOR, DOOR_TOP,
+        ];
         let listed: Vec<u8> = all.into_iter().filter(|&id| m.blocks.contains_key(block_key(id))).collect();
-        assert!(listed.contains(&FURNACE) && listed.contains(&BED));
+        assert!([FURNACE, BED, COBBLESTONE, IRON_ORE, CRAFTING_TABLE, CHEST, GLASS, DOOR, DOOR_TOP].iter().all(|b| listed.contains(b)));
+        let oriented = [FURNACE, BED, CRAFTING_TABLE, CHEST, DOOR, DOOR_TOP];
         for id in listed {
             let key = block_key(id);
             let files = pack_block_files(&default, Some(&m), key, key);
@@ -1042,7 +1058,7 @@ mod tests {
             assert!(block_net::detect_layout(&img).is_some(), "{key}");
             let faces = load_block_faces(&files);
             assert!(faces.iter().all(|f| f.is_some()), "{key}");
-            assert_eq!(sides_differ(&faces), id == FURNACE || id == BED, "{key}: yonlu mu");
+            assert_eq!(sides_differ(&faces), oriented.contains(&id), "{key}: yonlu mu");
         }
     }
 
