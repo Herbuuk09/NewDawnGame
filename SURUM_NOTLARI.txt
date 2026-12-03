@@ -26,6 +26,11 @@ Duzeltme
 
 Not: Cok oyunculu protokol degisti; 0.18.0 eski surumlerle ayni oyuna giremez.
 
+Kurulum sihirbazi (NewDawnKurulum.exe)
+- Tek dosyalik kurulum: launcher, oyun, Default paket ve modeller icindedir; internetsiz kurulur. Yonetici izni istemez (varsayilan yer: %LOCALAPPDATA%\Programs\New Dawn).
+- Masaustu ve Baslat menusu kisayolu; Windows "Uygulamalar" listesinden kaldirilabilir. Kaldirirken dunyalar ve ayarlar istenirse korunur.
+- Kurulu bir New Dawn varsa ayni klasoru gunceller; degistirdigin modellerin ustune yazmaz.
+
 === Pre-Alpha v0.17.2 ===
 
 Duzeltme
