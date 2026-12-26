@@ -106,12 +106,12 @@ impl Default for SkinData {
     /// bundan uretilir (yerel model ile agdaki gorunum ayni kalir).
     fn default() -> Self {
         SkinData {
-            skin: color_to_u8(0.90, 0.72, 0.56),
-            hair: color_to_u8(0.14, 0.10, 0.08),
-            shirt: color_to_u8(0.90, 0.48, 0.18),
-            pants: color_to_u8(0.36, 0.34, 0.24),
-            shoes: color_to_u8(0.30, 0.18, 0.10),
-            eyes: color_to_u8(0.24, 0.48, 0.30),
+            skin: [227, 180, 140],
+            hair: [122, 82, 48],
+            shirt: [91, 100, 67],
+            pants: [74, 63, 53],
+            shoes: [90, 56, 32],
+            eyes: [75, 122, 82],
         }
     }
 }

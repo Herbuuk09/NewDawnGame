@@ -27,7 +27,7 @@ pub struct Look {
 }
 
 impl Look {
-    /// Yerel oyuncu: gun dogumu turuncusu ceket, haki pantolon (New Dawn temasi).
+    /// Yerel oyuncu: Kasif (zeytin yesili palto, kahverengi sac).
     /// Renklerin tek kaynagi `protocol::SkinData::default()`: ag uzerinden
     /// giden gorunum (0..255) ile yerel model / envanter onizlemesi birebir
     /// ayni olsun diye buradan uretilir.
@@ -367,15 +367,16 @@ fn hand_matrix(def: &ModelDef, mats: &[Mat4]) -> Mat4 {
 
 thread_local! {
     /// Gorunum renkleriyle boyanmis palet dokulari (gorunum basina bir kez)
-    static LOOK_TEXTURES: std::cell::RefCell<HashMap<[u8; 18], Texture2D>> = std::cell::RefCell::new(HashMap::new());
+    static LOOK_TEXTURES: std::cell::RefCell<HashMap<([u8; 18], bool), Texture2D>> = std::cell::RefCell::new(HashMap::new());
 }
 
-/// Gorunumun palet dokusu (onbellekten)
-fn look_texture(look: &Look) -> Texture2D {
+/// Gorunumun dokusu (onbellekten); `old`: eski modelin 16x16 paleti
+fn look_texture(look: &Look, old: bool) -> Texture2D {
     let mut key = [0u8; 18];
     for (k, c) in [look.skin, look.hair, look.shirt, look.pants, look.shoes, look.eyes].iter().enumerate() {
         key[k * 3..k * 3 + 3].copy_from_slice(&[c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
     }
+    let key = (key, old);
     LOOK_TEXTURES.with(|t| {
         let mut t = t.borrow_mut();
         if let Some(tex) = t.get(&key) {
@@ -384,8 +385,12 @@ fn look_texture(look: &Look) -> Texture2D {
         if t.len() > 64 {
             t.clear();
         }
-        let side = builtin::PALETTE_SIDE as u16;
-        let tex = Texture2D::from_rgba8(side, side, &builtin::palette_rgba(&builtin::player_palette(look)));
+        let (side, px) = if old {
+            (builtin::PALETTE_SIDE as u16, builtin::palette_rgba(&builtin::player_palette(look)))
+        } else {
+            (builtin::PLAYER_TEX_SIDE as u16, builtin::player_skin_rgba(look))
+        };
+        let tex = Texture2D::from_rgba8(side, side, &px);
         tex.set_filter(FilterMode::Nearest);
         t.insert(key, tex.clone());
         tex
@@ -395,7 +400,7 @@ fn look_texture(look: &Look) -> Texture2D {
 /// Oyuncu dokusu: dosyadaki doku varsayilan paletse oyuncunun renkleriyle
 /// boyanir; kullanici dokuyu degistirdiyse dosyanin dokusu (None)
 fn player_texture(def: &ModelDef, look: &Look) -> Option<Texture2D> {
-    def.default_texture.then(|| look_texture(look))
+    def.default_texture.then(|| look_texture(look, def.old_palette))
 }
 
 /// Bloklu insan karakteri (player.bbmodel). `feet` ayaklarin ortasi.

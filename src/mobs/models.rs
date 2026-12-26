@@ -57,6 +57,8 @@ pub struct ModelDef {
     pub offset: Vec3,
     /// Doku gomulu modelinkiyle ayni (oyuncu: gorunum renkleriyle boyanabilir)
     pub default_texture: bool,
+    /// Oyuncunun dosyasi 0.20.0 ve oncesinin 16x16 paletli modeli
+    pub old_palette: bool,
 }
 
 impl ModelDef {
@@ -339,6 +341,7 @@ pub fn parse(bytes: &[u8], name: &str) -> Option<ModelDef> {
         max: max + shift,
         offset: shift,
         default_texture: false,
+        old_palette: false,
     })
 }
 
@@ -418,21 +421,26 @@ fn stem_of(p: &std::path::Path) -> String {
     p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
-/// Oyuncunun dokusu ureticinin varsayilan paleti mi? (o zaman oyuncunun
+/// Oyuncunun dokusu oyunun varsayilan dokusu mu? (o zaman oyuncunun
 /// gorunum renkleriyle boyanir). Pikseller karsilastirilir: Blockbench
 /// dosyayi yeniden kaydedip PNG'yi farkli sikistirsa da tanir.
-fn is_default_player_texture(png: &[u8]) -> bool {
+/// (varsayilan, eski 16x16 palet)
+fn default_player_texture(png: &[u8]) -> (bool, bool) {
     let Ok(img) = Image::from_file_with_format(png, Some(ImageFormat::Png)) else {
-        return false;
+        return (false, false);
     };
-    let def = super::builtin::palette_rgba(&super::builtin::player_palette(&crate::character::Look::local()));
+    if img.bytes == super::builtin::player_skin_rgba(&crate::character::Look::local()) {
+        return (true, false);
+    }
+    let def = super::builtin::palette_rgba(&super::builtin::player_palette(&super::builtin::old_default_look()));
     // Eski modelin paletinde son iki renk (taban, acik sac) bostu (beyaz)
     let mut old = def.clone();
     let (side, cell) = (super::builtin::PALETTE_SIDE as usize, super::builtin::CELL as usize);
     for y in side - cell..side {
         old[(y * side + side - 2 * cell) * 4..(y * side + side) * 4].fill(255);
     }
-    img.bytes == def || img.bytes == old
+    let known = img.bytes == def || img.bytes == old;
+    (known, known)
 }
 
 /// Model dosyalarini tarar ve okur (dosya adina gore, ayni ad bir kez)
@@ -460,7 +468,7 @@ fn scan(dirs: &[PathBuf]) -> Vec<ModelDef> {
                     m.png = Some(png);
                 }
                 if name == PLAYER_NAME {
-                    m.default_texture = m.png.as_deref().is_some_and(is_default_player_texture);
+                    (m.default_texture, m.old_palette) = m.png.as_deref().map_or((false, false), default_player_texture);
                 }
                 out.push(m)
             }

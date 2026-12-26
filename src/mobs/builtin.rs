@@ -42,7 +42,80 @@ fn darken(c: Color, f: f32) -> Color {
     Color::new(c.r * f, c.g * f, c.b * f, c.a)
 }
 
-/// Oyuncu paleti: gorunum renkleri ve onlardan turetilen tonlar
+/// Oyuncu dokusunun (player.png) kenari: 8x8 hucre, hucre basina 16x16 piksel
+pub const PLAYER_TEX_SIDE: usize = 128;
+const PLAYER_TEX_CELL: usize = 16;
+
+/// Kasif modelinin piksel dokusu: her rol bir hucre, her piksel rengin hafif
+/// acik / koyu bir tonu. Roller, renkler ve tonlar tools/blender/karakter.py
+/// ile AYNI olmali: dosyadaki doku varsayilan gorunumunkine esitse oyuncu
+/// kendi renkleriyle boyanir.
+pub fn player_skin_rgba(look: &Look) -> Vec<u8> {
+    const FLAT: [u32; 5] = [100; 5];
+    const SOFT: [u32; 5] = [91, 96, 100, 100, 104];
+    const CLOTH: [u32; 5] = [86, 93, 100, 100, 108];
+    const STRAND: [u32; 5] = [80, 90, 100, 110, 128];
+    let pct = |c: [u8; 3], p: [u32; 3]| -> [u8; 3] { std::array::from_fn(|i| ((c[i] as u32 * p[i] + 50) / 100).min(255) as u8) };
+    let base = |c: Color| {
+        let [r, g, b, _] = to_u8(c);
+        [r, g, b]
+    };
+    let (skin, hair, coat) = (base(look.skin), base(look.hair), base(look.shirt));
+    let roles: [([u8; 3], [u32; 5]); 21] = [
+        (skin, SOFT),
+        (pct(skin, [88, 86, 84]), SOFT),       // koyu ten: cene, kulak, burun
+        (pct(skin, [101, 90, 86]), SOFT),      // yanak
+        (hair, STRAND),
+        (pct(hair, [72; 3]), FLAT),            // kas
+        (coat, CLOTH),
+        (pct(coat, [76; 3]), CLOTH),           // palto kenarlari
+        (base(look.pants), CLOTH),
+        (base(look.shoes), CLOTH),
+        (base(look.eyes), FLAT),
+        ([244, 239, 230], FLAT),               // goz aki
+        ([107, 66, 38], CLOTH),                // deri
+        ([138, 89, 52], CLOTH),                // acik deri
+        ([209, 171, 85], SOFT),                // toka
+        (pct(skin, [66, 48, 50]), FLAT),       // agiz
+        ([42, 29, 21], CLOTH),                 // taban
+        ([217, 112, 44], CLOTH),               // atki
+        ([240, 160, 80], CLOTH),               // atki ucu
+        ([216, 203, 176], SOFT),               // gomlek
+        ([185, 85, 42], CLOTH),                // uyku tulumu
+        ([239, 229, 203], SOFT),               // defter sayfasi
+    ];
+    let mut px = vec![255u8; PLAYER_TEX_SIDE * PLAYER_TEX_SIDE * 4];
+    for (r, (color, tones)) in roles.iter().enumerate() {
+        for y in 0..PLAYER_TEX_CELL {
+            for x in 0..PLAYER_TEX_CELL {
+                let h = (x as u32)
+                    .wrapping_mul(374761393)
+                    .wrapping_add((y as u32).wrapping_mul(668265263))
+                    .wrapping_add((r as u32).wrapping_mul(1274126177));
+                let h = (h ^ (h >> 13)).wrapping_mul(1274126177);
+                let c = pct(*color, [tones[((h ^ (h >> 16)) % 5) as usize]; 3]);
+                let at = (r / 8 * PLAYER_TEX_CELL + y) * PLAYER_TEX_SIDE + r % 8 * PLAYER_TEX_CELL + x;
+                px[at * 4..at * 4 + 3].copy_from_slice(&c);
+            }
+        }
+    }
+    px
+}
+
+/// 0.20.0 ve oncesinin varsayilan gorunumu: o surumlerin player.bbmodel
+/// dosyasindaki 16x16 palet bununla taninir
+pub fn old_default_look() -> Look {
+    Look {
+        skin: rgb(0.90, 0.72, 0.56),
+        hair: rgb(0.14, 0.10, 0.08),
+        shirt: rgb(0.90, 0.48, 0.18),
+        pants: rgb(0.36, 0.34, 0.24),
+        shoes: rgb(0.30, 0.18, 0.10),
+        eyes: rgb(0.24, 0.48, 0.30),
+    }
+}
+
+/// Eski oyuncu modelinin 16x16 paleti: gorunum renkleri ve onlardan turetilen tonlar
 pub fn player_palette(look: &Look) -> [Color; 16] {
     let mut p = [WHITE; 16];
     p[P_SKIN] = look.skin;
@@ -473,10 +546,29 @@ mod tests {
         assert_eq!(cell(&b, P_CUFF), [191, 0, 0, 255]);
         assert_eq!(cell(&a, P_SKIN), cell(&b, P_SKIN));
         assert_ne!(cell(&a, P_SHIRT), cell(&b, P_SHIRT));
-        // Gomulu dosyanin dokusu varsayilan gorunumun paleti
+    }
+
+    /// karakter.py'nin urettigi doku player_skin_rgba ile ayni (yoksa oyuncu
+    /// renkleri uygulanmaz); ten rengi yalnizca ten hucrelerini degistirir
+    #[test]
+    fn blender_player_texture_matches_look() {
+        let a = player_skin_rgba(&Look::local());
+        let mut look = Look::local();
+        look.skin = Color::new(0.4, 0.25, 0.15, 1.0);
+        let b = player_skin_rgba(&look);
+        let cell = |px: &[u8], r: usize| -> Vec<[u8; 3]> {
+            (0..256)
+                .map(|i| ((r / 8 * 16 + i / 16) * 128 + r % 8 * 16 + i % 16) * 4)
+                .map(|k| [px[k], px[k + 1], px[k + 2]])
+                .collect()
+        };
+        assert_ne!(cell(&a, 0), cell(&b, 0));
+        assert_eq!(cell(&a, 5), cell(&b, 5), "palto ten renginden etkilenmez");
+        let tones: std::collections::HashSet<_> = cell(&b, 0).into_iter().collect();
+        assert!(tones.len() >= 4, "ten piksel piksel tonlu: {}", tones.len());
         let m = parse(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/models/player.bbmodel")).unwrap(), "player").unwrap();
         let img = Image::from_file_with_format(m.png.as_deref().unwrap(), Some(ImageFormat::Png)).unwrap();
-        assert_eq!(img.bytes, a, "karakter.py paleti player_palette ile ayni olmali");
+        assert!(img.bytes == a, "karakter.py dokusu player_skin_rgba ile ayni olmali");
     }
 
     /// Blender'dan gelen oyuncu: animasyonun kullandigi gruplar yerinde

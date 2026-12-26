@@ -1,38 +1,51 @@
-"""Oyuncu karakterini Blender'da kurar ve player.blend olarak kaydeder.
+"""Oyuncu karakterini (Kasif, voxel) Blender'da kurar ve player.blend olarak kaydeder.
 
     blender --background --factory-startup --python tools/blender/karakter.py
 
-Olcu blok (1 birim = 1 blok). Blender'da onu -Y, yukari +Z, karakterin solu +X.
-Kemik adlari ve yerleri oyunun animasyonlariyla ayni (src/character.rs).
+1 voxel = 0.04 blok. Oyun ekseni: x karakterin solu, y yukari, z ileri
+(Blender'da onu -Y, yukari +Z). Kemik adlari ve yerleri oyunun
+animasyonlariyla ayni (src/character.rs). Her voxel yuzu dokuda bir piksele
+denk gelir; dokunun rolleri ve tonlari src/mobs/builtin.rs `player_skin_rgba`
+ile AYNI olmali (test denetler), yoksa oyuncu renkleri uygulanmaz.
 Elle duzenledikten sonra disa_aktar.py ile oyuna alinir.
 """
-import bpy, os, math
-from mathutils import Vector, Matrix, Euler
+import bpy, os
+from mathutils import Vector, Matrix
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
+S = 0.04
 
-# ---- Palet: src/mobs/builtin.rs player_palette ile ayni sira ve renkler
-SKIN, HAND, NOSE, HAIR, BROW, SHIRT, CUFF, PANTS, SHOES, EYES, WHITE, BELT, BUCKLE, MOUTH, SOLE, HAIR_LIGHT = range(16)
-NAMES = ["skin", "hand", "nose", "hair", "brow", "shirt", "cuff", "pants", "shoes", "eyes", "eye_white", "belt",
-         "buckle", "mouth", "sole", "hair_light"]
-def dark(c, f): return tuple(min(255, round(v * f)) for v in c)
-skin, hair, shirt, pants, shoes, eyes = (230, 184, 143), (36, 26, 20), (230, 122, 46), (92, 87, 61), (77, 46, 26), (61, 122, 77)
-PALETTE = [skin, dark(skin, .93), dark(skin, .9), hair, dark(hair, .9), shirt, (173, 92, 35), pants, shoes, eyes,
-           (255, 255, 255), (66, 43, 26), (217, 184, 89), (140, 77, 66), (209, 199, 179), dark(hair, 1.7)]
-
-img = bpy.data.images.new("player", 16, 16, alpha=True)
-px = [1.0] * (16 * 16 * 4)
-for i, c in enumerate(PALETTE):
-    for y in range(4):
-        for x in range(4):
+# ---- Piksel dokusu: 8x8 hucre, her hucre 16x16 piksel, her rol bir hucre
+NAMES = ["skin", "skin_dark", "cheek", "hair", "brow", "coat", "coat_dark", "pants", "boots", "eyes", "white", "leather",
+         "leather_light", "metal", "mouth", "sole", "scarf", "scarf_light", "cream", "roll", "page"]
+(SKIN, SKIN_DARK, CHEEK, HAIR, BROW, COAT, COAT_DARK, PANTS, BOOTS, EYES, WHITE, LEATHER,
+ LEATHER_LIGHT, METAL, MOUTH, SOLE, SCARF, SCARF_LIGHT, CREAM, ROLL, PAGE) = range(21)
+skin, hair, coat, pants, shoes, eyes = (227, 180, 140), (122, 82, 48), (91, 100, 67), (74, 63, 53), (90, 56, 32), (75, 122, 82)
+def pct(c, p): return tuple(min(255, (v * q + 50) // 100) for v, q in zip(c, p))
+COLORS = [skin, pct(skin, (88, 86, 84)), pct(skin, (101, 90, 86)), hair, pct(hair, (72, 72, 72)), coat, pct(coat, (76, 76, 76)),
+          pants, shoes, eyes, (244, 239, 230), (107, 66, 38), (138, 89, 52), (209, 171, 85), pct(skin, (66, 48, 50)),
+          (42, 29, 21), (217, 112, 44), (240, 160, 80), (216, 203, 176), (185, 85, 42), (239, 229, 203)]
+FLAT, SOFT, CLOTH, STRAND = (100,) * 5, (91, 96, 100, 100, 104), (86, 93, 100, 100, 108), (80, 90, 100, 110, 128)
+TONES = [SOFT, SOFT, SOFT, STRAND, FLAT, CLOTH, CLOTH, CLOTH, CLOTH, FLAT, FLAT, CLOTH, CLOTH, SOFT, FLAT, CLOTH, CLOTH, CLOTH,
+         SOFT, CLOTH, SOFT]
+CELL, SIDE = 16, 128
+def tone(role, x, y):
+    h = (x * 374761393 + y * 668265263 + role * 1274126177) & 0xffffffff
+    h = ((h ^ (h >> 13)) * 1274126177) & 0xffffffff
+    return TONES[role][(h ^ (h >> 16)) % 5]
+px = [1.0] * (SIDE * SIDE * 4)
+for r, c in enumerate(COLORS):
+    for y in range(CELL):
+        for x in range(CELL):
             # Blender'da ilk satir alttadir
-            k = ((15 - (i // 4 * 4 + y)) * 16 + i % 4 * 4 + x) * 4
-            px[k:k + 4] = [c[0] / 255, c[1] / 255, c[2] / 255, 1.0]
+            k = ((SIDE - 1 - (r // 8 * CELL + y)) * SIDE + r % 8 * CELL + x) * 4
+            px[k:k + 4] = [v / 255 for v in pct(c, (tone(r, x, y),) * 3)] + [1.0]
+img = bpy.data.images.new("player", SIDE, SIDE, alpha=True)
 img.pixels = px
 img.pack()
-mat = bpy.data.materials.new("palet")
+mat = bpy.data.materials.new("doku")
 mat.use_nodes = True
 nt = mat.node_tree
 tex = nt.nodes.new("ShaderNodeTexImage")
@@ -41,7 +54,7 @@ bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
 bsdf.inputs["Roughness"].default_value = 0.85
 nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
 
-# ---- Iskelet (oyun ekseni: x sol, y yukari, z ileri)
+# ---- Iskelet
 def B(v): return Vector((v[0], -v[2], v[1]))
 LEG, BODY, ARM_Y = 0.72, 0.66, 0.62
 BONES = {
@@ -62,123 +75,140 @@ for name, (p, parent) in BONES.items():
     if parent: b.parent = arm.data.edit_bones[parent]
 bpy.ops.object.mode_set(mode="OBJECT")
 
-# ---- Parca: pahli, istenirse alta / uste dogru daralan, dondurulebilen kutu
+# ---- Voxeller: her kemigin kendi izgarasi (ayri hareket ederler)
+class Vox(dict):
+    def box(s, x0, x1, y0, y1, z0, z1, c):
+        for x in range(x0, x1 + 1):
+            for y in range(y0, y1 + 1):
+                for z in range(z0, z1 + 1):
+                    if c is None: s.pop((x, y, z), None)
+                    else: s[x, y, z] = c
+    def both(s, x0, x1, y0, y1, z0, z1, c):
+        """Iki yana simetrik"""
+        s.box(x0, x1, y0, y1, z0, z1, c); s.box(-1 - x1, -1 - x0, y0, y1, z0, z1, c)
+    def side(s, sd, x0, x1, *a):
+        """sd = 1 sol, -1 sag"""
+        s.box(*((x0, x1) if sd > 0 else (-1 - x1, -1 - x0)), *a)
+G = {b: Vox() for b in ("leg_left", "leg_right", "body", "arm_left", "arm_right", "head")}
+
+for sd, n in ((1, "left"), (-1, "right")):
+    v = G["leg_" + n]
+    v.side(sd, 1, 5, 0, 19, -3, 2, PANTS)
+    v.side(sd, 1, 5, 0, 7, -3, 2, BOOTS)
+    v.side(sd, 1, 5, 1, 2, 3, 4, BOOTS)
+    v.side(sd, 1, 5, 7, 7, -3, 2, LEATHER)
+    v.side(sd, 1, 5, 0, 0, -3, 4, SOLE)
+    # Paltonun etegi bacakla birlikte sallanir
+    v.side(sd, 0, 6, 10, 17, -4, 3, COAT)
+    v.side(sd, 0, 6, 9, 9, -4, 3, COAT_DARK)
+    v.side(sd, 0, 0, 9, 17, 2, 3, None)
+    v.side(sd, 1, 1, 9, 17, 3, 3, COAT_DARK)
+    v = G["arm_" + n]
+    v.side(sd, 7, 10, 23, 32, -2, 1, COAT)
+    v.side(sd, 7, 10, 20, 22, -2, 1, COAT_DARK)
+    v.side(sd, 7, 10, 16, 19, -2, 1, SKIN)
+    v.side(sd, 7, 7, 17, 18, 2, 2, SKIN_DARK)
+    v.side(sd, 10, 10, 28, 30, -1, 0, SCARF)
+# Kalcada kapali defter
+v = G["leg_left"]
+v.box(3, 6, 12, 17, 4, 5, LEATHER_LIGHT); v.box(4, 6, 12, 12, 4, 4, PAGE); v.box(6, 6, 13, 16, 4, 4, PAGE); v.box(5, 5, 12, 17, 5, 5, LEATHER)
+
+v = G["body"]
+v.both(0, 6, 18, 32, -3, 2, COAT)
+v.both(0, 1, 20, 31, 2, 2, CREAM)
+v.both(2, 6, 20, 32, 3, 3, COAT); v.both(2, 2, 20, 32, 3, 3, COAT_DARK)
+v.both(0, 6, 18, 19, -4, 3, LEATHER); v.box(-1, 0, 18, 19, 4, 4, METAL)
+v.both(4, 5, 20, 32, 4, 4, LEATHER)
+v.box(-5, -4, 26, 27, 4, 4, METAL)
+v.both(0, 2, 32, 34, -2, 1, SKIN_DARK)
+# Atki
+v.both(0, 6, 32, 34, -5, 4, SCARF); v.both(6, 6, 32, 34, 4, 4, None); v.both(6, 6, 32, 34, -5, -5, None)
+v.box(1, 3, 25, 32, 5, 5, SCARF); v.box(1, 3, 25, 26, 5, 5, SCARF_LIGHT); v.box(1, 3, 32, 34, 5, 5, SCARF)
+# Sirt cantasi ve uyku tulumu
+v.both(0, 5, 20, 29, -9, -4, LEATHER); v.both(0, 5, 25, 29, -10, -10, LEATHER_LIGHT); v.box(-1, 0, 24, 25, -11, -11, METAL)
+v.both(1, 4, 20, 23, -10, -10, LEATHER_LIGHT)
+v.both(0, 7, 30, 33, -9, -6, ROLL); v.both(4, 4, 30, 33, -10, -10, LEATHER); v.both(4, 4, 34, 34, -9, -6, LEATHER); v.both(7, 7, 31, 32, -8, -7, SCARF_LIGHT)
+
+v = G["head"]
+v.both(0, 5, 35, 45, -6, 5, SKIN)
+v.both(5, 5, 35, 35, 5, 5, None)
+v.both(6, 6, 39, 41, -1, 0, SKIN_DARK)
+v.both(0, 4, 35, 35, 5, 5, SKIN_DARK)
+v.both(3, 3, 39, 41, 5, 5, WHITE); v.both(2, 2, 39, 41, 5, 5, EYES)
+v.both(2, 4, 43, 43, 5, 5, BROW)
+v.both(3, 4, 37, 38, 5, 5, CHEEK)
+v.both(0, 0, 38, 39, 6, 6, SKIN_DARK)
+v.both(0, 1, 36, 36, 5, 5, MOUTH)
+# Sac: arkasi uzun, onde yana taranmis percem, ustte tutamlar
+v.both(0, 6, 45, 47, -7, 5, HAIR); v.both(6, 6, 47, 47, -7, 5, None)
+v.both(0, 6, 37, 45, -7, -5, HAIR); v.both(0, 4, 36, 36, -7, -6, HAIR)
+v.both(6, 6, 42, 45, -7, 3, HAIR); v.both(6, 6, 40, 41, 2, 2, HAIR)
+v.box(-7, 6, 45, 46, 6, 6, HAIR); v.box(-5, 4, 47, 47, 6, 6, HAIR)
+for x0, x1, y in ((-6, -5, 43), (-4, -2, 44), (0, 2, 44), (1, 1, 43), (4, 5, 42)): v.box(x0, x1, y, 44, 6, 6, HAIR)
+for x0, x1, z0, z1 in ((-5, -2, 0, 4), (0, 3, 2, 5), (3, 5, -4, 0), (-3, 1, -5, -2), (-6, -5, -5, -3)): v.box(x0, x1, 48, 48, z0, z1, HAIR)
+
+# ---- Izgara -> kutular (her nesne disbukey bir kutu; gorunmeyen yuzler atilir)
+N6 = ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))
+def cells(lo, hi): return ((x, y, z) for x in range(lo[0], hi[0] + 1) for y in range(lo[1], hi[1] + 1) for z in range(lo[2], hi[2] + 1))
+def boxes(v):
+    inner = {k for k in v if all((k[0] + a, k[1] + b, k[2] + c) in v for a, b, c in N6)}
+    used = set()
+    for k in sorted(v, key=lambda k: (k[1], k[2], k[0])):
+        if k in used or k in inner: continue
+        c = v[k]
+        best = None
+        for order in ((0, 1, 2), (1, 0, 2), (2, 1, 0), (0, 2, 1), (1, 2, 0), (2, 0, 1)):
+            lo, hi = list(k), list(k)
+            for ax in order:
+                for end, d in ((hi, 1), (lo, -1)):
+                    while hi[ax] - lo[ax] < CELL - 1:
+                        a, b = lo[:], hi[:]
+                        a[ax] = b[ax] = end[ax] + d
+                        if not all(q in v and q not in used and (q in inner or v[q] == c) for q in cells(a, b)): break
+                        end[ax] += d
+            n = sum(q not in inner for q in cells(lo, hi))
+            if best is None or n > best[0]: best = (n, lo, hi)
+        _, lo, hi = best
+        used.update(cells(lo, hi))
+        yield c, lo, hi
+
 count = 0
-def part(bone, lo, hi, color, bevel=0.0, seg=1, top=(1, 1), bottom=(1, 1), rot=(0, 0, 0)):
-    """lo / hi kemige gore (oyun ekseni). top / bottom: ust / alt yuzun (x, z) olcegi."""
-    global count
-    count += 1
-    origin = Vector(BONES[bone][0])
-    c = (Vector(lo) + Vector(hi)) / 2
-    h = (Vector(hi) - Vector(lo)) / 2
-    verts = []
-    for y in (-1, 1):
-        s = top if y > 0 else bottom
-        for x, z in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
-            verts.append(Vector((x * h.x * s[0], y * h.y, z * h.z * s[1])))
-    r = Euler([math.radians(a) for a in rot]).to_matrix()
-    me = bpy.data.meshes.new(NAMES[color])
-    me.from_pydata([B(v) for v in verts], [], [(0, 1, 2, 3), (4, 7, 6, 5), (0, 4, 5, 1), (1, 5, 6, 2), (2, 6, 7, 3), (3, 7, 4, 0)])
-    ob = bpy.data.objects.new(f"{bone}.{count:02d}.{NAMES[color]}", me)
-    scene.collection.objects.link(ob)
-    bpy.context.view_layer.objects.active = ob
-    ob.select_set(True)
-    bpy.ops.object.mode_set(mode="EDIT")
-    bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.mesh.normals_make_consistent(inside=False)
-    bpy.ops.object.mode_set(mode="OBJECT")
-    # Kucuk ayrintilarda pah gorunmez, ucgen harcar
-    if bevel > .008:
-        m = ob.modifiers.new("pah", "BEVEL")
-        m.width, m.segments, m.limit_method = bevel, seg, "NONE"
-        bpy.ops.object.modifier_apply(modifier="pah")
-    # Donme oyun ekseninde; mesh'e islenir
-    q = Matrix(((1, 0, 0), (0, 0, -1), (0, 1, 0)))
-    ob.data.transform((q @ r @ q.transposed()).to_4x4())
-    ob.location = B(origin + c)
-    uv = me.uv_layers.new(name="uv")
-    for l in uv.data:
-        l.uv = ((color % 4 * 4 + 2) / 16, 1 - (color // 4 * 4 + 2) / 16)
-    me.materials.append(mat)
-    ob.parent, ob.parent_type, ob.parent_bone = arm, "BONE", bone
-    bpy.context.view_layer.update()
-    ob.matrix_world = Matrix.Translation(B(origin + c))
-    ob.select_set(False)
-
-for side, n in ((1, "left"), (-1, "right")):
-    # ---- Bacak: pantolon, dizde bolum, kivrik paca, bagcikli bot
-    b = "leg_" + n
-    part(b, (-.108, -.36, -.112), (.108, .015, .112), PANTS, .022, 1, bottom=(.94, .94))
-    part(b, (-.100, -.575, -.104), (.100, -.33, .104), PANTS, .018, 1)
-    part(b, (-.112, -.575, -.116), (.112, -.515, .116), PANTS, .014, 1)
-    part(b, (-.100, -.665, -.108), (.100, -.555, .100), SHOES, .014, 1)
-    part(b, (-.106, -.690, -.116), (.106, -.600, .178), SHOES, .030, 1, top=(.94, .86))
-    part(b, (-.112, -.720, -.122), (.112, -.672, .186), SOLE, .012, 1)
-    part(b, (-.045, -.612, .080), (.045, -.594, .128), BUCKLE, .005, 1, rot=(14, 0, 0))
-    part(b, (-.045, -.585, .092), (.045, -.569, .112), BUCKLE, .005, 1)
-
-    # ---- Kol: ceket kolu, sivanmis kol agzi, onkol, el ve basparmak
-    b = "arm_" + n
-    part(b, (-.105, -.300, -.108), (.105, .040, .108), SHIRT, .036, 2, bottom=(.93, .93))
-    part(b, (-.110, -.350, -.110), (.110, -.275, .110), CUFF, .018, 1)
-    part(b, (-.084, -.565, -.084), (.084, -.320, .084), SKIN, .020, 1, bottom=(.90, .90))
-    part(b, (-.086, -.660, -.090), (.086, -.545, .090), HAND, .026, 1, bottom=(.90, .92))
-    part(b, (-.030 - side * .050, -.635, .070), (.030 - side * .050, -.550, .122), HAND, .014, 1, rot=(-12, 0, 0))
-    # Omuzda arma
-    part(b, (side * .104 - .008, -.170, -.045), (side * .104 + .008, -.080, .045), WHITE)
-    part(b, (side * .108 - .008, -.150, -.025), (side * .108 + .008, -.100, .025), CUFF)
-
-# ---- Govde: acik ceket, beyaz tisort, yaka, kapuson, cepler, kemer
-b = "body"
-part(b, (-.226, .020, -.124), (.226, .390, .124), SHIRT, .026, 1, bottom=(.95, .95))
-part(b, (-.236, .330, -.134), (.236, .655, .134), SHIRT, .042, 2, top=(.90, .86))
-part(b, (-.062, .060, .100), (.062, .610, .138), WHITE, .008, 1)
-for s in (1, -1):
-    x = s * .078
-    part(b, (x - .020, .055, .100), (x + .020, .600, .149), CUFF, .008, 1)
-    part(b, (s * .155 - .050, .395, .110), (s * .155 + .050, .420, .150), CUFF, .008, 1)
-    part(b, (s * .155 - .045, .300, .105), (s * .155 + .045, .400, .142), SHIRT, .008, 1)
-    part(b, (s * .150 - .055, .110, .100), (s * .150 + .055, .128, .136), CUFF, .006, 1, rot=(0, 0, s * 24))
-    # Yaka
-    part(b, (s * .105 - .055, .585, -.020), (s * .105 + .055, .685, .140), SHIRT, .020, 1, rot=(0, 0, s * -14))
-part(b, (-.150, .590, -.150), (.150, .690, -.060), SHIRT, .026, 1)
-part(b, (-.150, .430, -.212), (.150, .650, -.105), SHIRT, .044, 1, bottom=(.70, .70))
-part(b, (-.100, .560, -.200), (.100, .662, -.130), CUFF, .020, 1)
-part(b, (-.080, .600, -.075), (.080, .730, .075), SKIN, .020, 1)
-part(b, (-.234, .000, -.132), (.234, .068, .132), BELT, .012, 1)
-part(b, (-.044, .008, .120), (.044, .062, .150), BUCKLE, .008, 1)
-part(b, (-.024, .022, .140), (.024, .048, .155), BELT, .004, 1)
-part(b, (.140, -.020, .080), (.215, .062, .158), BELT, .012, 1)
-
-# ---- Kafa
-b = "head"
-part(b, (-.208, .030, -.205), (.208, .440, .200), SKIN, .045, 2, bottom=(.90, .92))
-for s in (1, -1):
-    part(b, (s * .215 - .020, .165, -.035), (s * .215 + .020, .255, .035), SKIN, .012, 1)
-    x = s * .094
-    part(b, (x - .050, .178, .180), (x + .050, .256, .206), WHITE, .006, 1)
-    i = x - s * .010
-    part(b, (i - .028, .178, .190), (i + .028, .252, .211), EYES, .005, 1)
-    part(b, (i - .013, .192, .200), (i + .013, .232, .2145), HAIR, .003, 1)
-    part(b, (i + .006, .226, .205), (i + .020, .242, .217), WHITE)
-    part(b, (x - .058, .276, .185), (x + .058, .300, .216), BROW, .006, 1, rot=(0, 0, s * 5))
-part(b, (-.028, .125, .185), (.028, .198, .236), NOSE, .010, 1, top=(.65, .45))
-part(b, (-.055, .082, .180), (.055, .098, .2045), MOUTH, .003, 1)
-
-# ---- Sac: kafayi saran kutle, yana taranmis percem, tutamlar
-part(b, (-.230, .345, -.232), (.230, .480, .190), HAIR, .050, 2, top=(.90, .90))
-part(b, (-.228, .110, -.240), (.228, .400, -.110), HAIR, .032, 1, bottom=(.84, .60))
-for s in (1, -1):
-    part(b, (s * .214 - .022, .235, -.180), (s * .214 + .022, .400, .110), HAIR, .012, 1)
-    part(b, (s * .212 - .018, .165, .050), (s * .212 + .018, .300, .110), HAIR, .010, 1, bottom=(.6, .5))
-for x, y, w, l, a, c in ((-.160, .388, .056, .115, -12, HAIR), (-.075, .392, .064, .130, -22, HAIR_LIGHT),
-                         (.030, .394, .066, .126, -26, HAIR), (.130, .398, .060, .110, -30, HAIR_LIGHT),
-                         (.195, .390, .040, .120, -10, HAIR)):
-    part(b, (x - w, y - l / 2, .150), (x + w, y + l / 2, .246), c, .018, 1, bottom=(.45, .60), rot=(0, 0, a))
-for x, z, w, l, a, t, c in ((-.110, .060, .070, .100, 20, 14, HAIR), (.040, .090, .075, .110, -18, 16, HAIR_LIGHT),
-                            (.130, -.030, .065, .095, -26, 0, HAIR), (-.040, -.080, .080, .105, 12, -14, HAIR_LIGHT),
-                            (-.140, -.110, .060, .085, 26, -18, HAIR), (.090, -.150, .065, .085, -16, -24, HAIR)):
-    part(b, (x - w, .435, z - w), (x + w, .435 + l, z + w), c, .020, 1, top=(.35, .45), rot=(t, 0, a))
+for bone, v in G.items():
+    for c, lo, hi in boxes(v):
+        a, b = [q * S for q in lo], [(q + 1) * S for q in hi]
+        mid = Vector([(p + q) / 2 for p, q in zip(a, b)])
+        corner = [(x, y, z) for x in (0, 1) for y in (0, 1) for z in (0, 1)]
+        verts = [B(Vector([(a, b)[k[i]][i] for i in range(3)]) - mid) for k in corner]
+        faces, uvs = [], []
+        for n in N6:
+            ax = next(i for i in range(3) if n[i])
+            la, ha = lo[:], hi[:]
+            la[ax] = ha[ax] = (hi if n[ax] > 0 else lo)[ax]
+            if all((q[0] + n[0], q[1] + n[1], q[2] + n[2]) in v for q in cells(la, ha)): continue
+            # Yuzun yatay (u) ve dikey (w) eksenleri; bir voxel = bir piksel
+            u, w = {0: (2, 1), 1: (0, 2), 2: (0, 1)}[ax]
+            f = [i for i, k in enumerate(corner) if k[ax] == (n[ax] > 0)]
+            f.sort(key=lambda i: (0, 1, 3, 2)[corner[i][u] + 2 * corner[i][w]])
+            p = [verts[i] for i in f]
+            if (p[1] - p[0]).cross(p[2] - p[0]).dot(B(n)) < 0: f.reverse()
+            size = {u: hi[u] - lo[u] + 1, w: hi[w] - lo[w] + 1}
+            off = {i: min((lo[i] + 5 * ax) % CELL, CELL - size[i]) for i in (u, w)}
+            def at(i, ax_, cell):
+                e = corner[i][ax_]
+                return cell * CELL + off[ax_] + (size[ax_] - .02 if e else .02)
+            faces.append(f)
+            uvs += [(at(i, u, c % 8) / SIDE, 1 - at(i, w, c // 8) / SIDE) for i in f]
+        if not faces: continue
+        count += 1
+        me = bpy.data.meshes.new(NAMES[c])
+        me.from_pydata(verts, [], faces)
+        for l, q in zip(me.uv_layers.new(name="uv").data, uvs): l.uv = q
+        me.materials.append(mat)
+        ob = bpy.data.objects.new(f"{bone}.{count:03d}.{NAMES[c]}", me)
+        scene.collection.objects.link(ob)
+        ob.parent, ob.parent_type, ob.parent_bone = arm, "BONE", bone
+        bpy.context.view_layer.update()
+        ob.matrix_world = Matrix.Translation(B(mid))
 
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(HERE, "player.blend"), compress=True)
-print("KURULDU", count, "parca")
+print("KURULDU", count, "kutu")
