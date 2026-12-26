@@ -21,9 +21,12 @@ pub fn pack_geometry(output: MeshOutput) -> PackedGeometry {
     let append = |raw: RawMesh, vertices: &mut Vec<ChunkVertex>, is_water: bool| -> u32 {
         debug_assert!(raw.vertices.len() % 4 == 0, "mesh dortgenlerden olusmali");
         let cell = atlas_cell(raw.tex);
+        let material = crate::render::translucency(raw.tex.0);
         let start = index_of(vertices.len());
         vertices.extend(raw.vertices.iter().map(|v| {
-            ChunkVertex::encode(v, origin, is_water, cell)
+            let mut out = ChunkVertex::encode(v, origin, is_water, cell);
+            out.light[2] = material;
+            out
         }));
         start
     };

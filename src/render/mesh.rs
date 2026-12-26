@@ -48,8 +48,19 @@ impl MeshVertex {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ChunkVertex {
     pub packed: [u16; 4],
-    /// Isik: [gokyuzu, blok, 0, 0] (0..15). Shader'da `light` niteligi.
+    /// Isik: [gokyuzu, blok, malzeme, 0] (isik 0..15; malzeme: `translucency`).
+    /// Shader'da `light` niteligi.
     pub light: [u8; 4],
+}
+
+/// Isigi iceri geciren malzeme (subsurface scattering): 0 yok, 1 yaprak, 2 kar.
+/// Sira CHUNK_FRAGMENT'taki `lit.w` ile ayni.
+pub fn translucency(block: u8) -> u8 {
+    match block {
+        crate::blocks::LEAVES => 1,
+        crate::blocks::SNOW => 2,
+        _ => 0,
+    }
 }
 
 /// Konum birimi: yarim blok

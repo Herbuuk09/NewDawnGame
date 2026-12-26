@@ -402,6 +402,11 @@ pub struct Gfx {
     pub chunk_renderer: ChunkRenderer,
     /// Bu karenin isik ayarlari (gun isigi, mesale; bkz. draw_scene)
     pub scene_light: crate::render::SceneLight,
+    pub shadow_map: crate::render::ShadowMap,
+    /// Son islemin bu kareki kamerasi ve isigi (draw_scene doldurur)
+    pub post_frame: Option<crate::render::PostFrame>,
+    /// Gozun alistigi pozlama (0: ilk kare, hemen hedefe gecer)
+    pub exposure: f32,
     pub view_proj: Mat4,
     pub render_stats: RenderStats,
     pub diagnostics: Diagnostics,
@@ -521,6 +526,9 @@ impl App {
             occlusion: OcclusionCache::new(),
             chunk_renderer: ChunkRenderer::new(),
             scene_light: crate::render::SceneLight::default(),
+            shadow_map: crate::render::ShadowMap::new(),
+            post_frame: None,
+            exposure: 0.0,
             view_proj: Mat4::IDENTITY,
             render_stats: RenderStats::default(),
             diagnostics: Diagnostics::new(),

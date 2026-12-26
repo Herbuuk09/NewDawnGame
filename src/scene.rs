@@ -1,6 +1,6 @@
 //! 3B dunya sahnesinin cizimi: gorunen chunk'larin secilmesi (culling),
 //! siralanmasi ve GPU'da cizilmesi.
-use super::render::{BlockAtlas, ChunkRenderer, DrawItem, Frustum, GpuMesh};
+use super::render::{BlockAtlas, ChunkRenderer, DrawItem, Frustum, GpuMesh, ShadowFrame};
 use super::world::{chunk_face_hidden, compute_occlusion, region_span, FastSet, World};
 use macroquad::miniquad;
 use macroquad::prelude::*;
@@ -91,6 +91,7 @@ pub fn draw_chunks(
     culling: Culling,
     occluded: &FastSet<(i32, i32)>,
     light: &crate::render::SceneLight,
+    shadow: &ShadowFrame,
 ) -> RenderStats {
     let mut stats = RenderStats::default();
     let frustum = Frustum::from_matrix(view_proj);
@@ -206,6 +207,40 @@ pub fn draw_chunks(
     }
     stats.vertices = visible.iter().map(|v| v.3.vertex_count).sum();
     // Gorunurluk mutlak matrisle; cizim kameraya yakin koke gore (bkz. ChunkRenderer::draw)
-    renderer.draw(pass, target_size, render.0, render.1, atlas, &opaque, &water, light);
+    renderer.draw(pass, target_size, render.0, render.1, atlas, &opaque, &water, light, shadow, camera - render.1);
     stats
+}
+
+/// Golge haritasinin kapsadigi butun mesh'ler (kamera arkasindakiler ve
+/// gorunmeyenler de golge dusurur). `rel`: cizim koku.
+pub fn draw_chunk_shadows(
+    world: &World,
+    renderer: &ChunkRenderer,
+    atlas: &BlockAtlas,
+    pass: miniquad::RenderPass,
+    frame: &ShadowFrame,
+    rel: Vec3,
+) {
+    let frustum = Frustum::from_matrix(frame.matrix);
+    let mut meshes: Vec<&GpuMesh> = Vec::new();
+    let inside = |x0: f32, z0: f32, size: f32, max_y: i32| {
+        let min = vec3(x0 - 3.0, -1.0, z0 - 3.0) - rel;
+        frustum.aabb_visible(min, vec3(x0 + size + 3.0, max_y as f32 + 2.0, z0 + size + 3.0) - rel)
+    };
+    for (&(cx, cz), c) in world.chunks.iter() {
+        if let Some(mesh) = c.mesh.as_ref().filter(|_| c.has_mesh()) {
+            if inside(cx as f32 * 16.0, cz as f32 * 16.0, 16.0, c.max_y) && !world.region_covers(cx, cz) {
+                meshes.push(mesh);
+            }
+        }
+    }
+    for (&rk, r) in world.regions.iter() {
+        let size = region_span(rk) as f32 * 16.0;
+        if let Some(mesh) = r.mesh.as_ref() {
+            if inside(rk.0 as f32 * size, rk.1 as f32 * size, size, r.max_y) && !world.region_replaced(rk) {
+                meshes.push(mesh);
+            }
+        }
+    }
+    renderer.draw_shadow(pass, frame, rel, atlas, &meshes);
 }

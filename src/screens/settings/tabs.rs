@@ -4,7 +4,7 @@ use super::{
     display_columns, right_row_y, tips, Hover, SettingsAction, SettingsScreen, TAB_CULLING,
 };
 use crate::display::{apply_display, resolution_label, DISPLAY_MODE_NAMES};
-use crate::render::{AA_MAX, AA_NAMES, MIPMAP_MAX, MIPMAP_NAMES};
+use crate::render::{AA_MAX, AA_NAMES, MIPMAP_MAX, MIPMAP_NAMES, SHADOW_MAX, SHADOW_NAMES};
 use crate::resource_packs::ResourcePack;
 use crate::settings::{binding_key, key_name, Settings, MAX_FOV, MAX_VOICE_VOLUME, MIN_FOV};
 use crate::theme;
@@ -590,6 +590,45 @@ impl SettingsScreen {
             } else if self.dragging_slider == Some(id) {
                 self.dragging_slider = None;
             }
+        }
+    }
+
+    /// Sekme 6: Isik efektleri
+    pub(super) fn draw_light_tab(
+        &mut self,
+        settings: &mut Settings,
+        content_y: f32,
+        mouse: Vec2,
+        clicked: bool,
+        hover: &mut Hover,
+    ) {
+        let panel_w = 420.0f32;
+        let px = (screen_width() - panel_w) / 2.0;
+        let row = |i: usize| content_y + i as f32 * 62.0;
+        hover.track(mouse, px, row(0), panel_w, 52.0, tips::SHADOWS);
+        let label = format!("Gölgeler: {}", SHADOW_NAMES[settings.shadows.min(SHADOW_MAX)]);
+        if button(&label, px, row(0), panel_w, 52.0, mouse, clicked) {
+            settings.shadows = (settings.shadows + 1) % (SHADOW_MAX + 1);
+            settings.request_save();
+        }
+        let toggles = [
+            ("Ambient occlusion", tips::AMBIENT_OCCLUSION, &mut settings.ambient_occlusion),
+            ("Volumetrik ışık", tips::VOLUMETRIC, &mut settings.volumetric),
+            ("Subsurface scattering", tips::SUBSURFACE, &mut settings.subsurface),
+            ("ACES tone mapping", tips::ACES, &mut settings.aces),
+        ];
+        let mut changed = false;
+        for (i, (name, tip, on)) in toggles.into_iter().enumerate() {
+            let y = row(i + 1);
+            hover.track(mouse, px, y, panel_w, 52.0, tip);
+            let label = format!("{}: {}", name, if *on { "Açık" } else { "Kapalı" });
+            if button(&label, px, y, panel_w, 52.0, mouse, clicked) {
+                *on = !*on;
+                changed = true;
+            }
+        }
+        if changed {
+            settings.request_save();
         }
     }
 

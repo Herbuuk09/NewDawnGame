@@ -2,7 +2,7 @@
 //! (ince geometri chunk mesh'ine sigmaz), ekran kenari kararmasi (vinyet).
 use super::*;
 use crate::character::{block_cube_textures, clear_light_tint, set_light_tint, CubeBatch};
-use crate::render::SceneLight;
+use crate::render::{SceneLight, SkyLight};
 use crate::world::light::{block_of, sky_of};
 use std::f32::consts::TAU;
 
@@ -17,6 +17,43 @@ const SPECIAL_CHUNKS: i32 = 6;
 pub fn sun_direction(hour: f32) -> Vec3 {
     let a = (hour - 5.0) / daytime::HOURS_PER_DAY * TAU;
     vec3(a.sin(), a.cos(), 0.18).normalize()
+}
+
+/// Golge ve huzmelerin kaynagi: gunduz Gunes, gece Ay. Ufukta gucu 0'a iner,
+/// kaynak o sirada degisir (golge ziplamaz).
+pub fn sky_light(hour: f32) -> SkyLight {
+    // Yon 0.1 derecelik adimlarla: golge kenarlari her karede kipirdamaz
+    let step = daytime::HOURS_PER_DAY / 3600.0;
+    let sun = sun_direction((hour / step).round() * step);
+    let smooth = |a: f32, b: f32, v: f32| {
+        let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let strength = smooth(0.03, 0.2, sun.y.abs());
+    if sun.y >= 0.0 {
+        let high = smooth(0.05, 0.55, sun.y);
+        SkyLight {
+            dir: sun,
+            strength,
+            color: vec3(1.0, 0.66, 0.38).lerp(vec3(1.0, 0.97, 0.9), high),
+            scatter: strength * (0.9 - 0.45 * high),
+        }
+    } else {
+        SkyLight { dir: -sun, strength: strength * 0.7, color: vec3(0.78, 0.88, 1.0), scatter: strength * 0.05 }
+    }
+}
+
+/// `p`den isiga dogru yol acik mi (0, 0.5, 1): golge haritasini okumayan
+/// varliklar (hayvan, oyuncu, esya) icin
+fn light_visible(world: &World, dir: Vec3, p: Vec3) -> f32 {
+    let open = |from: Vec3| {
+        (1..48).all(|i| {
+            let c = cell_of(from + dir * (i as f32 * 0.7));
+            let b = world.get(c.0, c.1, c.2);
+            !is_solid(b) || b == GLASS
+        })
+    };
+    (open(p) as u8 + open(p + vec3(0.3, 0.45, 0.3)) as u8) as f32 * 0.5
 }
 
 /// Kameraya bakan kare (dunya ekseninde `dir` yonunde, `size` kenar)
@@ -63,7 +100,8 @@ pub fn draw_sky_bodies(camera: Vec3, hour: f32) {
 pub fn tint_at(world: &World, light: &SceneLight, p: Vec3) -> Color {
     let c = cell_of(p);
     let l = world.light_at(c.0, c.1, c.2);
-    light.tint(sky_of(l), block_of(l))
+    let visible = if light.shadow > 0.0 && sky_of(l) > 0 { light_visible(world, light.sky.dir, p) } else { 0.0 };
+    light.shaded(sky_of(l), block_of(l), visible)
 }
 
 /// Yan yonun birim vektoru (2 +X, 3 -X, 4 +Z, 5 -Z)
@@ -167,6 +205,16 @@ pub fn draw_vignette(percent: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sky_light_stays_above_horizon_and_fades_there() {
+        for i in 0..400 {
+            let l = sky_light(i as f32 * 0.05);
+            assert!(l.dir.y >= -0.001 && (l.dir.length() - 1.0).abs() < 0.001);
+            assert!(l.dir.y > 0.04 || l.strength < 0.05, "ufukta golge soner");
+        }
+        assert!(sky_light(5.0).strength > 0.99 && sky_light(15.0).strength > 0.5);
+    }
 
     #[test]
     fn sun_is_overhead_at_noon_and_below_at_midnight() {

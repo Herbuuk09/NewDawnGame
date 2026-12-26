@@ -5,6 +5,16 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.20.0 ===
+
+Yeni
+- Yumusak golgeler: Gunes (gece Ay) agac, dag, yapi, hayvan ve oyuncularin golgesini dusurur; golge uzadikca kenari yumusar.
+- Ambient occlusion: koseler ve blok birlesimleri hafifce kararir.
+- Volumetrik isik: Gunes'e dogru bakinca isik huzmeleri gorunur; safakta ve aksam belirginlesir.
+- Subsurface scattering: gunes isigi yapraklarin icinden gecer, kar yumusak aydinlanir.
+- ACES Filmic Tone Mapping: parlak yerler patlamaz; goz geceye ve magaraya yavasca alisir.
+- Ayarlar > Isik sekmesi: bes efekt ayri ayri kapatilabilir. Zayif ekran kartinda FPS duserse once golgeleri Dusuk yap.
+
 === Pre-Alpha v0.19.0 ===
 
 Yeni

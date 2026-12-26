@@ -10,16 +10,18 @@ use macroquad::prelude::*;
 mod tabs;
 
 /// Sekmeler (sira = sekme numarasi)
-pub const TAB_NAMES: [&str; 6] = [
+pub const TAB_NAMES: [&str; 7] = [
     "Görüntü",
     "Kontroller",
     "Resource Packs",
     "Culling",
     "Detay",
     "Ses",
+    "Işık",
 ];
 pub const TAB_PACKS: usize = 2;
 const TAB_CULLING: usize = 3;
+pub const TAB_LIGHT: usize = 6;
 
 /// Ayarlar ekraninin ana donguden istedigi is
 pub enum SettingsAction {
@@ -120,6 +122,12 @@ pub mod tips {
         "Baktığın fırını, sandığı ya da çalışma masasını açar; kapıyı açıp kapatır. Açık pencereyi kapatır.",
     ];
     pub const VIGNETTE: &str = "Ekranın kenarlarını karartır. 0 kapalı.";
+    pub const SHADOWS: &str = "Güneş'in ve Ay'ın düşürdüğü yumuşak gölgeler; cisim yerden uzaklaştıkça gölgenin kenarı yumuşar. \
+        Yüksek: daha keskin ayrıntı ve daha uzak gölge, ekran kartına daha ağır.";
+    pub const AMBIENT_OCCLUSION: &str = "Ambient occlusion: köşeleri ve blokların birleştiği yerleri hafifçe karartır, derinlik hissi verir.";
+    pub const VOLUMETRIC: &str = "Volumetrik ışık: ağaçların ve dağların arasından süzülen ışık huzmeleri. Güneş'e doğru bakınca belirginleşir.";
+    pub const SUBSURFACE: &str = "Subsurface scattering: güneş ışığı yaprakların içinden geçer, arkadan aydınlanan ağaçlar parlar; kar yumuşak aydınlanır.";
+    pub const ACES: &str = "ACES Filmic Tone Mapping: parlak yerler patlamaz, renkler film gibi yumuşak geçişli ve kontrastlı görünür.";
     /// Her tus ipucunun sonuna eklenir
     pub const BINDING_HOW: &str = " Değiştirmek için tıkla, sonra yeni tuşa bas (ESC atanamaz).";
 
@@ -130,7 +138,7 @@ pub mod tips {
             VIEW_DISTANCE, LOD, LOD_DISTANCE, LOD_DISTANCE_OFF, FPS_LIMIT, DISPLAY_MODE, RESOLUTION,
             GRAPHICS_QUALITY, ANTI_ALIASING, MIPMAP, VSYNC, CULLING_TAB, FRUSTUM, BACKFACE, OCCLUSION, CHUNK_LOADING,
             PARTICLES, LEAF_QUALITY, WATER_QUALITY, FOV, FONT, PACK, BINDING_HOW, VOICE_VOLUME,
-            MIC_SENSITIVITY, VIGNETTE,
+            MIC_SENSITIVITY, VIGNETTE, SHADOWS, AMBIENT_OCCLUSION, VOLUMETRIC, SUBSURFACE, ACES,
         ];
         v.extend(BINDINGS);
         v
@@ -266,6 +274,7 @@ impl SettingsScreen {
             3 => self.draw_culling_tab(settings, content_y, mouse, clicked, &mut hover),
             4 => self.draw_detail_tab(settings, content_y, mouse, clicked, &mut hover),
             5 => self.draw_voice_tab(settings, content_y, mouse, &mut hover),
+            TAB_LIGHT => self.draw_light_tab(settings, content_y, mouse, clicked, &mut hover),
             _ => self.draw_packs_tab(
                 packs,
                 selected_pack_idx,
@@ -309,7 +318,7 @@ mod tests {
     #[test]
     fn every_tooltip_is_non_empty_and_renderable() {
         let all = tips::all();
-        assert_eq!(all.len(), 35);
+        assert_eq!(all.len(), 40);
         for tip in all {
             assert!(!tip.trim().is_empty());
             // Her harf oyun fontunda olmali (yoksa kutu cizilir)

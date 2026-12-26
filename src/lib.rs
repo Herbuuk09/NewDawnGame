@@ -64,7 +64,7 @@ use screens::mods::{ModsAction, ModsScreen};
 use scripting::{GameView, ModAction, ScriptHost};
 use screens::multiplayer::{MultiplayerAction, MultiplayerMenu};
 use screens::pause::{draw_pause, NetInfo, PauseAction};
-use screens::settings::{SettingsAction, SettingsScreen, SettingsView, TAB_PACKS};
+use screens::settings::{SettingsAction, SettingsScreen, SettingsView, TAB_LIGHT, TAB_PACKS};
 use screens::worlds::{
     WorldCreateAction, WorldCreateScreen, WorldList, WorldSelectAction, WorldSelectScreen,
 };

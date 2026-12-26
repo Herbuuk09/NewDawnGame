@@ -57,6 +57,9 @@ pub struct BenchArgs {
     pub origin: Option<(f32, f32)>,
     /// `--bench-hour H`: oyun saati sabit (isik / gece kontrolu)
     pub hour: Option<f32>,
+    /// `--bench-fx N`: isik efektleri, toplam: golge 1 (dusuk) / 2 (yuksek),
+    /// AO 4, volumetrik 8, isik gecirgenligi 16, ACES 32. Varsayilan 0 (eski olcumler).
+    pub fx: u32,
     /// `--bench-shot-at <sn>`: ekran goruntusunun alinacagi saniye (uzak arazinin
     /// yuklenmesini beklemek icin; varsayilan isinma icinde)
     pub shot_at: Option<f32>,
@@ -85,6 +88,9 @@ pub enum BenchShot {
     /// Acik calisma masasi (izgarada kazma tarifi)
     Table,
 }
+
+/// Butun isik efektleri en yuksekte (bkz. BenchArgs::fx)
+pub const FX_ALL: u32 = 2 + 4 + 8 + 16 + 32;
 
 impl BenchShot {
     pub fn parse(s: &str) -> Option<BenchShot> {
@@ -124,6 +130,7 @@ pub fn launch_args() -> &'static LaunchArgs {
             max: false,
             origin: None,
             hour: None,
+            fx: 0,
         };
         let mut it = std::env::args().skip(1);
         while let Some(arg) = it.next() {
@@ -170,6 +177,7 @@ pub fn launch_args() -> &'static LaunchArgs {
                 }
                 "--bench-structure" => bench.structure = true,
                 "--bench-hour" => bench.hour = it.next().and_then(|v| v.parse::<f32>().ok()).filter(|h| h.is_finite()),
+                "--bench-fx" => bench.fx = it.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(FX_ALL),
                 "--bench-survival" => bench.survival = true,
                 "--bench-max" => bench.max = true,
                 "--bench-shot-at" => bench.shot_at = it.next().and_then(|v| v.parse::<f32>().ok()),
@@ -199,6 +207,7 @@ pub fn launch_args() -> &'static LaunchArgs {
             bench.view = crate::MAX_VIEW_DISTANCE;
             bench.lod = crate::MAX_LOD_DISTANCE;
             bench.quality = 2;
+            bench.fx = FX_ALL;
             bench.fov = 90.0;
             bench.shot_at = bench.shot_at.or(Some(40.0));
             bench_secs = bench_secs.or(Some(45.0));

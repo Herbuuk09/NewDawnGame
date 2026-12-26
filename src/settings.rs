@@ -60,6 +60,14 @@ pub struct Settings {
     pub interact: KeyCode,
     /// Ekran kenarlarinin kararmasi (vinyet), yuzde 0..100
     pub vignette: f32,
+    /// Yumusak golgeler (render::SHADOW_NAMES sirasi)
+    pub shadows: usize,
+    pub ambient_occlusion: bool,
+    pub volumetric: bool,
+    /// Isik gecirgenligi: yaprak ve kar
+    pub subsurface: bool,
+    /// ACES Filmic ton esleme
+    pub aces: bool,
     /// Sesli sohbette diger oyuncularin ses seviyesi (yuzde, 0..MAX_VOICE_VOLUME)
     pub voice_volume: f32,
     /// Mikrofon hassasiyeti (0..100): yuksek = kisik sesler de gonderilir
@@ -109,6 +117,11 @@ impl Settings {
             drop: KeyCode::Q,
             interact: KeyCode::E,
             vignette: 25.0,
+            shadows: crate::render::SHADOW_MAX,
+            ambient_occlusion: true,
+            volumetric: true,
+            subsurface: true,
+            aces: true,
             voice_volume: 100.0,
             mic_sensitivity: 50.0,
             pending_save: false,
@@ -283,6 +296,15 @@ impl Settings {
                                 }
                             }
                         }
+                        "shadows" => {
+                            if let Some(i) = parse_choice(v, crate::render::SHADOW_MAX) {
+                                s.shadows = i;
+                            }
+                        }
+                        "ambient_occlusion" => s.ambient_occlusion = v == "1",
+                        "volumetric" => s.volumetric = v == "1",
+                        "subsurface" => s.subsurface = v == "1",
+                        "aces" => s.aces = v == "1",
                         "mic_sensitivity" => {
                             if let Ok(f) = v.parse::<f32>() {
                                 if f.is_finite() {
@@ -327,6 +349,12 @@ impl Settings {
             // kapali; --bench-max en yuksegini acar.
             s.anti_aliasing = if b.max { crate::render::AA_MAX } else { 0 };
             s.mipmap = if b.max { crate::render::MIPMAP_MAX } else { 0 };
+            // Isik efektleri de oyle: --bench-fx ile secilir
+            s.shadows = (b.fx & 3).min(crate::render::SHADOW_MAX as u32) as usize;
+            s.ambient_occlusion = b.fx & 4 != 0;
+            s.volumetric = b.fx & 8 != 0;
+            s.subsurface = b.fx & 16 != 0;
+            s.aces = b.fx & 32 != 0;
             s.chunk_loading = 2;
             s.particles = true;
             s.leaf_quality = 1;
@@ -338,6 +366,11 @@ impl Settings {
             s.fov = b.fov.clamp(MIN_FOV, MAX_FOV);
         }
         s
+    }
+
+    /// Acik son islem efektleri
+    pub fn post(&self) -> crate::render::PostSettings {
+        crate::render::PostSettings { ao: self.ambient_occlusion, volumetric: self.volumetric, aces: self.aces }
     }
 
     /// Kaydetmeyi isaretle. Asil yazma lush_save ile (kare sonunda, surgu
@@ -383,6 +416,10 @@ impl Settings {
         text.push_str(&format!(
             "anti_aliasing={}\nmipmap={}\nfont={}\ninteract={}\nvignette={}\n",
             self.anti_aliasing, self.mipmap, self.font, key_name(self.interact), self.vignette
+        ));
+        text.push_str(&format!(
+            "shadows={}\nambient_occlusion={}\nvolumetric={}\nsubsurface={}\naces={}\n",
+            self.shadows, self.ambient_occlusion as u8, self.volumetric as u8, self.subsurface as u8, self.aces as u8
         ));
         let _ = std::fs::write(Settings::path(), text);
     }

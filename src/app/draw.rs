@@ -85,7 +85,9 @@ impl App {
             return;
         }
         // Sahne ekrana: MSAA indirme / FXAA (Dev-A, render/target.rs)
-        self.gfx.scene_target.present();
+        if let Some(frame) = self.gfx.post_frame.take() {
+            self.gfx.scene_target.present(&frame);
+        }
         let full_screen = |color: Color| {
             draw_rectangle(0.0, 0.0, screen_width(), screen_height(), color);
         };
@@ -182,6 +184,59 @@ impl App {
             z_far: camera.z_far,
             ..Default::default()
         };
+        let t = crate::tuning::get();
+        // Gokyuzu isigi ve golge haritasi (sahneden once, kendi hedefine)
+        let s = &self.settings;
+        let sky = sky::sky_light(g.world.time_of_day);
+        let sun_ok = gfx.chunk_renderer.sunlight_ok();
+        let needs_map = sun_ok && sky.strength > 0.0 && (s.shadows > 0 || s.volumetric || s.subsurface);
+        // Yeni gelen mesh'ler GPU'ya bir kez yuklenir, sonra her karede sadece cizilir
+        g.world.upload_pending();
+        let map = needs_map.then(|| gfx.shadow_map.begin(s.shadows, sky.dir, camera_position, f.front, rel)).flatten();
+        if !(s.shadows > 0 || s.volumetric || s.subsurface) {
+            gfx.shadow_map.release();
+        }
+        let shadow = map.unwrap_or_else(|| gfx.shadow_map.disabled());
+        let pose = Pose {
+            body_yaw: g.body_yaw,
+            head_yaw: head_yaw_for(g.body_yaw, g.player.yaw),
+            head_pitch: g.player.pitch,
+            walk_phase: g.player_anim.phase,
+            walk_amount: g.player_anim.amount,
+            swing: g.player_anim.swing_progress(),
+            crouch: g.player.crouching,
+            ..Default::default()
+        };
+        if let (Some(frame), Some(pass)) = (map, gfx.shadow_map.pass()) {
+            draw_chunk_shadows(&g.world, &gfx.chunk_renderer, &gfx.textures.atlas, pass, &frame, rel);
+            // Oyuncular, hayvanlar, esyalar, kapilar da golge dusurur
+            set_camera(&crate::render::ShadowCamera(frame.matrix));
+            unsafe {
+                let gl = get_internal_gl().quad_gl;
+                gl.render_pass(Some(pass));
+                gl.push_model_matrix(Mat4::from_translation(-rel));
+            }
+            crate::character::clear_light_tint();
+            sky::draw_special_blocks(&g.world, &gfx.textures.blocks, camera_position, &crate::render::SceneLight::default());
+            if !g.health.dead {
+                draw_character(g.player.render_pos(), &pose, &Look::local(), 1.0);
+            }
+            for r in self.net.remotes.values().filter(|r| r.visible()) {
+                draw_character(r.avatar.pos, &r.avatar.pose(), &r.look, 1.0);
+            }
+            g.mobs.draw(camera_position, &|_| WHITE);
+            g.dropped.draw(&gfx.textures.blocks, get_time() as f32, &|_| WHITE);
+            unsafe {
+                get_internal_gl().quad_gl.pop_model_matrix();
+            }
+        }
+        gfx.post_frame = Some(crate::render::PostFrame {
+            settings: crate::render::PostSettings { volumetric: s.volumetric && map.is_some(), ..s.post() },
+            camera: Camera3D { render_target: None, ..render_camera },
+            shadow,
+            sky,
+            exposure: 1.0,
+        });
         set_camera(&render_camera);
         // macroquad ile cizilenler (oyuncular, hayvanlar, esyalar, parcaciklar,
         // secim kutusu) mutlak konumla verilir; model matrisi koku cikarir
@@ -192,7 +247,6 @@ impl App {
         clear_background(daytime::sky_color(g.world.time_of_day));
         sky::draw_sky_bodies(camera_position, g.world.time_of_day);
         // Isik: gokyuzu isigi gun isigiyla (gece ay isigi kadar), mesale rengi
-        let t = crate::tuning::get();
         let day = daytime::daylight(g.world.time_of_day);
         let warm = t.light_warm;
         let scene_light = crate::render::SceneLight {
@@ -201,8 +255,24 @@ impl App {
             curve: t.light_curve,
             torch_color: [1.0, 1.0 - 0.28 * warm, 1.0 - 0.58 * warm],
             torch: t.light_torch,
+            sky,
+            shadow: if s.shadows > 0 && map.is_some() { sky.strength } else { 0.0 },
+            subsurface: if s.subsurface && map.is_some() { sky.strength } else { 0.0 },
         };
         gfx.scene_light = scene_light;
+        // Pozlama: goz karanliga / aydinliga yaklasik bir saniyede alisir
+        let ec = cell_of(f.eye);
+        let l = g.world.light_at(ec.0, ec.1, ec.2);
+        let seen = scene_light.tint(crate::world::light::sky_of(l), crate::world::light::block_of(l));
+        let target = crate::render::exposure_for(seen.r.max(seen.g));
+        gfx.exposure = if gfx.exposure <= 0.0 {
+            target
+        } else {
+            gfx.exposure + (target - gfx.exposure) * (1.0 - (-f.dt * 2.0).exp())
+        };
+        if let Some(p) = gfx.post_frame.as_mut() {
+            p.exposure = gfx.exposure;
+        }
         let occlusion_started = Instant::now();
         gfx.occlusion.update(
             self.settings.occlusion_culling,
@@ -217,8 +287,6 @@ impl App {
         }
         gfx.view_proj = camera.matrix();
         let draw_started = Instant::now();
-        // Yeni gelen mesh'ler GPU'ya bir kez yuklenir, sonra her karede sadece cizilir
-        g.world.upload_pending();
         gfx.render_stats = draw_chunks(
             &g.world,
             &gfx.chunk_renderer,
@@ -237,6 +305,7 @@ impl App {
             },
             &gfx.occlusion.hidden,
             &scene_light,
+            &shadow,
         );
         // Mesale ve kapilar (ince geometri: ayri cizilir)
         sky::draw_special_blocks(&g.world, &gfx.textures.blocks, camera_position, &scene_light);
@@ -246,16 +315,6 @@ impl App {
         // Oyuncu modelleri ve yerdeki esyalar macroquad ile, ayni derinlik
         // tamponuna (chunk'lardan sonra) cizilir.
         if view.draw_model {
-            let pose = Pose {
-                body_yaw: g.body_yaw,
-                head_yaw: head_yaw_for(g.body_yaw, g.player.yaw),
-                head_pitch: g.player.pitch,
-                walk_phase: g.player_anim.phase,
-                walk_amount: g.player_anim.amount,
-                swing: g.player_anim.swing_progress(),
-                crouch: g.player.crouching,
-                ..Default::default()
-            };
             crate::character::set_light_tint(sky::tint_at(&g.world, &scene_light, g.player.pos + vec3(0.0, 1.2, 0.0)));
             let hand = draw_character(g.player.render_pos(), &pose, &Look::local(), 1.0);
             if let Some(id) = f.held {

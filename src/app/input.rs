@@ -77,7 +77,7 @@ impl App {
         );
         // 3B sahne her zaman 32-bit derinlikli kendi hedefimize cizilir.
         // Kenar yumusatma (MSAA hedefi) ve atlas mipmap'i: degismediyse bir sey yapmaz.
-        self.gfx.scene_target.ensure(target_size.0, target_size.1, s.anti_aliasing, scale);
+        self.gfx.scene_target.ensure(target_size.0, target_size.1, s.anti_aliasing, scale, s.post().any());
         let mip_ok = self.gfx.chunk_renderer.mip_ok;
         self.gfx.textures.atlas.sync_mipmaps(s.mipmap, mip_ok);
 

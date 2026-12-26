@@ -23,7 +23,8 @@ impl App {
                     over_world: true,
                 };
                 let screen = &mut self.menus.settings_screen;
-                screen.tab = 0;
+                // --bench-fx ile: Isik sekmesi
+                screen.tab = if self.settings.post().any() { TAB_LIGHT } else { 0 };
                 screen.dragging_slider = None;
                 screen.pending_binding = None;
                 let _ = screen.draw(

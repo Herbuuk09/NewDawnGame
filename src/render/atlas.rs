@@ -364,6 +364,7 @@ pub fn chunk_shader_sources(
                  float l = sqrt(max(dot(gx, gx), dot(gy, gy)));\n\
                  return textureGrad(s, c, vec2(l, 0.0), vec2(0.0, l));\n\
                  }}\n\
+                 #define ND_DERIV\n\
                  #define ATLAS_SAMPLE(s, c, g) nd_atlas_sample(s, c, g)\n{fbody}"
             ),
             true,
@@ -381,6 +382,7 @@ pub fn chunk_shader_sources(
              ND_P float have = max(max(dot(cx, cx), dot(cy, cy)), 1e-20);\n\
              return texture2D(s, c, min(0.5 * log2(want / have), 0.0));\n\
              }}\n\
+             #define ND_DERIV\n\
              #define ATLAS_SAMPLE(s, c, g) nd_atlas_sample(s, c, g)\n{fbody}"
         ),
         true,

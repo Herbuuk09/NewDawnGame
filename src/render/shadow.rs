@@ -1,0 +1,208 @@
+//! Golge haritasi: dunya, Gunes'in (gece Ay'in) yonunden derinlik dokusuna
+//! cizilir. Chunk shader'i yumusak golge ve isik gecirgenligi (yaprak, kar)
+//! icin, son islem (postfx.rs) volumetrik isik icin okur.
+use super::pass_complete;
+use macroquad::miniquad;
+use macroquad::prelude::*;
+
+/// Ayarlar ekranindaki golge secenekleri (sira = ayar degeri)
+pub const SHADOW_NAMES: [&str; 3] = ["Kapalı", "Düşük", "Yüksek"];
+pub const SHADOW_MAX: usize = SHADOW_NAMES.len() - 1;
+
+/// Isik yonunde haritanin yari derinligi (blok)
+pub const SHADOW_DEPTH: f32 = 400.0;
+
+/// Gokyuzundeki isik kaynagi (bkz. app/sky.rs `sky_light`)
+#[derive(Clone, Copy, Debug)]
+pub struct SkyLight {
+    /// Kaynaga dogru birim vektor
+    pub dir: Vec3,
+    /// 0..1: ufka yakinken soner (golgeler o an kaybolur, yon Ay'a gecer)
+    pub strength: f32,
+    pub color: Vec3,
+    /// Havadaki isik huzmelerinin parlakligi
+    pub scatter: f32,
+}
+
+/// Kalite ayarinin (harita boyu, kapsadigi yaricap (blok), ornek sayisi)
+fn quality(level: usize) -> (u32, f32, f32) {
+    match level {
+        2 => (3072, 104.0, 20.0),
+        _ => (1536, 64.0, 10.0),
+    }
+}
+
+/// Bu karenin golge bilgisi (shader'lara gider)
+#[derive(Clone, Copy)]
+pub struct ShadowFrame {
+    /// Cizim kokune gore konum -> golge haritasi (-1..1)
+    pub matrix: Mat4,
+    /// [1 / harita boyu, yaricap, ornek sayisi, yari derinlik]
+    pub params: Vec4,
+    pub texture: miniquad::TextureId,
+}
+
+pub struct ShadowMap {
+    pass: Option<miniquad::RenderPass>,
+    depth: Option<miniquad::TextureId>,
+    size: u32,
+    failed: bool,
+    /// Golge yokken shader'a baglanan 1x1 beyaz doku
+    white: miniquad::TextureId,
+}
+
+impl ShadowMap {
+    pub fn new() -> Self {
+        let ctx = unsafe { get_internal_gl() }.quad_context;
+        ShadowMap {
+            pass: None,
+            depth: None,
+            size: 0,
+            failed: false,
+            white: ctx.new_texture_from_rgba8(1, 1, &[255; 4]),
+        }
+    }
+
+    pub fn pass(&self) -> Option<miniquad::RenderPass> {
+        self.pass
+    }
+
+    /// Kullanilmiyorsa bellegi birakir
+    pub fn release(&mut self) {
+        if let Some(p) = self.pass.take() {
+            unsafe { get_internal_gl() }.quad_context.delete_render_pass(p);
+        }
+        self.depth = None;
+        self.size = 0;
+    }
+
+    /// Golgesiz kare (butun etkiler kapali)
+    pub fn disabled(&self) -> ShadowFrame {
+        ShadowFrame { matrix: Mat4::IDENTITY, params: vec4(1.0, 1.0, 0.0, SHADOW_DEPTH), texture: self.white }
+    }
+
+    /// Haritayi (gerekirse) kurar, temizler ve bu karenin matrisini dondurur
+    pub fn begin(&mut self, level: usize, dir: Vec3, camera: Vec3, front: Vec3, rel: Vec3) -> Option<ShadowFrame> {
+        let (size, radius, taps) = quality(level);
+        if self.size != size && !self.failed {
+            self.release();
+            self.create(size);
+        }
+        let (pass, texture) = (self.pass?, self.depth?);
+        let mut gl = unsafe { get_internal_gl() };
+        gl.flush();
+        gl.quad_context.begin_pass(
+            Some(pass),
+            miniquad::PassAction::Clear { color: Some((0.0, 0.0, 0.0, 0.0)), depth: Some(1.0), stencil: None },
+        );
+        gl.quad_context.end_render_pass();
+        // Harita biraz ileriye kayar: arkadaki alan az, ondeki cok ise yarar
+        let ahead = vec3(front.x, 0.0, front.z).normalize_or_zero() * radius * 0.45;
+        Some(ShadowFrame {
+            matrix: light_matrix(dir, camera + ahead, rel, radius, size),
+            params: vec4(1.0 / size as f32, radius, taps, SHADOW_DEPTH),
+            texture,
+        })
+    }
+
+    fn create(&mut self, size: u32) {
+        let ctx = unsafe { get_internal_gl() }.quad_context;
+        // macroquad sadece derinlikli gecise cizemez: 1 baytlik renk eki de var
+        let color = ctx.new_render_texture(miniquad::TextureParams {
+            width: size,
+            height: size,
+            format: miniquad::TextureFormat::Alpha,
+            ..Default::default()
+        });
+        let depth = ctx.new_render_texture(miniquad::TextureParams {
+            width: size,
+            height: size,
+            format: miniquad::TextureFormat::Depth32,
+            min_filter: miniquad::FilterMode::Nearest,
+            mag_filter: miniquad::FilterMode::Nearest,
+            ..Default::default()
+        });
+        let pass = ctx.new_render_pass(color, Some(depth));
+        if pass_complete(pass).0 {
+            self.pass = Some(pass);
+            self.depth = Some(depth);
+            self.size = size;
+        } else {
+            eprintln!("Golge haritasi kurulamadi: golgeler kapali");
+            unsafe { get_internal_gl() }.quad_context.delete_render_pass(pass);
+            self.failed = true;
+        }
+    }
+}
+
+/// Isigin dik (ortografik) matrisi. Merkez, dunya eksenine sabit bir texel
+/// izgarasina oturur: kamera yururken golge kenarlari titremez. Mutlak
+/// koordinatlar 64 bit (milyonlarda da izgara tam).
+fn light_matrix(dir: Vec3, center: Vec3, rel: Vec3, radius: f32, size: u32) -> Mat4 {
+    let right = dir.cross(Vec3::Z).normalize();
+    let up = right.cross(dir).normalize();
+    let texel = (2.0 * radius / size as f32) as f64;
+    let dot = |a: Vec3, b: Vec3| a.x as f64 * b.x as f64 + a.y as f64 * b.y as f64 + a.z as f64 * b.z as f64;
+    let snapped = |axis: Vec3| (((dot(axis, center) / texel).round() * texel) - dot(axis, rel)) as f32;
+    let (cr, cu) = (snapped(right), snapped(up));
+    let cl = (dot(dir, center) - dot(dir, rel)) as f32;
+    let (k, d) = (1.0 / radius, 1.0 / SHADOW_DEPTH);
+    // Satirlar: x = sag, y = yukari, z = isiktan uzaklasma
+    Mat4::from_cols(
+        vec4(right.x * k, up.x * k, -dir.x * d, 0.0),
+        vec4(right.y * k, up.y * k, -dir.y * d, 0.0),
+        vec4(right.z * k, up.z * k, -dir.z * d, 0.0),
+        vec4(-cr * k, -cu * k, cl * d, 1.0),
+    )
+}
+
+/// Varliklari golge haritasina cizen macroquad kamerasi
+pub struct ShadowCamera(pub Mat4);
+
+impl Camera for ShadowCamera {
+    fn matrix(&self) -> Mat4 {
+        self.0
+    }
+    fn depth_enabled(&self) -> bool {
+        true
+    }
+    fn render_pass(&self) -> Option<macroquad::texture::RenderPass> {
+        None
+    }
+    fn viewport(&self) -> Option<(i32, i32, i32, i32)> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn light_matrix_maps_center_and_depth_order() {
+        let dir = vec3(0.4, 0.8, 0.18).normalize();
+        let c = vec3(100_000.3, 40.0, -5000.7);
+        let rel = vec3(100_000.0, 0.0, -5001.0);
+        let m = light_matrix(dir, c, rel, 64.0, 1536);
+        let p = m.project_point3(c - rel);
+        assert!(p.x.abs() < 0.002 && p.y.abs() < 0.002 && p.z.abs() < 0.002, "{p}");
+        // Isiga yakin olan daha kucuk derinlikte
+        assert!(m.project_point3(c - rel + dir * 10.0).z < p.z);
+        // 64 blok yana = haritanin kenari
+        let right = dir.cross(Vec3::Z).normalize();
+        assert!((m.project_point3(c - rel + right * 64.0).x - 1.0).abs() < 0.002);
+    }
+
+    #[test]
+    fn light_matrix_is_stable_while_camera_moves() {
+        // Sabit bir nokta, kamera hareket edince tam sayi texel kadar kayar
+        let dir = vec3(0.4, 0.8, 0.18).normalize();
+        let world = vec3(12.3, 20.0, 7.7);
+        let texel = |cam: Vec3| {
+            let rel = vec3(cam.x.floor(), 0.0, cam.z.floor());
+            light_matrix(dir, cam, rel, 64.0, 1536).project_point3(world - rel).x * 768.0
+        };
+        let d = texel(vec3(3.13, 30.0, 4.4)) - texel(vec3(5.71, 31.0, 2.9));
+        assert!((d - d.round()).abs() < 0.02, "{d}");
+    }
+}
