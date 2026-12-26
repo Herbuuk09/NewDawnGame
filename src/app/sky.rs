@@ -118,6 +118,7 @@ fn dir_vec(dir: usize) -> Vec3 {
 pub fn draw_special_blocks(world: &World, textures: &HashMap<(u8, u8), Texture2D>, camera: Vec3, light: &SceneLight) {
     let (ccx, ccz) = ((camera.x / 16.0).floor() as i32, (camera.z / 16.0).floor() as i32);
     let mut batch = CubeBatch::new();
+    let mut flames = CubeBatch::new();
     let m = Mat4::IDENTITY;
     for dz in -SPECIAL_CHUNKS..=SPECIAL_CHUNKS {
         for dx in -SPECIAL_CHUNKS..=SPECIAL_CHUNKS {
@@ -132,8 +133,7 @@ pub fn draw_special_blocks(world: &World, textures: &HashMap<(u8, u8), Texture2D
                     batch.color_cube(&m, p + vec3(0.0, -0.2, 0.0), vec3(0.125, 0.6, 0.125), Color::new(0.45, 0.30, 0.14, 1.0));
                     // Alev kendi isigini verir: boyanmaz
                     clear_light_tint();
-                    batch.color_cube(&m, p + vec3(0.0, 0.14, 0.0), vec3(0.16, 0.16, 0.16), Color::new(1.0, 0.80, 0.30, 1.0));
-                    batch.color_cube(&m, p + vec3(0.0, 0.17, 0.0), vec3(0.09, 0.09, 0.09), Color::new(1.0, 0.97, 0.75, 1.0));
+                    crate::render::add_flame(&mut flames, &m, p + FLAME_OFFSET, 0.16);
                 } else if is_door(b) {
                     set_light_tint(tint_at(world, light, p));
                     // Kapali: on yuzde (koyana bakan kenar); acik: yan kenara yatar
@@ -159,6 +159,70 @@ pub fn draw_special_blocks(world: &World, textures: &HashMap<(u8, u8), Texture2D
     }
     batch.flush();
     clear_light_tint();
+    crate::render::flush_flames(&mut flames);
+}
+
+/// Alevin blok merkezine gore yeri
+const FLAME_OFFSET: Vec3 = vec3(0.0, 0.14, 0.0);
+/// Mesale halesinin gorundugu en uzak mesafe (blok)
+const GLOW_DISTANCE: f32 = 56.0;
+
+/// Mesale halelerinin gorunurlugu (0..1): arkada kalan mesalenin halesi bir
+/// anda degil yumusakca kaybolur
+pub type FlameFade = HashMap<(i32, i32, i32), f32>;
+
+/// Kameradan gorunen mesaleler: konum `rel`e gore, w = halenin gucu (hafif titrer)
+pub fn visible_flames(world: &World, fade: &mut FlameFade, eye: Vec3, front: Vec3, rel: Vec3, time: f32, dt: f32) -> Vec<Vec4> {
+    let (ccx, ccz) = ((eye.x / 16.0).floor() as i32, (eye.z / 16.0).floor() as i32);
+    let mut near: Vec<(f32, (i32, i32, i32))> = Vec::new();
+    for dz in -SPECIAL_CHUNKS..=SPECIAL_CHUNKS {
+        for dx in -SPECIAL_CHUNKS..=SPECIAL_CHUNKS {
+            let Some(chunk) = world.chunks.get(&(ccx + dx, ccz + dz)) else {
+                continue;
+            };
+            for &(x, y, z) in &chunk.specials {
+                let to = vec3(x as f32, y as f32, z as f32) + FLAME_OFFSET - eye;
+                let d = to.length();
+                if d < GLOW_DISTANCE && (d < 4.0 || to.dot(front) > 0.0) && world.get(x, y, z) == TORCH {
+                    near.push((d, (x, y, z)));
+                }
+            }
+        }
+    }
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    near.truncate(crate::render::MAX_FLAMES);
+    let step = dt * 7.0;
+    fade.retain(|c, v| {
+        if !near.iter().any(|n| n.1 == *c) {
+            *v -= step;
+        }
+        *v > 0.0
+    });
+    let mut out = Vec::with_capacity(near.len());
+    for (d, cell) in near {
+        let at = vec3(cell.0 as f32, cell.1 as f32, cell.2 as f32) + FLAME_OFFSET;
+        let v = fade.entry(cell).or_insert(0.0);
+        *v = (*v + if flame_seen(world, eye, at) { step } else { -step }).clamp(0.0, 1.0);
+        if *v <= 0.0 {
+            continue;
+        }
+        let h = (cell.0 * 7 + cell.1 * 13 + cell.2 * 29).rem_euclid(100) as f32;
+        let flicker = 1.0 + 0.07 * (time * 9.0 + h).sin() + 0.05 * (time * 23.0 + h * 2.3).sin();
+        let far = ((GLOW_DISTANCE - d) / 16.0).clamp(0.0, 1.0);
+        out.push((at - rel).extend(*v * flicker * far));
+    }
+    out
+}
+
+/// Goz ile alev arasinda isigi kesen blok yok mu
+fn flame_seen(world: &World, eye: Vec3, flame: Vec3) -> bool {
+    let to = flame - eye;
+    let steps = (to.length() / 0.25).ceil().max(1.0) as i32;
+    (1..steps).all(|i| {
+        let c = cell_of(eye + to * (i as f32 / steps as f32));
+        let b = world.get(c.0, c.1, c.2);
+        !is_solid(b) || b == GLASS
+    })
 }
 
 thread_local! {

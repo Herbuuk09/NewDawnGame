@@ -68,6 +68,10 @@ pub struct Settings {
     pub subsurface: bool,
     /// ACES Filmic ton esleme
     pub aces: bool,
+    /// Mesale alevinin parlakligi cevreye yayilir
+    pub bloom: bool,
+    /// Mesalelerin cevresindeki isik halesi
+    pub glow: bool,
     /// Sesli sohbette diger oyuncularin ses seviyesi (yuzde, 0..MAX_VOICE_VOLUME)
     pub voice_volume: f32,
     /// Mikrofon hassasiyeti (0..100): yuksek = kisik sesler de gonderilir
@@ -122,6 +126,8 @@ impl Settings {
             volumetric: true,
             subsurface: true,
             aces: true,
+            bloom: true,
+            glow: true,
             voice_volume: 100.0,
             mic_sensitivity: 50.0,
             pending_save: false,
@@ -305,6 +311,8 @@ impl Settings {
                         "volumetric" => s.volumetric = v == "1",
                         "subsurface" => s.subsurface = v == "1",
                         "aces" => s.aces = v == "1",
+                        "bloom" => s.bloom = v == "1",
+                        "glow" => s.glow = v == "1",
                         "mic_sensitivity" => {
                             if let Ok(f) = v.parse::<f32>() {
                                 if f.is_finite() {
@@ -355,6 +363,8 @@ impl Settings {
             s.volumetric = b.fx & 8 != 0;
             s.subsurface = b.fx & 16 != 0;
             s.aces = b.fx & 32 != 0;
+            s.bloom = b.fx & 64 != 0;
+            s.glow = b.fx & 128 != 0;
             s.chunk_loading = 2;
             s.particles = true;
             s.leaf_quality = 1;
@@ -370,7 +380,13 @@ impl Settings {
 
     /// Acik son islem efektleri
     pub fn post(&self) -> crate::render::PostSettings {
-        crate::render::PostSettings { ao: self.ambient_occlusion, volumetric: self.volumetric, aces: self.aces }
+        crate::render::PostSettings {
+            ao: self.ambient_occlusion,
+            volumetric: self.volumetric,
+            aces: self.aces,
+            bloom: self.bloom,
+            glow: self.glow,
+        }
     }
 
     /// Kaydetmeyi isaretle. Asil yazma lush_save ile (kare sonunda, surgu
@@ -418,8 +434,9 @@ impl Settings {
             self.anti_aliasing, self.mipmap, self.font, key_name(self.interact), self.vignette
         ));
         text.push_str(&format!(
-            "shadows={}\nambient_occlusion={}\nvolumetric={}\nsubsurface={}\naces={}\n",
-            self.shadows, self.ambient_occlusion as u8, self.volumetric as u8, self.subsurface as u8, self.aces as u8
+            "shadows={}\nambient_occlusion={}\nvolumetric={}\nsubsurface={}\naces={}\nbloom={}\nglow={}\n",
+            self.shadows, self.ambient_occlusion as u8, self.volumetric as u8, self.subsurface as u8, self.aces as u8,
+            self.bloom as u8, self.glow as u8
         ));
         let _ = std::fs::write(Settings::path(), text);
     }

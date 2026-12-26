@@ -110,6 +110,11 @@ impl SceneTarget {
         self.size
     }
 
+    /// Sahne kayan noktali hedefe mi cizilir (alevler 1'den parlak olabilir)
+    pub fn hdr(&self) -> bool {
+        self.hdr
+    }
+
     /// Sahnenin okunabilir 8 bit dokusu (son islemden gecmis hali). MSAA ya
     /// da son islem acikken son `process` / `present`teki hali.
     pub fn texture(&self) -> Option<&Texture2D> {

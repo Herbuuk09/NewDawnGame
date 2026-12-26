@@ -3,11 +3,13 @@ use macroquad::miniquad;
 use macroquad::prelude::*;
 
 mod atlas;
+mod flame;
 mod mesh;
 mod postfx;
 mod shadow;
 mod target;
 pub use atlas::*;
+pub use flame::*;
 pub use mesh::*;
 pub use postfx::*;
 pub use shadow::*;

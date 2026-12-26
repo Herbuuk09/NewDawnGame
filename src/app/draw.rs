@@ -236,7 +236,13 @@ impl App {
             shadow,
             sky,
             exposure: 1.0,
+            flames: if s.glow {
+                sky::visible_flames(&g.world, &mut gfx.flame_fade, camera_position, f.front, rel, get_time() as f32, f.dt)
+            } else {
+                Vec::new()
+            },
         });
+        crate::render::set_hdr(gfx.scene_target.hdr());
         set_camera(&render_camera);
         // macroquad ile cizilenler (oyuncular, hayvanlar, esyalar, parcaciklar,
         // secim kutusu) mutlak konumla verilir; model matrisi koku cikarir
@@ -394,6 +400,7 @@ impl App {
             );
             crate::character::clear_light_tint();
         }
+        crate::render::set_hdr(false);
     }
 
     /// Diger oyuncularin isimleri (kafalarinin ustunde)

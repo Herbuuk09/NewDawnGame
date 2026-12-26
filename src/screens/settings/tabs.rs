@@ -602,12 +602,14 @@ impl SettingsScreen {
         clicked: bool,
         hover: &mut Hover,
     ) {
-        let panel_w = 420.0f32;
-        let px = (screen_width() - panel_w) / 2.0;
-        let row = |i: usize| content_y + i as f32 * 62.0;
-        hover.track(mouse, px, row(0), panel_w, 52.0, tips::SHADOWS);
+        // Iki sutun: butun efektler kucuk pencerede de sigar
+        let (panel_w, gap) = (360.0f32, 16.0f32);
+        let left = (screen_width() - panel_w * 2.0 - gap) / 2.0;
+        let cell = |i: usize| (left + (i % 2) as f32 * (panel_w + gap), content_y + (i / 2) as f32 * 62.0);
+        let (px, py) = cell(0);
+        hover.track(mouse, px, py, panel_w, 52.0, tips::SHADOWS);
         let label = format!("Gölgeler: {}", SHADOW_NAMES[settings.shadows.min(SHADOW_MAX)]);
-        if button(&label, px, row(0), panel_w, 52.0, mouse, clicked) {
+        if button(&label, px, py, panel_w, 52.0, mouse, clicked) {
             settings.shadows = (settings.shadows + 1) % (SHADOW_MAX + 1);
             settings.request_save();
         }
@@ -616,10 +618,12 @@ impl SettingsScreen {
             ("Volumetrik ışık", tips::VOLUMETRIC, &mut settings.volumetric),
             ("Subsurface scattering", tips::SUBSURFACE, &mut settings.subsurface),
             ("ACES tone mapping", tips::ACES, &mut settings.aces),
+            ("Bloom", tips::BLOOM, &mut settings.bloom),
+            ("Glow", tips::GLOW, &mut settings.glow),
         ];
         let mut changed = false;
         for (i, (name, tip, on)) in toggles.into_iter().enumerate() {
-            let y = row(i + 1);
+            let (px, y) = cell(i + 1);
             hover.track(mouse, px, y, panel_w, 52.0, tip);
             let label = format!("{}: {}", name, if *on { "Açık" } else { "Kapalı" });
             if button(&label, px, y, panel_w, 52.0, mouse, clicked) {

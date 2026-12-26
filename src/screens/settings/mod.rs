@@ -128,6 +128,8 @@ pub mod tips {
     pub const VOLUMETRIC: &str = "Volumetrik ışık: ağaçların ve dağların arasından süzülen ışık huzmeleri. Güneş'e doğru bakınca belirginleşir.";
     pub const SUBSURFACE: &str = "Subsurface scattering: güneş ışığı yaprakların içinden geçer, arkadan aydınlanan ağaçlar parlar; kar yumuşak aydınlanır.";
     pub const ACES: &str = "ACES Filmic Tone Mapping: parlak yerler patlamaz, renkler film gibi yumuşak geçişli ve kontrastlı görünür.";
+    pub const BLOOM: &str = "Bloom: meşale alevinin parlaklığı çevresine taşar, kamera gözünden görünür gibi.";
+    pub const GLOW: &str = "Glow: meşalelerin çevresindeki havada sıcak bir ışık halesi oluşur.";
     /// Her tus ipucunun sonuna eklenir
     pub const BINDING_HOW: &str = " Değiştirmek için tıkla, sonra yeni tuşa bas (ESC atanamaz).";
 
@@ -138,7 +140,7 @@ pub mod tips {
             VIEW_DISTANCE, LOD, LOD_DISTANCE, LOD_DISTANCE_OFF, FPS_LIMIT, DISPLAY_MODE, RESOLUTION,
             GRAPHICS_QUALITY, ANTI_ALIASING, MIPMAP, VSYNC, CULLING_TAB, FRUSTUM, BACKFACE, OCCLUSION, CHUNK_LOADING,
             PARTICLES, LEAF_QUALITY, WATER_QUALITY, FOV, FONT, PACK, BINDING_HOW, VOICE_VOLUME,
-            MIC_SENSITIVITY, VIGNETTE, SHADOWS, AMBIENT_OCCLUSION, VOLUMETRIC, SUBSURFACE, ACES,
+            MIC_SENSITIVITY, VIGNETTE, SHADOWS, AMBIENT_OCCLUSION, VOLUMETRIC, SUBSURFACE, ACES, BLOOM, GLOW,
         ];
         v.extend(BINDINGS);
         v
@@ -318,7 +320,7 @@ mod tests {
     #[test]
     fn every_tooltip_is_non_empty_and_renderable() {
         let all = tips::all();
-        assert_eq!(all.len(), 40);
+        assert_eq!(all.len(), 42);
         for tip in all {
             assert!(!tip.trim().is_empty());
             // Her harf oyun fontunda olmali (yoksa kutu cizilir)

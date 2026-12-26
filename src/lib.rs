@@ -29,7 +29,6 @@ pub mod scene;
 pub mod screens;
 pub mod scripting;
 pub mod settings;
-pub mod structures;
 pub mod blocks;
 pub mod character;
 pub mod chat;

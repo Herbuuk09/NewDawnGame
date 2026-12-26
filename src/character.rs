@@ -599,8 +599,19 @@ pub fn draw_held_item(m: Mat4, id: u8, textures: &HashMap<(u8, u8), Texture2D>, 
         get_internal_gl().quad_gl.push_model_matrix(m * Mat4::from_scale(Vec3::splat(scale)));
     }
     let mut batch = CubeBatch::new();
-    add_held_item(&mut batch, id, textures);
-    batch.flush();
+    if id == crate::blocks::TORCH {
+        // Sap ileri dogru, alev ucunda
+        batch.color_cube(&Mat4::IDENTITY, Vec3::ZERO, vec3(0.09, 0.09, 0.44), Color::new(0.45, 0.30, 0.14, 1.0));
+        batch.flush();
+        let tip = Mat4::from_translation(vec3(0.0, 0.0, 0.26)) * Mat4::from_rotation_x(FRAC_PI_2);
+        let tint = LIGHT_TINT.with(|t| t.replace([1.0, 1.0, 1.0]));
+        crate::render::add_flame(&mut batch, &tip, Vec3::ZERO, 0.12);
+        LIGHT_TINT.with(|t| t.set(tint));
+        crate::render::flush_flames(&mut batch);
+    } else {
+        add_held_item(&mut batch, id, textures);
+        batch.flush();
+    }
     unsafe {
         get_internal_gl().quad_gl.pop_model_matrix();
     }

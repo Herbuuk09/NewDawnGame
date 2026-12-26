@@ -264,9 +264,6 @@ pub fn gen_chunk_data(cx: i32, cz: i32, seed: u32) -> ChunkData {
         }
     }
 
-    // Terk edilmis yapilar (nadir; bkz. structures.rs)
-    crate::structures::place_in_chunk(&mut blocks, cx, cz, seed);
-
     ChunkData { blocks }
 }
 

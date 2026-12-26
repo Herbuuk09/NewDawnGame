@@ -1,5 +1,6 @@
 //! Son islem: sahne (HDR renk + derinlik) -> yarim cozunurlukte ortam
-//! golgelemesi (ambient occlusion) ve volumetrik isik -> birlestirme + ACES
+//! golgelemesi (ambient occlusion), volumetrik isik ve mesale halesi (glow);
+//! alevlerden bloom -> birlestirme + ACES
 //! Filmic ton esleme -> ekrana giden 8 bit doku.
 use super::{pass_complete, ShadowFrame, SkyLight};
 use macroquad::miniquad;
@@ -14,7 +15,7 @@ void main() {
 }"#;
 
 /// Yarim cozunurluk. Cikis: r = aciklik (1 = golgesiz), g = havadaki isik,
-/// b = kameraya uzaklik (birlestirmede kenarlari korumak icin)
+/// b = kameraya uzaklik (birlestirmede kenarlari korumak icin), a = mesale halesi
 const GATHER_FRAGMENT: &str = r#"#version 100
 precision highp float;
 varying highp vec2 uv;
@@ -24,10 +25,11 @@ uniform mat4 ShadowMat;
 uniform vec4 Proj;   // tan(yatay/2), tan(dikey/2), yakin, uzak
 uniform vec4 Eye;    // cizim kokune gore; w: AO acik
 uniform vec4 Right;  // w: volumetrik acik
-uniform vec4 Up;
+uniform vec4 Up;     // w: mesale sayisi (glow)
 uniform vec4 Front;
 uniform vec4 Sun;    // isiga dogru
 uniform vec4 Size;   // tam cozunurluk (piksel), 1 / tam cozunurluk
+uniform vec4 Flames[16]; // alevler (cizim kokune gore); w: guc
 
 const float AO_RADIUS = 1.1;
 const float RAY_LENGTH = 90.0;
@@ -95,6 +97,30 @@ float light_shafts(vec3 dir, float len, float noise) {
     return amount * (0.05 + phase);
 }
 
+// Alevlerin havada biraktigi isik: 1 / (r^2 + e) yogunlugunun bakis isini
+// boyunca integrali. Yuzeyin arkasinda kalan kisim sayilmaz; GLOW_RADIUS'ta sifirlanir.
+float flame_glow(vec3 dir, float len) {
+    const float GLOW_RADIUS = 3.2;
+    const float SOFT = 0.10;
+    float sum = 0.0;
+    for (int i = 0; i < 16; i++) {
+        if (float(i) >= Up.w) break;
+        vec3 v = Flames[i].xyz - Eye.xyz;
+        float b = dot(v, dir);
+        float h2 = max(dot(v, v) - b * b, 0.0);
+        float half2 = GLOW_RADIUS * GLOW_RADIUS - h2;
+        if (half2 <= 0.0) continue;
+        float s = sqrt(half2);
+        float from = max(-s, -b);
+        float to = min(s, len - b);
+        if (to <= from) continue;
+        float k = sqrt(h2 + SOFT);
+        float g = (atan(to / k) - atan(from / k)) / k - (to - from) / (GLOW_RADIUS * GLOW_RADIUS + SOFT);
+        sum += max(g, 0.0) * Flames[i].w;
+    }
+    return sum;
+}
+
 void main() {
     vec2 t = (floor(uv * Size.xy) + 0.5) * Size.zw;
     float d = texture2D(Depth, t).r;
@@ -105,12 +131,54 @@ void main() {
     float ao = 1.0;
     if (Eye.w > 0.5 && !hand && d < 0.999999 && z < 80.0) ao = occlusion(t, r * z, z, noise);
     float shafts = 0.0;
-    if (Right.w > 0.5 && !hand) {
-        float k = length(r);
-        shafts = light_shafts(r / k, z * k, noise);
-    }
-    gl_FragColor = vec4(ao, shafts, min(z, 60000.0), 1.0);
+    float glow = 0.0;
+    float k = length(r);
+    if (Right.w > 0.5 && !hand) shafts = light_shafts(r / k, z * k, noise);
+    if (Up.w > 0.5 && !hand) glow = flame_glow(r / k, z * k);
+    gl_FragColor = vec4(ao, shafts, min(z, 60000.0), glow);
 }"#;
+
+/// Bloom kucultme: 13 ornekli yumusak suzgec. Ilk gecis (Texel.z) sahneden
+/// yalnizca alevleri (flame.rs: 1'den cok parlak) alir.
+const BLOOM_DOWN: &str = r#"#version 100
+precision highp float;
+varying highp vec2 uv;
+uniform sampler2D Source;
+uniform vec4 Texel; // 1 / kaynak boyu, ilk gecis
+vec3 tap(float x, float y) {
+    vec3 c = texture2D(Source, uv + vec2(x, y) * Texel.xy).rgb;
+    if (Texel.z < 0.5) return c;
+    float m = max(c.r, max(c.g, c.b));
+    return pow(max(c * (2.0 / max(m, 2.0)), 0.0), vec3(2.2)) * smoothstep(2.2, 3.0, m);
+}
+void main() {
+    vec3 c = tap(0.0, 0.0) * 0.125;
+    c += (tap(-1.0, -1.0) + tap(1.0, -1.0) + tap(-1.0, 1.0) + tap(1.0, 1.0)) * 0.125;
+    c += (tap(-2.0, 0.0) + tap(2.0, 0.0) + tap(0.0, -2.0) + tap(0.0, 2.0)) * 0.0625;
+    c += (tap(-2.0, -2.0) + tap(2.0, -2.0) + tap(-2.0, 2.0) + tap(2.0, 2.0)) * 0.03125;
+    gl_FragColor = vec4(c, 1.0);
+}"#;
+
+/// Bloom buyutme: 3x3 cadir suzgeci; bir ust seviyenin ustune eklenir
+const BLOOM_UP: &str = r#"#version 100
+precision highp float;
+varying highp vec2 uv;
+uniform sampler2D Source;
+uniform vec4 Texel;
+vec3 tap(float x, float y) {
+    return texture2D(Source, uv + vec2(x, y) * Texel.xy).rgb;
+}
+void main() {
+    vec3 c = tap(0.0, 0.0) * 4.0;
+    c += (tap(-1.0, 0.0) + tap(1.0, 0.0) + tap(0.0, -1.0) + tap(0.0, 1.0)) * 2.0;
+    c += tap(-1.0, -1.0) + tap(1.0, -1.0) + tap(-1.0, 1.0) + tap(1.0, 1.0);
+    gl_FragColor = vec4(c / 16.0, 1.0);
+}"#;
+
+/// Bloom seviyeleri (ilki yarim cozunurluk)
+const BLOOM_LEVELS: usize = 6;
+/// Halesi cizilen en fazla mesale (Flames dizisi)
+pub const MAX_FLAMES: usize = 16;
 
 const COMPOSITE_FRAGMENT: &str = r#"#version 100
 precision highp float;
@@ -118,9 +186,11 @@ varying highp vec2 uv;
 uniform sampler2D Scene;
 uniform sampler2D Depth;
 uniform sampler2D Gather;
+uniform sampler2D Bloom;
 uniform vec4 Half;   // yarim cozunurluk (piksel), 1 / yarim cozunurluk
 uniform vec4 Clip;   // yakin, uzak, yarim gecis hazir, ACES acik
 uniform vec4 Shafts; // havadaki isigin rengi (dogrusal); w: pozlama
+uniform vec4 Glow;   // mesale halesinin rengi (dogrusal); w: bloom gucu
 
 const float HAND_DEPTH = 0.0501;
 
@@ -140,25 +210,29 @@ vec3 aces(vec3 c) {
 
 void main() {
     // Doku ve isik degerleri ekran (gama) uzayinda: once dogrusala
-    vec3 c = pow(max(texture2D(Scene, uv).rgb, 0.0), vec3(2.2));
+    vec3 c = max(texture2D(Scene, uv).rgb, 0.0);
+    // Alevler bloom'a isaret olsun diye cok parlak cizilir: ekranda 2'ye iner
+    c *= 2.0 / max(max(c.r, max(c.g, c.b)), 2.0);
+    c = pow(c, vec3(2.2));
     if (Clip.z > 0.5) {
         float d = texture2D(Depth, uv).r;
         float z = d < HAND_DEPTH ? 0.0 : min(Clip.x * Clip.y / (Clip.y - d * (Clip.y - Clip.x)), 60000.0);
         // 4x4 komsu, ayni uzakliktakiler agir basar: gurultu gider, kenar kalir
         vec2 base = floor(uv * Half.xy - 0.5);
-        vec2 sum = vec2(0.0);
+        vec3 sum = vec3(0.0);
         float total = 0.0;
         for (int y = -1; y <= 2; y++) {
             for (int x = -1; x <= 2; x++) {
-                vec3 g = texture2D(Gather, (base + vec2(float(x), float(y)) + 0.5) * Half.zw).rgb;
+                vec4 g = texture2D(Gather, (base + vec2(float(x), float(y)) + 0.5) * Half.zw);
                 float w = exp(-abs(g.b - z) / (0.05 + 0.03 * z)) + 0.00001;
-                sum += g.rg * w;
+                sum += g.rga * w;
                 total += w;
             }
         }
         sum /= total;
-        c = c * pow(sum.x, 1.6) + Shafts.rgb * sum.y;
+        c = c * pow(sum.x, 1.6) + Shafts.rgb * sum.y + Glow.rgb * sum.z;
     }
+    if (Glow.w > 0.0) c += texture2D(Bloom, uv).rgb * Glow.w;
     if (Clip.w > 0.5) {
         c *= Shafts.w;
         // ACES'in en koyu ucu siyaha ezilir: gece agaclar secilsin diye orada
@@ -172,17 +246,24 @@ void main() {
     gl_FragColor = vec4(c + (n - 0.5) / 255.0, 1.0);
 }"#;
 
+const BLOOM_STRENGTH: f32 = 0.35;
+const GLOW_STRENGTH: f32 = 0.045;
+
 /// Hangi son islemler acik
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PostSettings {
     pub ao: bool,
     pub volumetric: bool,
     pub aces: bool,
+    /// Alevlerin parlakligi cevreye yayilir
+    pub bloom: bool,
+    /// Mesalelerin cevresinde havada isik halesi
+    pub glow: bool,
 }
 
 impl PostSettings {
     pub fn any(&self) -> bool {
-        self.ao || self.volumetric || self.aces
+        self.ao || self.volumetric || self.aces || self.bloom || self.glow
     }
 }
 
@@ -194,6 +275,8 @@ pub struct PostFrame {
     pub sky: SkyLight,
     /// Ton eslemeden onceki parlaklik carpani (bkz. `exposure_for`)
     pub exposure: f32,
+    /// Gorunen mesaleler (cizim kokune gore, w: guc), en fazla MAX_FLAMES
+    pub flames: Vec<Vec4>,
 }
 
 /// Gozun alisacagi pozlama: `light` = goz hizasindaki isigin parlakligi (0..1).
@@ -212,6 +295,7 @@ struct GatherUniforms {
     front: Vec4,
     sun: Vec4,
     size: Vec4,
+    flames: [Vec4; MAX_FLAMES],
 }
 
 #[repr(C)]
@@ -219,6 +303,7 @@ struct CompositeUniforms {
     half: Vec4,
     clip: Vec4,
     shafts: Vec4,
+    glow: Vec4,
 }
 
 /// Boyuta bagli hedefler
@@ -226,6 +311,8 @@ struct Targets {
     size: (u32, u32),
     /// Yarim cozunurluk (kayan noktali hedef desteklenmiyorsa None)
     half: Option<(miniquad::RenderPass, miniquad::TextureId, (u32, u32))>,
+    /// Bloom seviyeleri (desteklenmiyorsa bos)
+    bloom: Vec<(miniquad::RenderPass, miniquad::TextureId, (u32, u32))>,
     output: miniquad::RenderPass,
     texture: Texture2D,
 }
@@ -233,6 +320,8 @@ struct Targets {
 pub struct PostFx {
     gather: miniquad::Pipeline,
     composite: miniquad::Pipeline,
+    bloom_down: miniquad::Pipeline,
+    bloom_up: miniquad::Pipeline,
     quad: miniquad::Bindings,
     targets: Option<Targets>,
 }
@@ -242,6 +331,7 @@ fn pipeline(
     fragment: &str,
     images: &[&str],
     uniforms: Vec<miniquad::UniformDesc>,
+    params: miniquad::PipelineParams,
 ) -> Option<miniquad::Pipeline> {
     use miniquad::*;
     let shader = ctx
@@ -258,7 +348,7 @@ fn pipeline(
         &[BufferLayout::default()],
         &[VertexAttribute::new("pos", VertexFormat::Float2)],
         shader,
-        PipelineParams::default(),
+        params,
     ))
 }
 
@@ -280,13 +370,29 @@ impl PostFx {
                 U::new("Front", Float4),
                 U::new("Sun", Float4),
                 U::new("Size", Float4),
+                U::new("Flames", Float4).array(MAX_FLAMES),
             ],
+            Default::default(),
         )?;
         let composite = pipeline(
             ctx,
             COMPOSITE_FRAGMENT,
-            &["Scene", "Depth", "Gather"],
-            vec![U::new("Half", Float4), U::new("Clip", Float4), U::new("Shafts", Float4)],
+            &["Scene", "Depth", "Gather", "Bloom"],
+            vec![U::new("Half", Float4), U::new("Clip", Float4), U::new("Shafts", Float4), U::new("Glow", Float4)],
+            Default::default(),
+        )?;
+        let bloom_down = pipeline(ctx, BLOOM_DOWN, &["Source"], vec![U::new("Texel", Float4)], Default::default())?;
+        let add = miniquad::BlendState::new(
+            miniquad::Equation::Add,
+            miniquad::BlendFactor::One,
+            miniquad::BlendFactor::One,
+        );
+        let bloom_up = pipeline(
+            ctx,
+            BLOOM_UP,
+            &["Source"],
+            vec![U::new("Texel", Float4)],
+            miniquad::PipelineParams { color_blend: Some(add), ..Default::default() },
         )?;
         // Ekrani kaplayan tek ucgen
         let vb = ctx.new_buffer(
@@ -302,6 +408,8 @@ impl PostFx {
         Some(PostFx {
             gather,
             composite,
+            bloom_down,
+            bloom_up,
             quad: miniquad::Bindings { vertex_buffers: vec![vb], index_buffer: ib, images: Vec::new() },
             targets: None,
         })
@@ -316,6 +424,9 @@ impl PostFx {
             let ctx = unsafe { get_internal_gl() }.quad_context;
             ctx.delete_render_pass(t.output);
             if let Some((pass, ..)) = t.half {
+                ctx.delete_render_pass(pass);
+            }
+            for (pass, ..) in t.bloom {
                 ctx.delete_render_pass(pass);
             }
         }
@@ -349,7 +460,30 @@ impl PostFx {
             unsafe { get_internal_gl() }.quad_context.delete_render_pass(half_pass);
             None
         };
-        self.targets = Some(Targets { size, half, output, texture: Texture2D::from_miniquad_texture(output_tex) });
+        let mut bloom = Vec::new();
+        let mut level = size;
+        for _ in 0..BLOOM_LEVELS {
+            level = (level.0.div_ceil(2), level.1.div_ceil(2));
+            if level.0.min(level.1) < 4 {
+                break;
+            }
+            let ctx = unsafe { get_internal_gl() }.quad_context;
+            let texture = ctx.new_render_texture(miniquad::TextureParams {
+                width: level.0,
+                height: level.1,
+                format: miniquad::TextureFormat::RGBA16F,
+                min_filter: miniquad::FilterMode::Linear,
+                mag_filter: miniquad::FilterMode::Linear,
+                ..Default::default()
+            });
+            let pass = ctx.new_render_pass(texture, None);
+            if !pass_complete(pass).0 {
+                unsafe { get_internal_gl() }.quad_context.delete_render_pass(pass);
+                break;
+            }
+            bloom.push((pass, texture, level));
+        }
+        self.targets = Some(Targets { size, half, bloom, output, texture: Texture2D::from_miniquad_texture(output_tex) });
     }
 
     /// Sahneyi isler; sonuc `texture()`. `depth` yoksa sadece ton esleme.
@@ -370,7 +504,9 @@ impl PostFx {
         gl.flush();
         let ctx = gl.quad_context;
         let inv = |s: (u32, u32)| vec4(s.0 as f32, s.1 as f32, 1.0 / s.0.max(1) as f32, 1.0 / s.1.max(1) as f32);
-        let half = t.half.filter(|_| s.ao || s.volumetric).zip(depth);
+        let flames = if s.glow { frame.flames.len().min(MAX_FLAMES) } else { 0 };
+        let bloom = super::flame::take_drawn() && s.bloom && !t.bloom.is_empty();
+        let half = t.half.filter(|_| s.ao || s.volumetric || flames > 0).zip(depth);
         if let Some(((pass, _, _), depth)) = half {
             let front = (cam.target - cam.position).normalize();
             let right = front.cross(cam.up).normalize_or_zero();
@@ -381,10 +517,11 @@ impl PostFx {
                 proj: vec4(tan * cam.aspect.unwrap_or(1.0), tan, cam.z_near, cam.z_far),
                 eye: cam.position.extend(s.ao as u8 as f32),
                 right: right.extend(s.volumetric as u8 as f32),
-                up: up.extend(0.0),
+                up: up.extend(flames as f32),
                 front: front.extend(0.0),
                 sun: frame.sky.dir.extend(0.0),
                 size: inv(size),
+                flames: std::array::from_fn(|i| frame.flames.get(i).copied().unwrap_or_default()),
             };
             self.quad.images = vec![depth, frame.shadow.texture];
             ctx.begin_pass(Some(pass), miniquad::PassAction::Nothing);
@@ -394,15 +531,45 @@ impl PostFx {
             ctx.draw(0, 3, 1);
             ctx.end_render_pass();
         }
+        if bloom {
+            // Asagi: sahne -> 1/2 -> 1/4 ...; sonra yukari dogru toplanir
+            let mut source = (scene, size);
+            for (i, &(pass, texture, level)) in t.bloom.iter().enumerate() {
+                let texel = inv(source.1);
+                let texel = vec4(texel.z, texel.w, (i == 0) as u8 as f32, 0.0);
+                self.quad.images = vec![source.0];
+                ctx.begin_pass(Some(pass), miniquad::PassAction::Nothing);
+                ctx.apply_pipeline(&self.bloom_down);
+                ctx.apply_bindings(&self.quad);
+                ctx.apply_uniforms(miniquad::UniformsSource::table(&texel));
+                ctx.draw(0, 3, 1);
+                ctx.end_render_pass();
+                source = (texture, level);
+            }
+            for i in (1..t.bloom.len()).rev() {
+                let (_, small, level) = t.bloom[i];
+                let texel = inv(level);
+                self.quad.images = vec![small];
+                ctx.begin_pass(Some(t.bloom[i - 1].0), miniquad::PassAction::Nothing);
+                ctx.apply_pipeline(&self.bloom_up);
+                ctx.apply_bindings(&self.quad);
+                ctx.apply_uniforms(miniquad::UniformsSource::table(&vec4(texel.z, texel.w, 0.0, 0.0)));
+                ctx.draw(0, 3, 1);
+                ctx.end_render_pass();
+            }
+        }
         let shafts = if s.volumetric { frame.sky.color.powf(2.2) * frame.sky.scatter } else { Vec3::ZERO };
+        let flame_scale = if s.aces { frame.exposure.max(0.1).powf(-0.6) } else { 1.0 };
         let uniforms = CompositeUniforms {
             half: inv(t.half.map_or((1, 1), |h| h.2)),
             clip: vec4(cam.z_near, cam.z_far, half.is_some() as u8 as f32, s.aces as u8 as f32),
             shafts: shafts.extend(frame.exposure),
+            // Karanliga alisan goz (yuksek pozlama) haleyi patlatmasin
+            glow: (vec3(1.0, 0.46, 0.13) * GLOW_STRENGTH * flame_scale).extend(if bloom { BLOOM_STRENGTH * flame_scale } else { 0.0 }),
         };
         // Yarim gecis yoksa okunmaz; yine de gecerli bir doku baglanmali
         let gather = half.map_or(frame.shadow.texture, |((_, g, _), _)| g);
-        self.quad.images = vec![scene, depth.unwrap_or(frame.shadow.texture), gather];
+        self.quad.images = vec![scene, depth.unwrap_or(frame.shadow.texture), gather, if bloom { t.bloom[0].1 } else { frame.shadow.texture }];
         ctx.begin_pass(Some(t.output), miniquad::PassAction::Nothing);
         ctx.apply_pipeline(&self.composite);
         ctx.apply_bindings(&self.quad);

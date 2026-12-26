@@ -41,8 +41,6 @@ pub struct BenchArgs {
     pub fov: f32,
     /// Ekran goruntusunde haritayi ac (gorsel kontrol)
     pub map: bool,
-    /// Kamerayi en yakin terk edilmis yapinin karsisina koy (gorsel kontrol)
-    pub structure: bool,
     /// `--bench-shot <mod>`: olcum boyunca (ekran goruntusu dahil) acik gorunum
     pub shot: BenchShot,
     /// `--bench-survival`: yaratici mod kapali (kalpler gorunur); hasar yine alinmaz
@@ -58,7 +56,7 @@ pub struct BenchArgs {
     /// `--bench-hour H`: oyun saati sabit (isik / gece kontrolu)
     pub hour: Option<f32>,
     /// `--bench-fx N`: isik efektleri, toplam: golge 1 (dusuk) / 2 (yuksek),
-    /// AO 4, volumetrik 8, isik gecirgenligi 16, ACES 32. Varsayilan 0 (eski olcumler).
+    /// AO 4, volumetrik 8, isik gecirgenligi 16, ACES 32, bloom 64, glow 128. Varsayilan 0 (eski olcumler).
     pub fx: u32,
     /// `--bench-shot-at <sn>`: ekran goruntusunun alinacagi saniye (uzak arazinin
     /// yuklenmesini beklemek icin; varsayilan isinma icinde)
@@ -90,7 +88,7 @@ pub enum BenchShot {
 }
 
 /// Butun isik efektleri en yuksekte (bkz. BenchArgs::fx)
-pub const FX_ALL: u32 = 2 + 4 + 8 + 16 + 32;
+pub const FX_ALL: u32 = 2 + 4 + 8 + 16 + 32 + 64 + 128;
 
 impl BenchShot {
     pub fn parse(s: &str) -> Option<BenchShot> {
@@ -122,7 +120,6 @@ pub fn launch_args() -> &'static LaunchArgs {
             quality: 1,
             fov: 45.0,
             map: false,
-            structure: false,
             shot: BenchShot::World,
             survival: false,
             outline: false,
@@ -175,7 +172,6 @@ pub fn launch_args() -> &'static LaunchArgs {
                     let z = it.next().and_then(|v| v.parse::<f32>().ok());
                     bench.origin = x.zip(z);
                 }
-                "--bench-structure" => bench.structure = true,
                 "--bench-hour" => bench.hour = it.next().and_then(|v| v.parse::<f32>().ok()).filter(|h| h.is_finite()),
                 "--bench-fx" => bench.fx = it.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(FX_ALL),
                 "--bench-survival" => bench.survival = true,

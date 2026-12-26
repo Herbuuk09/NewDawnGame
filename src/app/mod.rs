@@ -407,6 +407,8 @@ pub struct Gfx {
     pub post_frame: Option<crate::render::PostFrame>,
     /// Gozun alistigi pozlama (0: ilk kare, hemen hedefe gecer)
     pub exposure: f32,
+    /// Mesale halelerinin yumusak gorunurlugu
+    pub flame_fade: super::app::sky::FlameFade,
     pub view_proj: Mat4,
     pub render_stats: RenderStats,
     pub diagnostics: Diagnostics,
@@ -529,6 +531,7 @@ impl App {
             shadow_map: crate::render::ShadowMap::new(),
             post_frame: None,
             exposure: 0.0,
+            flame_fade: Default::default(),
             view_proj: Mat4::IDENTITY,
             render_stats: RenderStats::default(),
             diagnostics: Diagnostics::new(),

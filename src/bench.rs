@@ -41,8 +41,6 @@ pub struct Bench {
     frame_cpu: f64,
     cpu_frames: u32,
     shot_taken: bool,
-    /// --bench-structure: bakilan yapinin ortasi
-    structure_view: std::cell::OnceCell<Vec3>,
     /// --bench-shot outline: test blogu dunyaya kondu mu
     pub outline_ready: bool,
 }
@@ -81,7 +79,6 @@ impl Bench {
             frame_cpu: 0.0,
             cpu_frames: 0,
             shot_taken: false,
-            structure_view: std::cell::OnceCell::new(),
             outline_ready: false,
         }
     }
@@ -149,15 +146,6 @@ impl Bench {
             let pitch = (to.y / vec2(to.x, to.z).length()).atan();
             return (eye - vec3(0.0, 1.62, 0.0), yaw, pitch);
         }
-        if self.args.structure {
-            // En yakin ev ya da kulenin on-capraz karsisindan bak (sabit kamera)
-            let target = *self.structure_view.get_or_init(|| nearest_structure(spawn));
-            let eye = target + vec3(-11.0, 7.0, -11.0);
-            let to = target - eye;
-            let yaw = to.z.atan2(to.x);
-            let pitch = (to.y / vec2(to.x, to.z).length()).atan();
-            return (eye - vec3(0.0, 1.62, 0.0), yaw, pitch);
-        }
         let t = self.elapsed();
         let pos = vec3(spawn.x + t * FLY_SPEED, FLY_HEIGHT, spawn.z + t * FLY_SPEED * 0.35);
         let yaw = 0.33 + (t * 0.4).sin() * 1.0;
@@ -167,8 +155,7 @@ impl Bench {
     /// Gorsel kontrol: 4. saniyede (isinma icinde, olcumu bozmasin) ekran
     /// goruntusu, sonuc dosyasinin yanina
     pub fn maybe_screenshot(&mut self) {
-        // Yapi gorunumunde kamera uzaga isinlanir: etrafin yuklenmesini bekle
-        let at = self.args.shot_at.unwrap_or(if self.args.structure { 9.0 } else { 4.0 });
+        let at = self.args.shot_at.unwrap_or(4.0);
         if !self.shot_taken && self.elapsed() >= at {
             self.shot_taken = true;
             let path = self.args.out.with_extension("png");
@@ -295,30 +282,6 @@ impl Bench {
         }
         let _ = std::fs::write(&self.args.out, text);
     }
-}
-
-/// Dogusa en yakin ev / kulenin ortasi (yoksa dogus noktasi)
-fn nearest_structure(spawn: Vec3) -> Vec3 {
-    use crate::structures::{structure_in_cell, Kind, CELL};
-    let (ccx, ccz) = ((spawn.x as i32).div_euclid(CELL), (spawn.z as i32).div_euclid(CELL));
-    let mut best: Option<(f32, Vec3)> = None;
-    for dz in -8..=8 {
-        for dx in -8..=8 {
-            let Some(p) = structure_in_cell((ccx + dx, ccz + dz), SEED) else {
-                continue;
-            };
-            if p.kind == Kind::Well {
-                continue;
-            }
-            let (w, d) = p.size();
-            let c = vec3(p.x0 as f32 + w as f32 / 2.0, p.floor as f32 + 2.0, p.z0 as f32 + d as f32 / 2.0);
-            let dist = c.distance(spawn);
-            if best.map_or(true, |(b, _)| dist < b) {
-                best = Some((dist, c));
-            }
-        }
-    }
-    best.map_or(spawn, |(_, c)| c)
 }
 
 /// Oyunun gercekte calistigi ekran karti (hibrit dizustulerde onemli)

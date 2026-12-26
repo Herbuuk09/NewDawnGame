@@ -426,7 +426,13 @@ fn is_default_player_texture(png: &[u8]) -> bool {
         return false;
     };
     let def = super::builtin::palette_rgba(&super::builtin::player_palette(&crate::character::Look::local()));
-    img.bytes == def
+    // Eski modelin paletinde son iki renk (taban, acik sac) bostu (beyaz)
+    let mut old = def.clone();
+    let (side, cell) = (super::builtin::PALETTE_SIDE as usize, super::builtin::CELL as usize);
+    for y in side - cell..side {
+        old[(y * side + side - 2 * cell) * 4..(y * side + side) * 4].fill(255);
+    }
+    img.bytes == def || img.bytes == old
 }
 
 /// Model dosyalarini tarar ve okur (dosya adina gore, ayni ad bir kez)

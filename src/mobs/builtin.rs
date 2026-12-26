@@ -6,7 +6,9 @@
 //! hucresine bakar. Oyuncunun paleti gorunum (`Look`) renklerinden uretilir;
 //! dosyadaki doku degismediyse oyun paleti oyuncunun renkleriyle yeniden boyar.
 //!
-//! Dosyalari yeniden uretmek: `ND_WRITE_MODELS=1 cargo test builtin_files`.
+//! Inek ve koyunu yeniden uretmek: `ND_WRITE_MODELS=1 cargo test builtin_files`.
+//! Oyuncu artik Blender'da modellenir (tools/blender/karakter.py, disa_aktar.py);
+//! buradaki eski kutu hali yalnizca testlerde kullanilir. Palet sirasi ortaktir.
 use crate::character::Look;
 use macroquad::prelude::*;
 
@@ -29,6 +31,8 @@ pub const P_EYE_WHITE: usize = 10;
 pub const P_BELT: usize = 11;
 pub const P_BUCKLE: usize = 12;
 pub const P_MOUTH: usize = 13;
+pub const P_SOLE: usize = 14;
+pub const P_HAIR_LIGHT: usize = 15;
 
 const fn rgb(r: f32, g: f32, b: f32) -> Color {
     Color::new(r, g, b, 1.0)
@@ -39,8 +43,8 @@ fn darken(c: Color, f: f32) -> Color {
 }
 
 /// Oyuncu paleti: gorunum renkleri ve onlardan turetilen tonlar
-pub fn player_palette(look: &Look) -> [Color; 14] {
-    let mut p = [WHITE; 14];
+pub fn player_palette(look: &Look) -> [Color; 16] {
+    let mut p = [WHITE; 16];
     p[P_SKIN] = look.skin;
     p[P_HAND] = darken(look.skin, 0.93);
     p[P_NOSE] = darken(look.skin, 0.9);
@@ -55,6 +59,8 @@ pub fn player_palette(look: &Look) -> [Color; 14] {
     p[P_BELT] = rgb(0.26, 0.17, 0.10);
     p[P_BUCKLE] = rgb(0.85, 0.72, 0.35);
     p[P_MOUTH] = rgb(0.55, 0.30, 0.26);
+    p[P_SOLE] = rgb(0.82, 0.78, 0.70);
+    p[P_HAIR_LIGHT] = darken(look.hair, 1.7);
     p
 }
 
@@ -87,8 +93,8 @@ mod generator {
     use super::*;
 
     /// Hucre adlari (Blockbench'te eleman adi olur)
-    pub const PLAYER_ROLES: [&str; 14] =
-        ["skin", "hand", "nose", "hair", "brow", "shirt", "cuff", "pants", "shoes", "eyes", "eye_white", "belt", "buckle", "mouth"];
+    pub const PLAYER_ROLES: [&str; 16] =
+        ["skin", "hand", "nose", "hair", "brow", "shirt", "cuff", "pants", "shoes", "eyes", "eye_white", "belt", "buckle", "mouth", "sole", "hair_light"];
 
     // Inek renkleri
     const COW_BROWN: usize = 0;
@@ -395,7 +401,7 @@ mod tests {
     fn builtin_files_match_generator() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("models");
         for (file, text) in builtin_files() {
-            if std::env::var_os("ND_WRITE_MODELS").is_some() {
+            if std::env::var_os("ND_WRITE_MODELS").is_some() && file != "player.bbmodel" {
                 std::fs::write(dir.join(file), &text).unwrap();
             }
             // Dosyalar artik oyuncunun duzenledigi modeller (assets/models):
@@ -469,7 +475,21 @@ mod tests {
         assert_ne!(cell(&a, P_SHIRT), cell(&b, P_SHIRT));
         // Gomulu dosyanin dokusu varsayilan gorunumun paleti
         let m = parse(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/models/player.bbmodel")).unwrap(), "player").unwrap();
-        let png = crate::editor::png::encode_rgba(PALETTE_SIDE, PALETTE_SIDE, &a).unwrap();
-        assert_eq!(m.png.as_deref(), Some(&png[..]));
+        let img = Image::from_file_with_format(m.png.as_deref().unwrap(), Some(ImageFormat::Png)).unwrap();
+        assert_eq!(img.bytes, a, "karakter.py paleti player_palette ile ayni olmali");
+    }
+
+    /// Blender'dan gelen oyuncu: animasyonun kullandigi gruplar yerinde
+    #[test]
+    fn blender_player_keeps_animation_pivots() {
+        let m = parse(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/models/player.bbmodel")).unwrap(), "player").unwrap();
+        for (name, pivot) in flat(&player_groups()) {
+            let i = m.part(name).unwrap_or_else(|| panic!("{name} yok"));
+            let at = m.anchor().transform_point3(m.parts[i].pivot);
+            assert!((at - pivot).length() < 0.03, "{name}: {at:?} != {pivot:?}");
+        }
+        let height = m.max.y - m.min.y;
+        assert!((1.8..2.0).contains(&height), "boy {height}");
+        assert!(m.tris.len() < 3500, "her karede CPU'da donusturulur: {}", m.tris.len());
     }
 }
