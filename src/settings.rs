@@ -341,6 +341,11 @@ impl Settings {
             s.display_mode = 2;
             s.resolution = res;
         }
+        if args.panel.is_some() {
+            s.display_mode = 2;
+            s.resolution = (0, 0);
+            s.vsync = false;
+        }
         s.fullscreen = s.display_mode != 2;
         // Olcum: her bilgisayarda/her calistirmada ayni kosullar
         if let Some(b) = &args.bench {
@@ -403,8 +408,8 @@ impl Settings {
     }
 
     pub fn save(&self) {
-        // Olcum ayarlari oyuncunun ayar dosyasina asla yazilmaz
-        if crate::paths::launch_args().bench.is_some() {
+        // Olcum ve panel ayarlari oyuncunun ayar dosyasina asla yazilmaz
+        if crate::paths::launch_args().bench.is_some() || crate::panel::active() {
             return;
         }
         let mut text = format!(

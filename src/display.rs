@@ -178,6 +178,10 @@ fn restore_frame() {
 /// cercevesiz yapilmasi gerektigini dondurur (miniquad'in kendi
 /// istegi once islensin diye birkac kare beklenir).
 pub fn apply_display(mode: usize, res: (u32, u32)) -> u32 {
+    // Panelde pencerenin yerini ve boyunu panel.rs belirler
+    if crate::panel::active() {
+        return 0;
+    }
     match mode {
         0 => {
             restore_frame();
@@ -195,6 +199,14 @@ pub fn apply_display(mode: usize, res: (u32, u32)) -> u32 {
             request_new_screen_size(w as f32, h as f32);
             0
         }
+    }
+}
+
+/// Oynarken imleci yakala / birak. Panelde yakalamayi sayfa yapar: gercek
+/// imlec ekran disindaki pencereye kilitlenmesin.
+pub fn grab_cursor(grab: bool) {
+    if !crate::panel::active() {
+        set_cursor_grab(grab);
     }
 }
 

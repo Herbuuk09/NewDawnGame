@@ -34,3 +34,12 @@ codegen-units = 1
 panic = "unwind"
 debug = 0
 strip = "symbols"
+
+# Yan panelde gelistirme (.claude/launch.json): release kadar hizli calisir,
+# degisiklikten sonra yalnizca degisen kisim derlenir
+[profile.panel]
+inherits = "release"
+lto = false
+codegen-units = 64
+incremental = true
+opt-level = 2

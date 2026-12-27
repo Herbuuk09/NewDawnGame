@@ -463,7 +463,7 @@ impl App {
         self.game.world = World::new(0);
         self.gfx.occlusion.clear();
         self.state = State::MainMenu;
-        set_cursor_grab(false);
+        grab_cursor(false);
         show_mouse(true);
     }
 

@@ -48,7 +48,7 @@ impl App {
             if !self.game.inventory_open {
                 self.game.return_cursor_item(self.net.session.as_mut());
             }
-            set_cursor_grab(!self.game.inventory_open && !self.chat.open);
+            grab_cursor(!self.game.inventory_open && !self.chat.open);
             show_mouse(self.game.inventory_open || self.chat.open);
             if self.game.inventory_open {
                 self.skip_look = true;
@@ -98,7 +98,7 @@ impl App {
         if playing && !self.chat.open && !self.game.inventory_open {
             if is_key_pressed(KeyCode::T) && !self.game.health.dead && !map_open {
                 self.chat.open();
-                set_cursor_grab(false);
+                grab_cursor(false);
                 show_mouse(true);
             }
             if is_key_pressed(KeyCode::F3) {
@@ -171,7 +171,7 @@ impl App {
         let (chat_just_closed, submitted) = self.chat.handle_input(&f.typed);
         f.chat_just_closed = chat_just_closed;
         if chat_just_closed {
-            set_cursor_grab(true);
+            grab_cursor(true);
             show_mouse(false);
             self.last_mouse = f.mouse;
             self.skip_look = true;
@@ -298,7 +298,13 @@ impl App {
                     let g = &mut self.game;
                     let f = g.player.front();
                     let dir = vec3(f.x, 0.0, f.z).normalize_or_zero();
-                    let pos = g.player.pos + dir * 2.5 + vec3(0.0, 0.5, 0.0);
+                    let mut pos = g.player.pos + dir * 2.5 + vec3(0.0, 0.5, 0.0);
+                    // Yamacta blogun icine dogmasin: bos yere kadar yukari
+                    if let Some(up) = (0..=8).map(|i| pos.y.floor() + i as f32 + 0.05).find(|y| {
+                        *y >= pos.y - 0.5 && !crate::mobs::ai::collides(&g.world, vec3(pos.x, *y, pos.z), kind)
+                    }) {
+                        pos.y = up;
+                    }
                     let yaw = (-dir.z).atan2(-dir.x);
                     g.mobs.spawn(kind, pos, yaw);
                     self.chat.push(format!("[Sistem] Çağrıldı: {}", arg.unwrap_or_default()));
@@ -357,18 +363,18 @@ impl App {
                     self.game.inventory_open = false;
                     self.game.close_containers(self.net.session.as_mut());
                     self.game.return_cursor_item(self.net.session.as_mut());
-                    set_cursor_grab(true);
+                    grab_cursor(true);
                     show_mouse(false);
                 } else {
                     self.state = State::Pause;
-                    set_cursor_grab(false);
+                    grab_cursor(false);
                     show_mouse(true);
                 }
             }
             State::Pause => {
                 self.state = State::Playing;
                 // Olum ekranindaysa fare serbest kalsin (Yeniden Dog butonu)
-                set_cursor_grab(!self.game.health.dead);
+                grab_cursor(!self.game.health.dead);
                 show_mouse(self.game.health.dead);
                 self.skip_look = true;
             }

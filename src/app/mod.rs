@@ -451,6 +451,8 @@ pub struct App {
     pub mouse_free: bool,
     /// NewDawn Engine'den gelen "yeniden yukle" sinyalleri
     pub engine_watch: crate::engine_link::SignalWatcher,
+    /// Panel modunda izlenen klasorler: 0 modeller, 1 kaynak paketleri
+    pub panel_watch: Option<crate::panel::Watch>,
     /// Oyun degerleri dosyasina son bakilan an
     pub tuning_checked: Instant,
     pub last_mouse: Vec2,
@@ -553,13 +555,17 @@ impl App {
             reload_mods_requested: false,
             mouse_free: false,
             engine_watch: crate::engine_link::SignalWatcher::new(),
+            panel_watch: crate::panel::active().then(|| {
+                let dir = paths::game_dir();
+                crate::panel::Watch::new(vec![dir.join("assets").join("models"), dir.join("ResourcePack")])
+            }),
             tuning_checked: Instant::now(),
             last_mouse: mouse_position().into(),
             skip_look: true,
             last_frame: Instant::now(),
             game: Game::new(),
             net: Net::new(),
-            voice: crate::voice::VoiceChat::new(paths::launch_args().bench.is_none()),
+            voice: crate::voice::VoiceChat::new(paths::launch_args().bench.is_none() && !crate::panel::active()),
             gfx,
             menus: Menus {
                 main_menu: MainMenu::default(),
@@ -578,6 +584,17 @@ impl App {
                 name: "bench".to_string(),
                 seed: bench::SEED,
                 god_mode: true,
+            });
+            app.state = State::Loading;
+        } else if crate::panel::active() {
+            let world = crate::saves::list_saves().into_iter().find(|s| s.name == crate::panel::WORLD_NAME);
+            app.game.pending_load = Some(match world {
+                Some(save) => PendingLoad::Existing(save),
+                None => PendingLoad::New {
+                    name: crate::panel::WORLD_NAME.to_string(),
+                    seed: bench::SEED,
+                    god_mode: true,
+                },
             });
             app.state = State::Loading;
         } else if paths::launch_args().direct {
@@ -618,14 +635,7 @@ impl App {
         self.poll_engine().await;
         // Engine'e gomuluyken fare oyun alanindan kacmasin
         if paths::launch_args().embedded {
-            let g = &self.game;
-            let playing = g.in_game
-                && !self.mouse_free
-                && self.state == State::Playing
-                && !self.chat.open
-                && !g.inventory_open
-                && !g.map_open
-                && !g.health.dead;
+            let playing = self.wants_cursor();
             crate::embed_clip::focus_on_click(
                 is_mouse_button_pressed(MouseButton::Left) || is_mouse_button_pressed(MouseButton::Right),
             );
@@ -642,10 +652,23 @@ impl App {
         self.end_frame(&f)
     }
 
+    /// Oyuncu oynuyor: fare bakisa ait (menu, envanter, harita kapali)
+    fn wants_cursor(&self) -> bool {
+        let g = &self.game;
+        g.in_game
+            && !self.mouse_free
+            && self.state == State::Playing
+            && !self.chat.open
+            && !g.inventory_open
+            && !g.map_open
+            && !g.health.dead
+    }
+
     /// Kare sonu: ekran goruntusu, ayar kaydi, olcum
     fn end_frame(&mut self, f: &Frame) -> bool {
         // Yazi kutularinin sag tik menusu her seyin ustunde
         crate::ui::text_input::draw_overlay();
+        crate::panel::publish(self.wants_cursor());
         if self.gfx.screenshot_requested {
             let _ = save_screenshot();
             self.gfx.screenshot_requested = false;
@@ -737,7 +760,7 @@ impl App {
         if open {
             let pos = self.game.player.pos;
             self.menus.map.open(pos, &mut self.game.world.map);
-            set_cursor_grab(false);
+            grab_cursor(false);
             show_mouse(true);
         } else {
             self.menus.map.close();
@@ -760,14 +783,14 @@ impl App {
             self.mouse_free = false;
         }
         if self.mouse_free {
-            set_cursor_grab(false);
+            grab_cursor(false);
             show_mouse(true);
             self.last_mouse = mouse_position().into();
         }
     }
 
     pub fn grab_mouse(&mut self) {
-        set_cursor_grab(true);
+        grab_cursor(true);
         show_mouse(false);
         self.skip_look = true;
     }

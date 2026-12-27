@@ -4,10 +4,10 @@
 
 1 voxel = 0.04 blok. Oyun ekseni: x karakterin solu, y yukari, z ileri
 (Blender'da onu -Y, yukari +Z). Kemik adlari ve yerleri oyunun
-animasyonlariyla ayni (src/character.rs). Her voxel yuzu dokuda bir piksele
-denk gelir; dokunun rolleri ve tonlari src/mobs/builtin.rs `player_skin_rgba`
-ile AYNI olmali (test denetler), yoksa oyuncu renkleri uygulanmaz.
-Elle duzenledikten sonra disa_aktar.py ile oyuna alinir.
+animasyonlariyla ayni (src/character.rs).
+
+Yalnizca konsept / gorsel icindir: oyundaki karakter Blockbench dosyasidir
+(assets/models/player.bbmodel, ilk hali tools/blockbench/modeller.py).
 """
 import bpy, os
 from mathutils import Vector, Matrix

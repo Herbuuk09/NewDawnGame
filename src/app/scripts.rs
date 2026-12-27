@@ -94,7 +94,11 @@ impl App {
                 self.game.world.remesh_all();
             }
         }
-        for change in self.engine_watch.poll() {
+        let mut changes = self.engine_watch.poll();
+        for i in self.panel_watch.as_mut().map(|w| w.poll()).unwrap_or_default() {
+            changes.push(if i == 0 { crate::engine_link::Change::Models } else { crate::engine_link::Change::Pack });
+        }
+        for change in changes {
             match change {
                 crate::engine_link::Change::Pack => {
                     // Engine'de "Paketi Kullan" secildiyse acik oyun da o pakete gecer

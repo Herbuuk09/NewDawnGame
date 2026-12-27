@@ -1,14 +1,10 @@
-//! Gomulu modeller (oyuncu, inek, koyun): renk paletleri ve .bbmodel ureticisi.
+//! Oyuncunun renkleri: modelin dokusunu gorunum (`Look`) renkleriyle boyar.
 //!
-//! `player.bbmodel`, `cow.bbmodel`, `sheep.bbmodel` buradaki kutu listelerinden
-//! uretilir (eskiden kodla cizilen kutularin birebir aynisi). Doku kucuk bir
-//! palettir: her renk 4x4'luk bir hucre, kutunun yuzleri kendi renginin
-//! hucresine bakar. Oyuncunun paleti gorunum (`Look`) renklerinden uretilir;
-//! dosyadaki doku degismediyse oyun paleti oyuncunun renkleriyle yeniden boyar.
-//!
-//! Inek ve koyunu yeniden uretmek: `ND_WRITE_MODELS=1 cargo test builtin_files`.
-//! Oyuncu artik Blender'da modellenir (tools/blender/karakter.py, disa_aktar.py);
-//! buradaki eski kutu hali yalnizca testlerde kullanilir. Palet sirasi ortaktir.
+//! Modeller Blockbench'te duzenlenir (assets/models/*.bbmodel; ilk halleri:
+//! tools/blockbench/modeller.py). player.bbmodel'in ikinci dokusu renk
+//! maskesidir: hangi pikselin ten, sac, palto... oldugunu soyler (`TintMap`).
+//! Eski surumlerin 16x16 paletli oyuncu modeli de taninir (`player_palette`).
+//! Asagidaki kutu listeleri yalnizca testlerde kullanilir.
 use crate::character::Look;
 use macroquad::prelude::*;
 
@@ -42,64 +38,63 @@ fn darken(c: Color, f: f32) -> Color {
     Color::new(c.r * f, c.g * f, c.b * f, c.a)
 }
 
-/// Oyuncu dokusunun (player.png) kenari: 8x8 hucre, hucre basina 16x16 piksel
-pub const PLAYER_TEX_SIDE: usize = 128;
-const PLAYER_TEX_CELL: usize = 16;
+/// Boyanabilir oyuncu dokusu: pikseller ve her pikselin renk bolgesi
+pub struct TintMap {
+    pub width: u16,
+    pub height: u16,
+    px: Vec<u8>,
+    /// 0 = boyanmaz, 1 + `look_colors` sirasi
+    region: Vec<u8>,
+}
 
-/// Kasif modelinin piksel dokusu: her rol bir hucre, her piksel rengin hafif
-/// acik / koyu bir tonu. Roller, renkler ve tonlar tools/blender/karakter.py
-/// ile AYNI olmali: dosyadaki doku varsayilan gorunumunkine esitse oyuncu
-/// kendi renkleriyle boyanir.
-pub fn player_skin_rgba(look: &Look) -> Vec<u8> {
-    const FLAT: [u32; 5] = [100; 5];
-    const SOFT: [u32; 5] = [91, 96, 100, 100, 104];
-    const CLOTH: [u32; 5] = [86, 93, 100, 100, 108];
-    const STRAND: [u32; 5] = [80, 90, 100, 110, 128];
-    let pct = |c: [u8; 3], p: [u32; 3]| -> [u8; 3] { std::array::from_fn(|i| ((c[i] as u32 * p[i] + 50) / 100).min(255) as u8) };
-    let base = |c: Color| {
-        let [r, g, b, _] = to_u8(c);
-        [r, g, b]
-    };
-    let (skin, hair, coat) = (base(look.skin), base(look.hair), base(look.shirt));
-    let roles: [([u8; 3], [u32; 5]); 21] = [
-        (skin, SOFT),
-        (pct(skin, [88, 86, 84]), SOFT),       // koyu ten: cene, kulak, burun
-        (pct(skin, [101, 90, 86]), SOFT),      // yanak
-        (hair, STRAND),
-        (pct(hair, [72; 3]), FLAT),            // kas
-        (coat, CLOTH),
-        (pct(coat, [76; 3]), CLOTH),           // palto kenarlari
-        (base(look.pants), CLOTH),
-        (base(look.shoes), CLOTH),
-        (base(look.eyes), FLAT),
-        ([244, 239, 230], FLAT),               // goz aki
-        ([107, 66, 38], CLOTH),                // deri
-        ([138, 89, 52], CLOTH),                // acik deri
-        ([209, 171, 85], SOFT),                // toka
-        (pct(skin, [66, 48, 50]), FLAT),       // agiz
-        ([42, 29, 21], CLOTH),                 // taban
-        ([217, 112, 44], CLOTH),               // atki
-        ([240, 160, 80], CLOTH),               // atki ucu
-        ([216, 203, 176], SOFT),               // gomlek
-        ([185, 85, 42], CLOTH),                // uyku tulumu
-        ([239, 229, 203], SOFT),               // defter sayfasi
-    ];
-    let mut px = vec![255u8; PLAYER_TEX_SIDE * PLAYER_TEX_SIDE * 4];
-    for (r, (color, tones)) in roles.iter().enumerate() {
-        for y in 0..PLAYER_TEX_CELL {
-            for x in 0..PLAYER_TEX_CELL {
-                let h = (x as u32)
-                    .wrapping_mul(374761393)
-                    .wrapping_add((y as u32).wrapping_mul(668265263))
-                    .wrapping_add((r as u32).wrapping_mul(1274126177));
-                let h = (h ^ (h >> 13)).wrapping_mul(1274126177);
-                let c = pct(*color, [tones[((h ^ (h >> 16)) % 5) as usize]; 3]);
-                let at = (r / 8 * PLAYER_TEX_CELL + y) * PLAYER_TEX_SIDE + r % 8 * PLAYER_TEX_CELL + x;
-                px[at * 4..at * 4 + 3].copy_from_slice(&c);
+/// Gorunumun renkleri, maske bolgeleri sirasiyla
+fn look_colors(l: &Look) -> [Color; 6] {
+    [l.skin, l.hair, l.shirt, l.pants, l.shoes, l.eyes]
+}
+
+impl TintMap {
+    /// `mask` renkleri: kirmizi ten, yesil sac, mavi ust, sari pantolon, pembe
+    /// ayakkabi, turkuaz goz. Doku buyutulduyse maske oranlanir.
+    pub fn new(texture: &Image, mask: &Image) -> Option<TintMap> {
+        let (w, h) = (texture.width as usize, texture.height as usize);
+        let (mw, mh) = (mask.width as usize, mask.height as usize);
+        if w * h == 0 || mw * mh == 0 {
+            return None;
+        }
+        let region = (0..w * h)
+            .map(|i| {
+                let at = (i / w * mh / h * mw + i % w * mw / w) * 4;
+                let on = |k: usize| mask.bytes[at + k] > 127;
+                match (on(3), on(0), on(1), on(2)) {
+                    (true, true, false, false) => 1,
+                    (true, false, true, false) => 2,
+                    (true, false, false, true) => 3,
+                    (true, true, true, false) => 4,
+                    (true, true, false, true) => 5,
+                    (true, false, true, true) => 6,
+                    _ => 0,
+                }
+            })
+            .collect();
+        Some(TintMap { width: texture.width, height: texture.height, px: texture.bytes.clone(), region })
+    }
+
+    /// Dokunun `look` renkleriyle hali: piksel, varsayilan rengin yerine gelen
+    /// rengin oraniyla carpilir (elle boyanan tonlar korunur)
+    pub fn paint(&self, look: &Look) -> Vec<u8> {
+        let (old, new) = (look_colors(&Look::local()).map(to_u8), look_colors(look).map(to_u8));
+        let mut px = self.px.clone();
+        for (p, r) in px.chunks_exact_mut(4).zip(&self.region) {
+            if *r > 0 {
+                let (o, n) = (old[*r as usize - 1], new[*r as usize - 1]);
+                for k in 0..3 {
+                    let base = (o[k] as u32).max(1);
+                    p[k] = ((p[k] as u32 * n[k] as u32 + base / 2) / base).min(255) as u8;
+                }
             }
         }
+        px
     }
-    px
 }
 
 /// 0.20.0 ve oncesinin varsayilan gorunumu: o surumlerin player.bbmodel
@@ -471,14 +466,8 @@ mod tests {
     use crate::mobs::models::parse;
 
     #[test]
-    fn builtin_files_match_generator() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("models");
+    fn generated_files_are_readable() {
         for (file, text) in builtin_files() {
-            if std::env::var_os("ND_WRITE_MODELS").is_some() && file != "player.bbmodel" {
-                std::fs::write(dir.join(file), &text).unwrap();
-            }
-            // Dosyalar artik oyuncunun duzenledigi modeller (assets/models):
-            // ureticiyle ayni olmalari beklenmez; uretilen icerik okunabilir olmali
             assert!(crate::mobs::models::parse(text.as_bytes(), file).is_some(), "{file} uretilemedi");
         }
     }
@@ -548,32 +537,30 @@ mod tests {
         assert_ne!(cell(&a, P_SHIRT), cell(&b, P_SHIRT));
     }
 
-    /// karakter.py'nin urettigi doku player_skin_rgba ile ayni (yoksa oyuncu
-    /// renkleri uygulanmaz); ten rengi yalnizca ten hucrelerini degistirir
+    /// player.bbmodel'in maskesi: varsayilan gorunum dokuyu hic degistirmez,
+    /// her renk yalnizca kendi bolgesini boyar
     #[test]
-    fn blender_player_texture_matches_look() {
-        let a = player_skin_rgba(&Look::local());
-        let mut look = Look::local();
-        look.skin = Color::new(0.4, 0.25, 0.15, 1.0);
-        let b = player_skin_rgba(&look);
-        let cell = |px: &[u8], r: usize| -> Vec<[u8; 3]> {
-            (0..256)
-                .map(|i| ((r / 8 * 16 + i / 16) * 128 + r % 8 * 16 + i % 16) * 4)
-                .map(|k| [px[k], px[k + 1], px[k + 2]])
-                .collect()
-        };
-        assert_ne!(cell(&a, 0), cell(&b, 0));
-        assert_eq!(cell(&a, 5), cell(&b, 5), "palto ten renginden etkilenmez");
-        let tones: std::collections::HashSet<_> = cell(&b, 0).into_iter().collect();
-        assert!(tones.len() >= 4, "ten piksel piksel tonlu: {}", tones.len());
+    fn player_mask_tints_only_its_region() {
         let m = parse(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/models/player.bbmodel")).unwrap(), "player").unwrap();
-        let img = Image::from_file_with_format(m.png.as_deref().unwrap(), Some(ImageFormat::Png)).unwrap();
-        assert!(img.bytes == a, "karakter.py dokusu player_skin_rgba ile ayni olmali");
+        let t = m.tint.as_ref().expect("renk maskesi");
+        assert!(t.paint(&Look::local()) == t.px, "varsayilan renkler dosyadaki doku");
+        for r in 1..=6u8 {
+            let mut look = Look::local();
+            let c = [&mut look.skin, &mut look.hair, &mut look.shirt, &mut look.pants, &mut look.shoes, &mut look.eyes];
+            *c.into_iter().nth(r as usize - 1).unwrap() = Color::new(0.9, 0.1, 0.6, 1.0);
+            let new = t.paint(&look);
+            let mut changed = 0;
+            for (i, (a, b)) in t.px.chunks_exact(4).zip(new.chunks_exact(4)).enumerate() {
+                assert!(a == b || t.region[i] == r, "bolge {r} disinda piksel {i} degisti");
+                changed += (a != b) as usize;
+            }
+            assert!(changed > 0, "bolge {r} bos");
+        }
     }
 
-    /// Blender'dan gelen oyuncu: animasyonun kullandigi gruplar yerinde
+    /// Blockbench oyuncusu: animasyonun kullandigi gruplar yerinde
     #[test]
-    fn blender_player_keeps_animation_pivots() {
+    fn player_model_keeps_animation_pivots() {
         let m = parse(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/models/player.bbmodel")).unwrap(), "player").unwrap();
         for (name, pivot) in flat(&player_groups()) {
             let i = m.part(name).unwrap_or_else(|| panic!("{name} yok"));

@@ -10,7 +10,9 @@
 //! etrafinda), gruplar (kemikler: ad, pivot, donme, ic ice), dosyaya gomulu
 //! ilk doku (PNG). Animasyonlar okunmaz; kod gruplari ada gore oynatir
 //! (`draw_model_posed`).
-//! Olcu: 16 piksel = 1 blok. Modelin tabani yere oturtulur, x / z'de ortalanir.
+//! Olcu: 16 birim = 1 blok; model kimligi (File > Project > Model Identifier)
+//! `olcek25` ise 25 birim = 1 blok (oyunun kendi canlilari).
+//! Modelin tabani yere oturtulur, x / z'de ortalanir.
 //! Blockbench'te modelin onu kuzeye (-Z) bakar; oyunda canlinin onu +Z oldugu
 //! icin model 180 derece cevrilir.
 use crate::character::CubeBatch;
@@ -25,6 +27,8 @@ pub const COW_NAME: &str = "cow";
 pub const SHEEP_NAME: &str = "sheep";
 /// En fazla canli turu (ag numarasi u8: CUSTOM_WIRE_BASE + sira)
 pub const MAX_MODELS: usize = 200;
+/// Oyuncunun renk maskesi olan ikinci dokunun adi (bkz. builtin::TintMap)
+const MASK_TEXTURE: &str = "renk_maskesi";
 
 /// Dokulu bir ucgen: (konum, uv) x 3. Konum blok cinsinden, model yerel
 /// ekseninde (+Z ileri, +Y yukari, taban y = 0). Koseler disaridan bakana
@@ -55,8 +59,8 @@ pub struct ModelDef {
     pub max: Vec3,
     /// Okurken x / z'de ortalamak icin eklenen kayma (bkz. `anchor`)
     pub offset: Vec3,
-    /// Doku gomulu modelinkiyle ayni (oyuncu: gorunum renkleriyle boyanabilir)
-    pub default_texture: bool,
+    /// Gorunum renkleriyle boyanabilen doku (dosyada renk maskesi varsa)
+    pub tint: Option<super::builtin::TintMap>,
     /// Oyuncunun dosyasi 0.20.0 ve oncesinin 16x16 paletli modeli
     pub old_palette: bool,
 }
@@ -274,11 +278,25 @@ pub fn parse(bytes: &[u8], name: &str) -> Option<ModelDef> {
     let tex = d.get("textures").and_then(|t| t.as_array()).and_then(|t| t.first());
     let uvw = tex.and_then(|t| t.get("uv_width")).and_then(|v| v.as_f64()).map_or(rw, |v| v as f32).max(1.0);
     let uvh = tex.and_then(|t| t.get("uv_height")).and_then(|v| v.as_f64()).map_or(rh, |v| v as f32).max(1.0);
-    let png = tex
-        .and_then(|t| t.get("source"))
-        .and_then(|s| s.as_str())
-        .and_then(|s| s.split_once("base64,"))
-        .and_then(|(_, b)| crate::protocol::base64_decode(b));
+    let embedded = |t: &serde_json::Value| {
+        let (_, b) = t.get("source")?.as_str()?.split_once("base64,")?;
+        crate::protocol::base64_decode(b)
+    };
+    let png = tex.and_then(embedded);
+    let mask = d
+        .get("textures")
+        .and_then(|t| t.as_array())
+        .into_iter()
+        .flatten()
+        .skip(1)
+        .find(|t| t.get("name").and_then(|n| n.as_str()).is_some_and(|n| n.starts_with(MASK_TEXTURE)))
+        .and_then(embedded);
+    let decode = |b: &[u8]| Image::from_file_with_format(b, Some(ImageFormat::Png)).ok();
+    let tint = match (&png, &mask) {
+        (Some(p), Some(m)) => decode(p).zip(decode(m)).and_then(|(p, m)| super::builtin::TintMap::new(&p, &m)),
+        _ => None,
+    };
+    let per_block = if d.get("model_identifier").and_then(|i| i.as_str()) == Some("olcek25") { 25.0 } else { 16.0 };
     let to_uv = |u: f32, v: f32| vec2(u / uvw, v / uvh);
 
     // Gruplar (kemikler): parca 0 = kok
@@ -313,7 +331,7 @@ pub fn parse(bytes: &[u8], name: &str) -> Option<ModelDef> {
         return None;
     }
     // Piksel -> blok, 180 derece cevir (Blockbench onu -Z), tabani yere oturt
-    let flip = |p: Vec3| vec3(-p.x, p.y, -p.z) / 16.0;
+    let flip = |p: Vec3| vec3(-p.x, p.y, -p.z) / per_block;
     let mut min = Vec3::splat(f32::MAX);
     let mut max = Vec3::splat(f32::MIN);
     for (p, _) in part_tris.iter_mut().flatten().flat_map(|t| t.iter_mut()) {
@@ -340,7 +358,7 @@ pub fn parse(bytes: &[u8], name: &str) -> Option<ModelDef> {
         min: min + shift,
         max: max + shift,
         offset: shift,
-        default_texture: false,
+        tint,
         old_palette: false,
     })
 }
@@ -396,6 +414,11 @@ static REGISTRY: RwLock<Option<Arc<Vec<ModelDef>>>> = RwLock::new(None);
 /// Her yeniden yuklemede artar (GPU doku onbellegi tazelensin)
 static GENERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// Yukleme sayaci: degisince modellerden uretilen dokular bayattir
+pub fn generation() -> u32 {
+    GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Modelleri diskten yeniden okur (engine yeni model ekleyince / silince)
 pub fn reload() {
     // Doku klasoru hazir dursun (oyuncu PNG atabilsin)
@@ -421,17 +444,13 @@ fn stem_of(p: &std::path::Path) -> String {
     p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
-/// Oyuncunun dokusu oyunun varsayilan dokusu mu? (o zaman oyuncunun
-/// gorunum renkleriyle boyanir). Pikseller karsilastirilir: Blockbench
-/// dosyayi yeniden kaydedip PNG'yi farkli sikistirsa da tanir.
-/// (varsayilan, eski 16x16 palet)
-fn default_player_texture(png: &[u8]) -> (bool, bool) {
+/// Oyuncunun dokusu 0.20.0 ve oncesinin 16x16 paleti mi? (o zaman palet
+/// gorunum renkleriyle yeniden uretilir). Pikseller karsilastirilir:
+/// Blockbench PNG'yi farkli sikistirsa da tanir.
+fn is_old_palette(png: &[u8]) -> bool {
     let Ok(img) = Image::from_file_with_format(png, Some(ImageFormat::Png)) else {
-        return (false, false);
+        return false;
     };
-    if img.bytes == super::builtin::player_skin_rgba(&crate::character::Look::local()) {
-        return (true, false);
-    }
     let def = super::builtin::palette_rgba(&super::builtin::player_palette(&super::builtin::old_default_look()));
     // Eski modelin paletinde son iki renk (taban, acik sac) bostu (beyaz)
     let mut old = def.clone();
@@ -439,8 +458,7 @@ fn default_player_texture(png: &[u8]) -> (bool, bool) {
     for y in side - cell..side {
         old[(y * side + side - 2 * cell) * 4..(y * side + side) * 4].fill(255);
     }
-    let known = img.bytes == def || img.bytes == old;
-    (known, known)
+    img.bytes == def || img.bytes == old
 }
 
 /// Model dosyalarini tarar ve okur (dosya adina gore, ayni ad bir kez)
@@ -466,9 +484,10 @@ fn scan(dirs: &[PathBuf]) -> Vec<ModelDef> {
                 // textures/ klasorundeki doku gomulu dokunun yerine gecer
                 if let Some(png) = external_texture(&path, &name, &bytes, m.png.is_some()) {
                     m.png = Some(png);
+                    m.tint = None;
                 }
                 if name == PLAYER_NAME {
-                    (m.default_texture, m.old_palette) = m.png.as_deref().map_or((false, false), default_player_texture);
+                    m.old_palette = m.png.as_deref().is_some_and(is_old_palette);
                 }
                 out.push(m)
             }
@@ -636,6 +655,21 @@ mod tests {
         assert!(m.tris.iter().flatten().all(|(p, uv)| p.is_finite() && uv.is_finite()));
     }
 
+    /// Oyunun canlilari: 25 birim = 1 blok, hareket eden parcalar yerinde
+    #[test]
+    fn repo_creatures_have_expected_size_and_bones() {
+        let legs4 = ["body", "head", "leg_fl", "leg_fr", "leg_bl", "leg_br"];
+        let bird = ["body", "head", "leg_left", "leg_right", "wing_left", "wing_right"];
+        for (name, height, bones) in [("cow", 1.4, legs4), ("sheep", 1.2, legs4), ("chicken", 0.68, bird)] {
+            let m = parse(&repo_model(name), name).unwrap();
+            assert!((m.height() - height).abs() < 1e-3, "{name}: {}", m.height());
+            assert!(m.png.is_some() && m.tint.is_none());
+            for b in bones {
+                assert!(m.part(b).is_some_and(|i| !m.parts[i].tris.is_empty()), "{name}: {b}");
+            }
+        }
+    }
+
     const FACES: &str = r#""faces":{"north":{"uv":[0,0,16,16],"texture":0},"south":{"uv":[0,0,16,16],"texture":0},"east":{"uv":[0,0,16,16],"texture":0},
             "west":{"uv":[0,0,16,16],"texture":0},"up":{"uv":[0,0,16,16],"texture":0},"down":{"uv":[0,0,16,16],"texture":0}}"#;
 
@@ -735,13 +769,13 @@ mod tests {
         let reg = scan(&[dir.clone()]);
         let kol = reg.iter().find(|m| m.name == "kol").unwrap();
         assert_eq!(kol.png.as_deref(), Some(png.as_slice()), "Blockbench doku adi");
-        assert!(reg.iter().find(|m| m.name == "player").unwrap().default_texture, "doku yoksa gomulu");
+        assert!(reg.iter().find(|m| m.name == "player").unwrap().tint.is_some(), "doku yoksa gomulu");
         // textures/player.png gomulu dokunun yerine gecer (oyuncu renkleri artik uygulanmaz)
         std::fs::write(dir.join("textures").join("player.png"), &png).unwrap();
         let reg = scan(&[dir.clone()]);
         let p = reg.iter().find(|m| m.name == "player").unwrap();
         assert_eq!(p.png.as_deref(), Some(png.as_slice()));
-        assert!(!p.default_texture);
+        assert!(p.tint.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -756,8 +790,8 @@ mod tests {
         let reg = scan(&[dir.clone()]);
         let names: Vec<&str> = reg.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, ["cow", "player"], "bozuk dosya atlanir, gomulu model yok");
-        assert!(reg[1].default_texture, "uretilen oyuncu dokusu taninir");
-        assert!(!reg[0].default_texture);
+        assert!(reg[1].tint.is_some(), "oyuncunun renk maskesi");
+        assert!(reg[0].tint.is_none());
         // Silinen model gider
         std::fs::remove_file(dir.join("cow.bbmodel")).unwrap();
         assert_eq!(scan(&[dir.clone()]).iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["player"]);

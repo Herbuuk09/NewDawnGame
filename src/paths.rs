@@ -23,6 +23,8 @@ pub struct LaunchArgs {
     pub direct: bool,
     /// `--embedded`: oyun NewDawn Engine'in icine gomulu (fare oyun alaninda tutulur)
     pub embedded: bool,
+    /// `--panel <port>`: goruntu ve girdi yerel bir web sayfasinda (bkz. panel.rs)
+    pub panel: Option<u16>,
 }
 
 /// `--bench <sn> --bench-out <dosya> [--bench-view N] [--bench-lod N] [--bench-quality 0..2]
@@ -144,6 +146,7 @@ pub fn launch_args() -> &'static LaunchArgs {
                 "--fullscreen" => a.fullscreen = true,
                 "--direct" => a.direct = true,
                 "--embedded" => a.embedded = true,
+                "--panel" => a.panel = it.next().and_then(|v| v.parse::<u16>().ok()),
                 "--ram" => a.ram_mb = it.next().and_then(|v| v.parse::<u32>().ok()),
                 "--bench" => bench_secs = it.next().and_then(|v| v.parse::<f32>().ok()),
                 "--bench-out" => {

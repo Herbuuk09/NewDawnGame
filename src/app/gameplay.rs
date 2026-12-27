@@ -136,7 +136,7 @@ impl App {
             self.menus.map.close();
         }
         self.chat.close();
-        set_cursor_grab(false);
+        grab_cursor(false);
         show_mouse(true);
         // AG: olum mesaji ve olum esyalari. Satiri host yazar ve HERKESE (bize
         // de) System olarak gelir: burada ayrica sohbete yazilmaz. Olu bayragi
@@ -184,7 +184,9 @@ impl App {
         // Engine'e gomuluyken ham fare girdisi gelmez: hareket imlecin
         // kaymasindan olculur (bkz. embed_clip.rs)
         let embedded = paths::launch_args().embedded;
-        let delta = if embedded {
+        let delta = if crate::panel::active() {
+            crate::panel::take_look_delta().into()
+        } else if embedded {
             crate::embed_clip::take_look_delta().map_or(Vec2::ZERO, |(x, y)| vec2(x, y))
         } else {
             f.mouse - self.last_mouse
@@ -224,7 +226,7 @@ impl App {
                 bench::BenchShot::Inventory => {
                     if !g.inventory_open {
                         g.inventory_open = true;
-                        set_cursor_grab(false);
+                        grab_cursor(false);
                         show_mouse(true);
                     }
                 }
@@ -420,7 +422,7 @@ impl App {
             if g.inventory_open {
                 g.inventory_open = false;
                 g.return_cursor_item(self.net.session.as_mut());
-                set_cursor_grab(!self.chat.open);
+                grab_cursor(!self.chat.open);
                 show_mouse(self.chat.open);
             }
         }

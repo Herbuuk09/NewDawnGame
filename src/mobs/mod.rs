@@ -10,7 +10,7 @@ use crate::world::World;
 use macroquad::prelude::*;
 use std::collections::HashMap;
 
-mod ai;
+pub mod ai;
 pub mod builtin;
 pub mod models;
 mod render;

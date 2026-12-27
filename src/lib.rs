@@ -18,6 +18,7 @@ pub mod mobs;
 pub mod mods;
 pub mod multiplayer;
 pub mod nat;
+pub mod panel;
 pub mod particles;
 pub mod paths;
 pub mod player;

@@ -44,12 +44,15 @@ fn root_matrix(m: &Mob) -> Mat4 {
     root
 }
 
-/// Dort bacagin pozu: kalcadan doner, capraz ciftler birlikte sallanir
-/// (on-sol ile arka-sag ayni yone). +X hayvanin solu, +Z onu.
+/// Bacaklarin pozu: kalcadan doner, dort ayaklilarda capraz ciftler birlikte
+/// sallanir (on-sol ile arka-sag ayni yone). Iki ayaklilar: leg_left /
+/// leg_right; kanatlar (wing_*) yururken hafif acilir. +X hayvanin solu, +Z onu.
 fn leg_pose(name: &str, swing: f32) -> Option<Mat4> {
     let s = match name {
-        "leg_fl" | "leg_br" => swing,
-        "leg_fr" | "leg_bl" => -swing,
+        "leg_fl" | "leg_br" | "leg_left" => swing,
+        "leg_fr" | "leg_bl" | "leg_right" => -swing,
+        "wing_left" => return Some(Mat4::from_rotation_z(swing.abs() * 0.6)),
+        "wing_right" => return Some(Mat4::from_rotation_z(-swing.abs() * 0.6)),
         _ => return None,
     };
     Some(Mat4::from_rotation_x(s))
@@ -65,7 +68,7 @@ fn draw_mob(batch: &mut CubeBatch, m: &Mob) {
         MobKind::Cow => models::index_in(&reg, models::COW_NAME),
         MobKind::Sheep => models::index_in(&reg, models::SHEEP_NAME),
         MobKind::Custom(i) => {
-            models::add_model_posed(batch, i, &root, |_| None, red, 1.0, None);
+            models::add_model_posed(batch, i, &root, |n| leg_pose(n, swing), red, 1.0, None);
             return;
         }
     };

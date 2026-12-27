@@ -22,6 +22,7 @@ pub static AmdPowerXpressRequestHighPerformance: u32 = 1;
 // ======================= PENCERE =======================
 fn window_conf() -> Conf {
     install_crash_logger();
+    new_dawn::panel::before_window();
     let s = Settings::load();
     Conf {
         window_title: "New Dawn".to_owned(),
@@ -52,6 +53,7 @@ fn window_conf() -> Conf {
 async fn main() {
     gl_set_drawcall_buffer_capacity(MAX_DRAW_VERTICES, MAX_DRAW_INDICES);
     enable_precise_sleep();
+    new_dawn::panel::start();
     // Pencere kapatilinca hemen cikma: once dunya kaydedilsin (bkz. handle_quit_request)
     prevent_quit();
     let mut app = App::new().await;
@@ -61,7 +63,8 @@ async fn main() {
         }
         next_frame().await;
         // FPS siniri
-        wait_for_frame_cap(app.last_frame, app.settings.fps_limit);
+        let cap = if new_dawn::panel::active() { new_dawn::panel::FPS } else { app.settings.fps_limit };
+        wait_for_frame_cap(app.last_frame, cap);
         app.last_frame = Instant::now();
     }
     app.settings.flush_save();

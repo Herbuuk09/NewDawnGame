@@ -409,7 +409,7 @@ impl App {
         let open_screen = |g: &mut Game| {
             g.inventory_open = true;
             g.breaking = None;
-            set_cursor_grab(false);
+            grab_cursor(false);
             show_mouse(true);
         };
         match id {

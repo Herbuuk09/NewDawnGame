@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "New Dawn",
+      "runtimeExecutable": "cargo",
+      "runtimeArgs": ["run", "--profile", "panel", "--bin", "new_dawn", "--", "--panel", "5180"],
+      "port": 5180
+    }
+  ]
+}
