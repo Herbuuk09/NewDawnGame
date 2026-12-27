@@ -24,22 +24,44 @@ pub struct SkyLight {
     pub scatter: f32,
 }
 
-/// Kalite ayarinin (harita boyu, kapsadigi yaricap (blok), ornek sayisi)
-fn quality(level: usize) -> (u32, f32, f32) {
+/// Iki harita yan yana ayni dokuda: 0 uzak (genis), 1 yakin (keskin)
+pub const CASCADES: usize = 2;
+
+/// Kalite ayarinin (bir haritanin boyu, uzak ve yakin yaricap (blok), ornek sayisi)
+fn quality(level: usize) -> (u32, f32, f32, f32) {
     match level {
-        2 => (3072, 104.0, 20.0),
-        _ => (1536, 64.0, 10.0),
+        2 => (2560, 128.0, 28.0, 20.0),
+        _ => (1536, 80.0, 24.0, 10.0),
     }
 }
 
 /// Bu karenin golge bilgisi (shader'lara gider)
 #[derive(Clone, Copy)]
 pub struct ShadowFrame {
-    /// Cizim kokune gore konum -> golge haritasi (-1..1)
+    /// Cizim kokune gore konum -> uzak golge haritasi (-1..1)
     pub matrix: Mat4,
+    /// Yakin harita = uzak * x + yz; w: yaricapi (blok)
+    pub near: Vec4,
     /// [1 / harita boyu, yaricap, ornek sayisi, yari derinlik]
     pub params: Vec4,
     pub texture: miniquad::TextureId,
+}
+
+impl ShadowFrame {
+    /// `i` numarali haritanin matrisi
+    pub fn cascade(&self, i: usize) -> Mat4 {
+        if i == 0 {
+            return self.matrix;
+        }
+        let n = self.near;
+        Mat4::from_translation(vec3(n.y, n.z, 0.0)) * Mat4::from_scale(vec3(n.x, n.x, 1.0)) * self.matrix
+    }
+
+    /// `i` numarali haritanin dokudaki yeri (piksel)
+    pub fn viewport(&self, i: usize) -> (i32, i32, i32, i32) {
+        let size = (1.0 / self.params.x).round() as i32;
+        (size * i as i32, 0, size, size)
+    }
 }
 
 pub struct ShadowMap {
@@ -78,12 +100,12 @@ impl ShadowMap {
 
     /// Golgesiz kare (butun etkiler kapali)
     pub fn disabled(&self) -> ShadowFrame {
-        ShadowFrame { matrix: Mat4::IDENTITY, params: vec4(1.0, 1.0, 0.0, SHADOW_DEPTH), texture: self.white }
+        ShadowFrame { matrix: Mat4::IDENTITY, near: vec4(1.0, 0.0, 0.0, 1.0), params: vec4(1.0, 1.0, 0.0, SHADOW_DEPTH), texture: self.white }
     }
 
     /// Haritayi (gerekirse) kurar, temizler ve bu karenin matrisini dondurur
-    pub fn begin(&mut self, level: usize, dir: Vec3, camera: Vec3, front: Vec3, rel: Vec3) -> Option<ShadowFrame> {
-        let (size, radius, taps) = quality(level);
+    pub fn begin(&mut self, level: usize, dir: Vec3, camera: Vec3, rel: Vec3) -> Option<ShadowFrame> {
+        let (size, radius, near_radius, taps) = quality(level);
         if self.size != size && !self.failed {
             self.release();
             self.create(size);
@@ -96,10 +118,14 @@ impl ShadowMap {
             miniquad::PassAction::Clear { color: Some((0.0, 0.0, 0.0, 0.0)), depth: Some(1.0), stencil: None },
         );
         gl.quad_context.end_render_pass();
-        // Harita biraz ileriye kayar: arkadaki alan az, ondeki cok ise yarar
-        let ahead = vec3(front.x, 0.0, front.z).normalize_or_zero() * radius * 0.45;
+        // Haritalar kameranin cevresinde ortali: kafa cevirmek isigi degistirmez
+        let matrix = light_matrix(dir, camera, rel, radius, size);
+        let close = light_matrix(dir, camera, rel, near_radius, size);
+        let k = radius / near_radius;
+        let near = vec4(k, close.w_axis.x - matrix.w_axis.x * k, close.w_axis.y - matrix.w_axis.y * k, near_radius);
         Some(ShadowFrame {
-            matrix: light_matrix(dir, camera + ahead, rel, radius, size),
+            matrix,
+            near,
             params: vec4(1.0 / size as f32, radius, taps, SHADOW_DEPTH),
             texture,
         })
@@ -109,13 +135,13 @@ impl ShadowMap {
         let ctx = unsafe { get_internal_gl() }.quad_context;
         // macroquad sadece derinlikli gecise cizemez: 1 baytlik renk eki de var
         let color = ctx.new_render_texture(miniquad::TextureParams {
-            width: size,
+            width: size * CASCADES as u32,
             height: size,
             format: miniquad::TextureFormat::Alpha,
             ..Default::default()
         });
         let depth = ctx.new_render_texture(miniquad::TextureParams {
-            width: size,
+            width: size * CASCADES as u32,
             height: size,
             format: miniquad::TextureFormat::Depth32,
             min_filter: miniquad::FilterMode::Nearest,
@@ -137,13 +163,19 @@ impl ShadowMap {
 
 /// Isigin dik (ortografik) matrisi. Merkez, dunya eksenine sabit bir texel
 /// izgarasina oturur: kamera yururken golge kenarlari titremez. Mutlak
-/// koordinatlar 64 bit (milyonlarda da izgara tam).
+/// koordinatlar 64 bit (milyonlarda da izgara tam). Izgara kameraya yakin sabit
+/// bir noktadan baslar: Gunes donerken golge kenarlari uzaktaki dunya
+/// kokenine gore savrulup titremez, yavasca kayar.
 fn light_matrix(dir: Vec3, center: Vec3, rel: Vec3, radius: f32, size: u32) -> Mat4 {
     let right = dir.cross(Vec3::Z).normalize();
     let up = right.cross(dir).normalize();
     let texel = (2.0 * radius / size as f32) as f64;
     let dot = |a: Vec3, b: Vec3| a.x as f64 * b.x as f64 + a.y as f64 * b.y as f64 + a.z as f64 * b.z as f64;
-    let snapped = |axis: Vec3| (((dot(axis, center) / texel).round() * texel) - dot(axis, rel)) as f32;
+    let anchor = (center / 32.0).round() * 32.0;
+    let snapped = |axis: Vec3| {
+        let from = dot(axis, anchor);
+        (((dot(axis, center) - from) / texel).round() * texel + from - dot(axis, rel)) as f32
+    };
     let (cr, cu) = (snapped(right), snapped(up));
     let cl = (dot(dir, center) - dot(dir, rel)) as f32;
     let (k, d) = (1.0 / radius, 1.0 / SHADOW_DEPTH);
@@ -156,8 +188,9 @@ fn light_matrix(dir: Vec3, center: Vec3, rel: Vec3, radius: f32, size: u32) -> M
     )
 }
 
-/// Varliklari golge haritasina cizen macroquad kamerasi
-pub struct ShadowCamera(pub Mat4);
+/// Varliklari golge haritasina cizen macroquad kamerasi: matris ve haritanin
+/// dokudaki yeri
+pub struct ShadowCamera(pub Mat4, pub (i32, i32, i32, i32));
 
 impl Camera for ShadowCamera {
     fn matrix(&self) -> Mat4 {
@@ -170,7 +203,7 @@ impl Camera for ShadowCamera {
         None
     }
     fn viewport(&self) -> Option<(i32, i32, i32, i32)> {
-        None
+        Some(self.1)
     }
 }
 

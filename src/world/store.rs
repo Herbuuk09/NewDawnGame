@@ -282,9 +282,9 @@ impl World {
         }
     }
 
-    /// Blogun yonunu ayarlar (0: donmemis). Chunk yeniden mesh'lenir.
+    /// Blogun yonunu ayarlar (0: donmemis; 4 yalnizca duvar mesalesi, bkz.
+    /// physics::torch_wall). Chunk yeniden mesh'lenir.
     pub fn set_facing(&mut self, x: i32, y: i32, z: i32, rot: u8) {
-        let rot = rot % 4;
         if self.facing_of(x, y, z) == rot {
             return;
         }
@@ -306,7 +306,7 @@ impl World {
     /// Yonu saklar / siler; mesh'e dokunmaz (kayit yuklenirken)
     pub fn store_facing(&mut self, x: i32, y: i32, z: i32, rot: u8) {
         let key = (x.div_euclid(16), z.div_euclid(16));
-        if rot % 4 == 0 {
+        if rot == 0 || rot > crate::protocol::MAX_FACING {
             if let Some(m) = self.facing.get_mut(&key) {
                 m.remove(&(x, y, z));
                 if m.is_empty() {
@@ -314,7 +314,7 @@ impl World {
                 }
             }
         } else {
-            self.facing.entry(key).or_default().insert((x, y, z), rot % 4);
+            self.facing.entry(key).or_default().insert((x, y, z), rot);
         }
     }
 

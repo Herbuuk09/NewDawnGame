@@ -92,6 +92,33 @@ pub fn sky_color(hour: f32) -> Color {
     )
 }
 
+/// Gokyuzunun `dir` yonundeki rengi (`sun`: Gunes'in yonu). Gunes ufka
+/// yakinken onun tarafi turuncu, karsi (Ay) tarafi mavimsi gece; arada
+/// mora calan yumusak gecis.
+pub fn sky_color_at(hour: f32, dir: Vec3, sun: Vec3) -> Color {
+    let smooth = |a: f32, b: f32, v: f32| {
+        let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let up = dir.y.max(0.0);
+    let low = (1.0 - up).powi(3);
+    // Gunes'in bulundugu yan: 1 tam o taraf, 0 karsi taraf
+    let side = vec2(dir.x, dir.z).dot(vec2(sun.x, sun.z).normalize_or_zero()) * 0.5 + 0.5;
+    let dusk = 1.0 - smooth(0.08, 0.42, sun.y.abs());
+    // Alacakaranlikta Ay tarafi once kararir, Gunes tarafi sonra
+    let l = (daylight(hour) + dusk * (side - 0.70) * 0.62).clamp(0.0, 1.0);
+    let night = vec3(0.012, 0.020, 0.065).lerp(vec3(0.030, 0.048, 0.125), low);
+    let day = vec3(0.27, 0.56, 0.95).lerp(vec3(0.56, 0.79, 1.0), low);
+    let mut c = night.lerp(day, l);
+    // Ay tarafinda ufka dogru lacivert aydinlik
+    c += vec3(0.03, 0.07, 0.17) * dusk * (1.0 - side) * (0.4 + 0.6 * low);
+    // Gunes tarafi: ufukta turuncu, yukari ve yanlara dogru pembe / mor
+    let warm = dusk * smooth(0.35, 1.0, side);
+    c = c.lerp(vec3(0.62, 0.34, 0.50), dusk * smooth(0.2, 0.75, side) * low * 0.55);
+    c = c.lerp(vec3(1.0, 0.50, 0.18), warm * (1.0 - up).powi(6) * 0.92);
+    Color::new(c.x.min(1.0), c.y.min(1.0), c.z.min(1.0), 1.0)
+}
+
 /// Dunyanin uzerine cizilen gece karartmasi (0 gunduz, ~0.6 gece yarisi)
 pub fn darkness(hour: f32) -> f32 {
     (1.0 - daylight(hour)) * 0.6
@@ -136,6 +163,21 @@ pub fn parse_time_arg(arg: &str) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dusk_is_orange_at_the_sun_and_blue_at_the_moon() {
+        for hour in [9.6, 10.0, 10.4, 19.8, 0.2] {
+            let a = (hour - 5.0) / HOURS_PER_DAY * std::f32::consts::TAU;
+            let sun = vec3(a.sin(), a.cos(), 0.18).normalize();
+            let s = sky_color_at(hour, vec3(sun.x.signum(), 0.02, 0.0).normalize(), sun);
+            let m = sky_color_at(hour, vec3(-sun.x.signum(), 0.02, 0.0).normalize(), sun);
+            assert!(s.r > s.b * 1.8 && s.r > 0.6, "{hour}: Gunes tarafi {s:?}");
+            assert!(m.b > m.r * 1.3 && m.b < 0.65, "{hour}: Ay tarafi {m:?}");
+        }
+        // Oglen her yer mavi
+        let c = sky_color_at(5.0, Vec3::X, vec3(0.0, 1.0, 0.18).normalize());
+        assert!(c.b > c.r && c.b > 0.9);
+    }
 
     #[test]
     fn time_commands() {

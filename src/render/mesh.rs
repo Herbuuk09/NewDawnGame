@@ -6,6 +6,9 @@ use macroquad::prelude::*;
 #[allow(unused_imports)]
 use super::*;
 
+/// Vertex'teki en parlak isik: 15 seviye, ceyrek adimlarla (kose ortalamasi)
+pub const VERTEX_LIGHT: u8 = 60;
+
 /// Mesh uretimindeki vertex (sadece iscide / testlerde, GPU'ya bu gitmez):
 /// dunya koordinati, `tex` = [u + 128, v + 128, atlas sutunu, atlas satiri] ve
 /// golge. UV'ler tam sayidir (birlestirilmis yuzde doku blok basina tekrar eder)
@@ -15,7 +18,7 @@ pub struct MeshVertex {
     pub pos: [f32; 3],
     pub tex: [u8; 4],
     pub color: [u8; 4],
-    /// Isik: [gokyuzu 0..15, blok 0..15] (bkz. world::light)
+    /// Isik: [gokyuzu, blok], 0..VERTEX_LIGHT (bkz. world::light)
     pub light: [u8; 2],
 }
 
@@ -27,7 +30,7 @@ impl MeshVertex {
             tex: [enc(uv[0]), enc(uv[1]), 0, 0],
             color: [shade, shade, shade, 255],
             // Varsayilan: acik gokyuzu (uzak / LOD arazi)
-            light: [15, 0],
+            light: [VERTEX_LIGHT, 0],
         }
     }
 }
@@ -48,7 +51,7 @@ impl MeshVertex {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ChunkVertex {
     pub packed: [u16; 4],
-    /// Isik: [gokyuzu, blok, malzeme, 0] (isik 0..15; malzeme: `translucency`).
+    /// Isik: [gokyuzu, blok, malzeme, 0] (isik 0..60; malzeme: `translucency`).
     /// Shader'da `light` niteligi.
     pub light: [u8; 4],
 }
@@ -88,7 +91,7 @@ impl ChunkVertex {
         debug_assert!(cell[0] < 32 && cell[1] < 32, "atlas hucresi 5 bite sigmiyor");
         let (col, row) = ((cell[0] & 31) as u32, (cell[1] & 31) as u32);
         ChunkVertex {
-            light: [v.light[0].min(15), v.light[1].min(15), 0, 0],
+            light: [v.light[0].min(VERTEX_LIGHT), v.light[1].min(VERTEX_LIGHT), 0, 0],
             packed: [
                 (q(v.pos[0], origin[0]) | shade << 11 | (water as u32) << 13) as u16,
                 (q(v.pos[1] + lift, origin[1]) | col << 11) as u16,

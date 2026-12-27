@@ -130,6 +130,13 @@ pub mod tips {
     pub const ACES: &str = "ACES Filmic Tone Mapping: parlak yerler patlamaz, renkler film gibi yumuşak geçişli ve kontrastlı görünür.";
     pub const BLOOM: &str = "Bloom: meşale alevinin parlaklığı çevresine taşar, kamera gözünden görünür gibi.";
     pub const GLOW: &str = "Glow: meşalelerin çevresindeki havada sıcak bir ışık halesi oluşur.";
+    pub const AUTO_EXPOSURE: &str = "Auto exposure: ekranda ne kadar ışık olduğu ölçülür, görüntünün parlaklığı ona göre ayarlanır. \
+        Gökyüzüne bakınca kısılır, karanlık bir köşeye bakınca açılır.";
+    pub const EYE_ADAPTATION: &str = "Eye adaptation: parlaklık bir anda değil, gözün alışması gibi yavaşça değişir. Auto exposure açıkken çalışır.";
+    pub const LIGHT_ADAPTATION: &str = "Light adaptation: karanlıktan aydınlığa çıkınca gözün bir an kamaşır, sonra toparlar. \
+        Eye adaptation açıkken çalışır.";
+    pub const DARK_ADAPTATION: &str = "Dark adaptation: karanlığa girince önce az görürsün; gözün yaklaşık 20 saniyede alışır, renkler solar. \
+        Eye adaptation açıkken çalışır.";
     /// Her tus ipucunun sonuna eklenir
     pub const BINDING_HOW: &str = " Değiştirmek için tıkla, sonra yeni tuşa bas (ESC atanamaz).";
 
@@ -141,6 +148,7 @@ pub mod tips {
             GRAPHICS_QUALITY, ANTI_ALIASING, MIPMAP, VSYNC, CULLING_TAB, FRUSTUM, BACKFACE, OCCLUSION, CHUNK_LOADING,
             PARTICLES, LEAF_QUALITY, WATER_QUALITY, FOV, FONT, PACK, BINDING_HOW, VOICE_VOLUME,
             MIC_SENSITIVITY, VIGNETTE, SHADOWS, AMBIENT_OCCLUSION, VOLUMETRIC, SUBSURFACE, ACES, BLOOM, GLOW,
+            AUTO_EXPOSURE, EYE_ADAPTATION, LIGHT_ADAPTATION, DARK_ADAPTATION,
         ];
         v.extend(BINDINGS);
         v
@@ -320,7 +328,7 @@ mod tests {
     #[test]
     fn every_tooltip_is_non_empty_and_renderable() {
         let all = tips::all();
-        assert_eq!(all.len(), 42);
+        assert_eq!(all.len(), 46);
         for tip in all {
             assert!(!tip.trim().is_empty());
             // Her harf oyun fontunda olmali (yoksa kutu cizilir)

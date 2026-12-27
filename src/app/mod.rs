@@ -111,6 +111,8 @@ pub struct Game {
     /// Karakter govdesinin yonu: bakis yonunu gecikmeli izler (kafa 45 dereceye
     /// kadar govdeden bagimsiz doner). Sadece cizim icin, aga gonderilmez.
     pub body_yaw: f32,
+    /// Ucuncu sahis kamerasinin izledigi nokta (bkz. draw::follow_eye)
+    pub camera_eye: Vec3,
     /// Secili hizli erisim yuvasi
     pub selected: usize,
     /// Secili esyanin adinin gorunme suresi
@@ -187,6 +189,7 @@ impl Game {
             swing_seq: 0,
             camera_view: CameraView::FirstPerson,
             body_yaw: 0.0,
+            camera_eye: Vec3::ZERO,
             selected: 0,
             name_timer: 0.0,
             seed_label: String::new(),
@@ -413,6 +416,8 @@ pub struct Gfx {
     pub exposure: f32,
     /// Mesale halelerinin yumusak gorunurlugu
     pub flame_fade: super::app::sky::FlameFade,
+    /// Kameranin gokyuzunu gormesi 0..1 (yumusatilmis): kapali yerde huzme yok
+    pub sky_open: f32,
     pub view_proj: Mat4,
     pub render_stats: RenderStats,
     pub diagnostics: Diagnostics,
@@ -538,6 +543,7 @@ impl App {
             post_frame: None,
             exposure: 0.0,
             flame_fade: Default::default(),
+            sky_open: 0.0,
             view_proj: Mat4::IDENTITY,
             render_stats: RenderStats::default(),
             diagnostics: Diagnostics::new(),

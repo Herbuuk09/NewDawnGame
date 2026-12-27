@@ -32,6 +32,7 @@ pub mod scripting;
 pub mod settings;
 pub mod blocks;
 pub mod character;
+mod held_shapes;
 pub mod chat;
 pub mod daytime;
 pub mod survival;

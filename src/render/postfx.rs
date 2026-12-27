@@ -2,6 +2,8 @@
 //! golgelemesi (ambient occlusion), volumetrik isik ve mesale halesi (glow);
 //! alevlerden bloom -> birlestirme + ACES
 //! Filmic ton esleme -> ekrana giden 8 bit doku.
+//! Otomatik pozlama ve goz uyumu 1x1'lik bir dokuda, tamamen GPU'da hesaplanir
+//! (islemci goruntuyu geri okumaz, kare beklemez).
 use super::{pass_complete, ShadowFrame, SkyLight};
 use macroquad::miniquad;
 use macroquad::prelude::*;
@@ -32,7 +34,7 @@ uniform vec4 Size;   // tam cozunurluk (piksel), 1 / tam cozunurluk
 uniform vec4 Flames[16]; // alevler (cizim kokune gore); w: guc
 
 const float AO_RADIUS = 1.1;
-const float RAY_LENGTH = 90.0;
+const float RAY_LENGTH = 72.0;
 
 // El, derinligin ilk %5'ine sikistirilir (character::draw_first_person_hand)
 const float HAND_DEPTH = 0.0501;
@@ -88,13 +90,16 @@ float light_shafts(vec3 dir, float len, float noise) {
     for (int i = 0; i < 28; i++) {
         vec3 s = p0 + dp * (limit * (float(i) + noise) / 28.0);
         vec2 e = abs(s.xy - 0.5);
-        lit += max(e.x, e.y) > 0.495 ? 1.0 : step(s.z - 0.0004, texture2D(ShadowMap, s.xy).r);
+        // Haritanin disi bilinmez: isik sayilmaz (kapali yere huzme sizmasin)
+        if (max(e.x, e.y) < 0.495) lit += step(s.z - 0.0004, texture2D(ShadowMap, vec2(s.x * 0.5, s.y)).r);
     }
     float amount = lit / 28.0 * limit / RAY_LENGTH;
-    // Isiga dogru bakinca guclu (Henyey-Greenstein, g = 0.7), yandan hafif
+    // Isik kaynaktan gelir: ona dogru guclu (Henyey-Greenstein, g = 0.7), yanlarda yok denecek kadar
     float c = dot(dir, Sun.xyz);
     float phase = 0.51 / pow(max(1.49 - 1.4 * c, 0.02), 1.5) / 5.6;
-    return amount * (0.05 + phase);
+    // Kaynagin tam onunde patlayip onu ortmesin: en cok ~0.4
+    phase = max(phase - 0.02, 0.0);
+    return amount * phase / (1.0 + phase * 2.2);
 }
 
 // Alevlerin havada biraktigi isik: 1 / (r^2 + e) yogunlugunun bakis isini
@@ -180,6 +185,78 @@ const BLOOM_LEVELS: usize = 6;
 /// Halesi cizilen en fazla mesale (Flames dizisi)
 pub const MAX_FLAMES: usize = 16;
 
+/// Otomatik pozlama + goz uyumu. 1x1 hedefe cizilir: sahnenin (ortasi agir
+/// basan) ortalama parlakligini olcer, onceki karenin durumundan yeni duruma
+/// yaklasir. Cikis: rg = pozlama (log2), ba = karanliga alisma (0..1). Yari
+/// hassasiyetli sayi kucuk adimlari yutar; her deger kaba + ince iki parca.
+const ADAPT_FRAGMENT: &str = r#"#version 100
+precision highp float;
+varying highp vec2 uv;
+uniform sampler2D Scene;
+uniform sampler2D Previous;
+uniform vec4 Eye;  // gecen sure (sn), bastan basla, goz uyumu, isiga alisma
+uniform vec4 Dark; // karanliga alisma
+
+// Gunduz manzarasinin olagan (dogrusal) parlakligi: pozlama burada 1.1
+const float DAY_LUMA = 0.10;
+// Parlaklik farkinin ne kadari telafi edilir (1 olsa gece gunduz gibi olurdu)
+const float COMPENSATE = 0.55;
+
+vec2 split(float v) {
+    float hi = floor(v * 64.0) / 64.0;
+    return vec2(hi, v - hi);
+}
+float toward(float from, float to, float rate) {
+    return from + (to - from) * (1.0 - exp(-rate * Eye.x));
+}
+
+void main() {
+    float sum = 0.0;
+    float total = 0.0;
+    for (int y = 0; y < 36; y++) {
+        for (int x = 0; x < 64; x++) {
+            vec2 t = (vec2(float(x), float(y)) + 0.5) / vec2(64.0, 36.0);
+            vec3 c = clamp(texture2D(Scene, t).rgb, 0.0, 2.0);
+            float luma = dot(pow(c, vec3(2.2)), vec3(0.2126, 0.7152, 0.0722));
+            vec2 e = t - 0.5;
+            float w = 0.25 + exp(-7.0 * dot(e, e));
+            sum += w * log2(luma + 0.0002);
+            total += w;
+        }
+    }
+    // Gozun ulasmak istedigi pozlama (log2; +1 = iki kat aydinlik)
+    float want = clamp(0.1375 - COMPENSATE * (sum / total - log2(DAY_LUMA)), -1.3, 3.8);
+
+    vec4 p = texture2D(Previous, vec2(0.5));
+    float exposure = p.r + p.g;
+    float rods = p.b + p.a;
+    bool first = Eye.y > 0.5;
+
+    // Karanliga alisma: gozbebegi hemen acilir ama ancak bir yere kadar;
+    // kalanini yavas yavas duyarlilasan cubuk hucreler verir (~20 sn). Isik
+    // gorunce bu duyarlilik hemen kaybolur.
+    if (Dark.x > 0.5) {
+        float need = smoothstep(0.9, 2.6, want);
+        rods = first ? need : toward(rods, need, need > rods ? 0.11 : 1.6);
+        float quick = min(want, 0.6 + max(want - 0.6, 0.0) * 0.2);
+        want = quick + rods * (want - quick + 0.35 * need);
+    } else {
+        rods = 0.0;
+    }
+
+    if (first || Eye.z < 0.5) {
+        exposure = want;
+    } else if (want < exposure) {
+        // Isiga alisma: aydinliga cikinca goz bir an kamasir, once hizla
+        // sonra yavasca toparlar
+        float over = exposure - want;
+        exposure = toward(exposure, want, Eye.w > 0.5 ? 0.55 + 0.9 * smoothstep(1.0, 2.6, over) : 2.0);
+    } else {
+        exposure = toward(exposure, want, 2.0);
+    }
+    gl_FragColor = vec4(split(exposure), split(rods));
+}"#;
+
 const COMPOSITE_FRAGMENT: &str = r#"#version 100
 precision highp float;
 varying highp vec2 uv;
@@ -187,10 +264,12 @@ uniform sampler2D Scene;
 uniform sampler2D Depth;
 uniform sampler2D Gather;
 uniform sampler2D Bloom;
+uniform sampler2D Adapted;
 uniform vec4 Half;   // yarim cozunurluk (piksel), 1 / yarim cozunurluk
 uniform vec4 Clip;   // yakin, uzak, yarim gecis hazir, ACES acik
 uniform vec4 Shafts; // havadaki isigin rengi (dogrusal); w: pozlama
 uniform vec4 Glow;   // mesale halesinin rengi (dogrusal); w: bloom gucu
+uniform vec4 Eye;    // otomatik pozlama acik
 
 const float HAND_DEPTH = 0.0501;
 
@@ -209,11 +288,25 @@ vec3 aces(vec3 c) {
 }
 
 void main() {
+    float exposure = Shafts.w;
+    float rods = 0.0;
+    if (Eye.x > 0.5) {
+        vec4 a = texture2D(Adapted, vec2(0.5));
+        exposure = exp2(a.r + a.g);
+        rods = a.b + a.a;
+        // ACES'siz egri daha aydinlik: gunduz ayni parlaklikta kalsin
+        if (Clip.w < 0.5) exposure /= 1.1;
+    }
+    // Karanliga alisan goz (yuksek pozlama) haleyi patlatmasin
+    float flame = pow(max(exposure, 0.1), -0.6);
     // Doku ve isik degerleri ekran (gama) uzayinda: once dogrusala
     vec3 c = max(texture2D(Scene, uv).rgb, 0.0);
     // Alevler bloom'a isaret olsun diye cok parlak cizilir: ekranda 2'ye iner
-    c *= 2.0 / max(max(c.r, max(c.g, c.b)), 2.0);
+    // (karanliga alisan gozde daha da az: rengi beyaza patlamasin)
+    float peak = max(c.r, max(c.g, c.b));
+    if (peak > 2.0) c *= 2.0 * min(pow(flame, 0.6), 1.0) / peak;
     c = pow(c, vec3(2.2));
+    float raw = dot(c, vec3(0.2126, 0.7152, 0.0722));
     if (Clip.z > 0.5) {
         float d = texture2D(Depth, uv).r;
         float z = d < HAND_DEPTH ? 0.0 : min(Clip.x * Clip.y / (Clip.y - d * (Clip.y - Clip.x)), 60000.0);
@@ -230,11 +323,19 @@ void main() {
             }
         }
         sum /= total;
-        c = c * pow(sum.x, 1.6) + Shafts.rgb * sum.y + Glow.rgb * sum.z;
+        c *= pow(sum.x, 1.6);
+        // Parlak yere (Gunes'in kendisi) eklenen pus onu soldurmasin
+        c += Shafts.rgb * sum.y * (1.0 - 0.95 * clamp(c, 0.0, 1.0)) + Glow.rgb * sum.z * flame;
     }
-    if (Glow.w > 0.0) c += texture2D(Bloom, uv).rgb * Glow.w;
+    if (Glow.w > 0.0) c += texture2D(Bloom, uv).rgb * Glow.w * flame;
+    c *= exposure;
+    if (rods > 0.0) {
+        // Cubuk hucreler renk gormez: alisilan karanligin en los yerleri
+        // solar, hafif maviye kayar. Aydinlik yerler rengini korur.
+        float dim = rods * 0.85 * (1.0 - smoothstep(0.003, 0.05, raw));
+        c = mix(c, dot(c, vec3(0.12, 0.60, 0.28)) * vec3(0.84, 0.98, 1.22), dim);
+    }
     if (Clip.w > 0.5) {
-        c *= Shafts.w;
         // ACES'in en koyu ucu siyaha ezilir: gece agaclar secilsin diye orada
         // dogrusal kalir (0.06 civarinda iki egri ayni degerde bulusur)
         float dark = smoothstep(0.0, 0.06, dot(c, vec3(0.2126, 0.7152, 0.0722)));
@@ -259,11 +360,19 @@ pub struct PostSettings {
     pub bloom: bool,
     /// Mesalelerin cevresinde havada isik halesi
     pub glow: bool,
+    /// Otomatik pozlama: parlaklik ekranda gorunenden olculur
+    pub auto_exposure: bool,
+    /// Pozlama aninda degil, goz gibi zamanla degisir
+    pub eye_adaptation: bool,
+    /// Aydinliga cikinca kisa bir kamasma
+    pub light_adaptation: bool,
+    /// Karanlikta goz yavas yavas daha iyi gorur, renkler solar
+    pub dark_adaptation: bool,
 }
 
 impl PostSettings {
     pub fn any(&self) -> bool {
-        self.ao || self.volumetric || self.aces || self.bloom || self.glow
+        self.ao || self.volumetric || self.aces || self.bloom || self.glow || self.auto_exposure
     }
 }
 
@@ -273,8 +382,12 @@ pub struct PostFrame {
     pub camera: Camera3D,
     pub shadow: ShadowFrame,
     pub sky: SkyLight,
-    /// Ton eslemeden onceki parlaklik carpani (bkz. `exposure_for`)
+    /// Kameranin gokyuzunu gormesi 0..1: kapali yerde huzme yok
+    pub open: f32,
+    /// Otomatik pozlama kapaliyken parlaklik carpani (bkz. `exposure_for`)
     pub exposure: f32,
+    /// Gecen sure (sn)
+    pub dt: f32,
     /// Gorunen mesaleler (cizim kokune gore, w: guc), en fazla MAX_FLAMES
     pub flames: Vec<Vec4>,
 }
@@ -304,7 +417,19 @@ struct CompositeUniforms {
     clip: Vec4,
     shafts: Vec4,
     glow: Vec4,
+    eye: Vec4,
 }
+
+/// Goz uyumunun durumu: sirayla yazilan iki 1x1 doku (biri onceki kare)
+struct Adapt {
+    passes: [(miniquad::RenderPass, miniquad::TextureId); 2],
+    current: usize,
+    /// Son hesaplanan karenin zamani (yoksa bastan baslar)
+    last: Option<f64>,
+}
+
+/// Bu kadar ara verilirse (menu, dunya yukleme) goz yeni yere alismis baslar
+const ADAPT_RESTART_SECS: f64 = 1.0;
 
 /// Boyuta bagli hedefler
 struct Targets {
@@ -322,6 +447,9 @@ pub struct PostFx {
     composite: miniquad::Pipeline,
     bloom_down: miniquad::Pipeline,
     bloom_up: miniquad::Pipeline,
+    adapt_pipeline: miniquad::Pipeline,
+    /// Kayan noktali 1x1 hedef desteklenmiyorsa None (eski pozlama kullanilir)
+    adapt: Option<Adapt>,
     quad: miniquad::Bindings,
     targets: Option<Targets>,
 }
@@ -352,6 +480,31 @@ fn pipeline(
     ))
 }
 
+impl Adapt {
+    fn new() -> Option<Self> {
+        let mut passes = Vec::new();
+        for _ in 0..2 {
+            let ctx = unsafe { get_internal_gl() }.quad_context;
+            let texture = ctx.new_render_texture(miniquad::TextureParams {
+                width: 1,
+                height: 1,
+                format: miniquad::TextureFormat::RGBA16F,
+                min_filter: miniquad::FilterMode::Nearest,
+                mag_filter: miniquad::FilterMode::Nearest,
+                ..Default::default()
+            });
+            passes.push((ctx.new_render_pass(texture, None), texture));
+        }
+        if passes.iter().all(|p| pass_complete(p.0).0) {
+            return Some(Adapt { passes: [passes[0], passes[1]], current: 0, last: None });
+        }
+        for (pass, _) in passes {
+            unsafe { get_internal_gl() }.quad_context.delete_render_pass(pass);
+        }
+        None
+    }
+}
+
 impl PostFx {
     /// Shader'lar derlenmezse None (sahne eskisi gibi dogrudan cizilir)
     pub fn new() -> Option<Self> {
@@ -377,8 +530,14 @@ impl PostFx {
         let composite = pipeline(
             ctx,
             COMPOSITE_FRAGMENT,
-            &["Scene", "Depth", "Gather", "Bloom"],
-            vec![U::new("Half", Float4), U::new("Clip", Float4), U::new("Shafts", Float4), U::new("Glow", Float4)],
+            &["Scene", "Depth", "Gather", "Bloom", "Adapted"],
+            vec![
+                U::new("Half", Float4),
+                U::new("Clip", Float4),
+                U::new("Shafts", Float4),
+                U::new("Glow", Float4),
+                U::new("Eye", Float4),
+            ],
             Default::default(),
         )?;
         let bloom_down = pipeline(ctx, BLOOM_DOWN, &["Source"], vec![U::new("Texel", Float4)], Default::default())?;
@@ -393,6 +552,13 @@ impl PostFx {
             &["Source"],
             vec![U::new("Texel", Float4)],
             miniquad::PipelineParams { color_blend: Some(add), ..Default::default() },
+        )?;
+        let adapt_pipeline = pipeline(
+            ctx,
+            ADAPT_FRAGMENT,
+            &["Scene", "Previous"],
+            vec![U::new("Eye", Float4), U::new("Dark", Float4)],
+            Default::default(),
         )?;
         // Ekrani kaplayan tek ucgen
         let vb = ctx.new_buffer(
@@ -410,6 +576,8 @@ impl PostFx {
             composite,
             bloom_down,
             bloom_up,
+            adapt_pipeline,
+            adapt: Adapt::new(),
             quad: miniquad::Bindings { vertex_buffers: vec![vb], index_buffer: ib, images: Vec::new() },
             targets: None,
         })
@@ -486,6 +654,38 @@ impl PostFx {
         self.targets = Some(Targets { size, half, bloom, output, texture: Texture2D::from_miniquad_texture(output_tex) });
     }
 
+    /// Otomatik pozlama ve goz uyumunu bir kare ilerletir; kapaliysa ya da
+    /// desteklenmiyorsa None, yoksa durumun dokusu.
+    fn step_adaptation(&mut self, scene: miniquad::TextureId, frame: &PostFrame) -> Option<miniquad::TextureId> {
+        let s = frame.settings;
+        let state = self.adapt.as_mut()?;
+        if !s.auto_exposure {
+            state.last = None;
+            return None;
+        }
+        let now = get_time();
+        let first = state.last.is_none_or(|t| now - t > ADAPT_RESTART_SECS);
+        state.last = Some(now);
+        let previous = state.passes[state.current].1;
+        state.current = 1 - state.current;
+        let (pass, texture) = state.passes[state.current];
+        let on = |b: bool| b as u8 as f32;
+        // Isiga ve karanliga alisma goz uyumunun parcalari
+        let uniforms = [
+            vec4(frame.dt.clamp(0.0, 0.1), on(first), on(s.eye_adaptation), on(s.light_adaptation)),
+            vec4(on(s.eye_adaptation && s.dark_adaptation), 0.0, 0.0, 0.0),
+        ];
+        let ctx = unsafe { get_internal_gl() }.quad_context;
+        self.quad.images = vec![scene, previous];
+        ctx.begin_pass(Some(pass), miniquad::PassAction::Nothing);
+        ctx.apply_pipeline(&self.adapt_pipeline);
+        ctx.apply_bindings(&self.quad);
+        ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
+        ctx.draw(0, 3, 1);
+        ctx.end_render_pass();
+        Some(texture)
+    }
+
     /// Sahneyi isler; sonuc `texture()`. `depth` yoksa sadece ton esleme.
     pub fn run(
         &mut self,
@@ -495,13 +695,14 @@ impl PostFx {
         frame: &PostFrame,
     ) {
         self.ensure(size);
+        unsafe { get_internal_gl() }.flush();
+        let adapted = self.step_adaptation(scene, frame);
         let Some(t) = self.targets.as_ref() else {
             return;
         };
         let s = frame.settings;
         let cam = &frame.camera;
-        let mut gl = unsafe { get_internal_gl() };
-        gl.flush();
+        let gl = unsafe { get_internal_gl() };
         let ctx = gl.quad_context;
         let inv = |s: (u32, u32)| vec4(s.0 as f32, s.1 as f32, 1.0 / s.0.max(1) as f32, 1.0 / s.1.max(1) as f32);
         let flames = if s.glow { frame.flames.len().min(MAX_FLAMES) } else { 0 };
@@ -558,18 +759,24 @@ impl PostFx {
                 ctx.end_render_pass();
             }
         }
-        let shafts = if s.volumetric { frame.sky.color.powf(2.2) * frame.sky.scatter } else { Vec3::ZERO };
-        let flame_scale = if s.aces { frame.exposure.max(0.1).powf(-0.6) } else { 1.0 };
+        let shafts = if s.volumetric { frame.sky.color.powf(2.2) * frame.sky.scatter * frame.open } else { Vec3::ZERO };
         let uniforms = CompositeUniforms {
             half: inv(t.half.map_or((1, 1), |h| h.2)),
             clip: vec4(cam.z_near, cam.z_far, half.is_some() as u8 as f32, s.aces as u8 as f32),
-            shafts: shafts.extend(frame.exposure),
-            // Karanliga alisan goz (yuksek pozlama) haleyi patlatmasin
-            glow: (vec3(1.0, 0.46, 0.13) * GLOW_STRENGTH * flame_scale).extend(if bloom { BLOOM_STRENGTH * flame_scale } else { 0.0 }),
+            // Ne ACES ne otomatik pozlama: goruntunun parlakligi degismez
+            shafts: shafts.extend(if s.aces { frame.exposure } else { 1.0 }),
+            glow: (vec3(1.0, 0.46, 0.13) * GLOW_STRENGTH).extend(if bloom { BLOOM_STRENGTH } else { 0.0 }),
+            eye: vec4(adapted.is_some() as u8 as f32, 0.0, 0.0, 0.0),
         };
         // Yarim gecis yoksa okunmaz; yine de gecerli bir doku baglanmali
         let gather = half.map_or(frame.shadow.texture, |((_, g, _), _)| g);
-        self.quad.images = vec![scene, depth.unwrap_or(frame.shadow.texture), gather, if bloom { t.bloom[0].1 } else { frame.shadow.texture }];
+        self.quad.images = vec![
+            scene,
+            depth.unwrap_or(frame.shadow.texture),
+            gather,
+            if bloom { t.bloom[0].1 } else { frame.shadow.texture },
+            adapted.unwrap_or(frame.shadow.texture),
+        ];
         ctx.begin_pass(Some(t.output), miniquad::PassAction::Nothing);
         ctx.apply_pipeline(&self.composite);
         ctx.apply_bindings(&self.quad);

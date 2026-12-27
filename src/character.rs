@@ -12,7 +12,7 @@ use super::survival::is_tool_or_item;
 use macroquad::models::{draw_mesh, Mesh, Vertex};
 use macroquad::prelude::*;
 use std::collections::HashMap;
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 // ======================= GORUNUM =======================
 /// Karakterin renkleri
@@ -63,6 +63,40 @@ pub struct Pose {
     pub crawl: bool,
     /// Olu: yere serilme (0 ayakta, 1 yatiyor)
     pub lying: f32,
+    /// Ayaklarin durustaki yerine gore kaymasi (sol, sag; x: sola, y: yukari,
+    /// z: ileri): basan ayak yere sabit kalir. None: bacaklar `walk_phase`ten sallanir.
+    pub feet: Option<[Vec3; 2]>,
+    /// Yururken kalcanin inip kalkmasi (blok; `feet` varken)
+    pub hips: f32,
+}
+
+/// Bir ayak: yerdeyken `at` dunyada sabittir, havadayken `from`dan yeni yerine gider
+#[derive(Clone, Copy, Default)]
+struct Foot {
+    at: Vec2,
+    y: f32,
+    from: Vec2,
+    from_y: f32,
+    /// Havadaysa: (adimin basladigi an, ilerleme), ikisi de 0..1
+    swing: Option<(f32, f32)>,
+}
+
+/// Ayaklarin govde ortasindan yana uzakligi (blok)
+const FOOT_SIDE: f32 = 0.16;
+
+/// Bu hizda (blok / sn) bir adimin boyu (blok): hizlandikca uzar
+fn step_length(speed: f32) -> f32 {
+    (0.45 + 0.17 * speed).clamp(0.55, 1.6)
+}
+
+/// Bir ayagin dongunun ne kadarinda yerde kaldigi: yururken yarisi, kosarken ucte biri
+fn stance_share(speed: f32) -> f32 {
+    0.5 - 0.17 * ((speed - 1.5) / 4.1).clamp(0.0, 1.0)
+}
+
+fn smooth(k: f32) -> f32 {
+    let k = k.clamp(0.0, 1.0);
+    k * k * (3.0 - 2.0 * k)
 }
 
 /// Hareketten yurume animasyonunu cikarir (yerel ve uzak oyuncular icin)
@@ -79,17 +113,24 @@ pub struct Animator {
     /// Havada olma miktari (0..1) ve nefes alma saati (sn)
     pub air: f32,
     pub time: f32,
+    /// Yumusatilmis yatay hiz (blok / sn)
+    pub velocity: Vec2,
+    /// Sol ve sag ayak, yuruyor mu, kalcanin inip kalkmasi (bkz. `step_feet`)
+    feet: [Foot; 2],
+    walking: bool,
+    pub hips: f32,
 }
 
 impl Animator {
     /// Her karede bir kez. `grounded` havadayken bacak sallanmasin diye.
     pub fn update(&mut self, pos: Vec3, grounded: bool, dt: f32) {
         let dt = dt.max(1e-4);
-        let moved = match self.prev {
-            Some(p) => vec2(pos.x - p.x, pos.z - p.z).length(),
-            None => 0.0,
-        };
+        let step = self.prev.map_or(Vec3::ZERO, |p| pos - p);
+        let step = if step.length() / dt > 60.0 { Vec3::ZERO } else { step };
+        let moved = vec2(step.x, step.z).length();
         self.prev = Some(pos);
+        let velocity = vec2(step.x, step.z) / dt;
+        self.velocity += (velocity - self.velocity) * (1.0 - (-dt * 16.0).exp());
         // Isinlanma / yeniden dogma animasyonu bozmasin
         let speed = if moved / dt > 25.0 { 0.0 } else { moved / dt };
         self.speed += (speed - self.speed) * (dt * 12.0).min(1.0);
@@ -98,8 +139,8 @@ impl Animator {
         self.air += (if grounded { 0.0 } else { 1.0 } - self.air) * (dt * 9.0).min(1.0);
         self.time = (self.time + dt) % 3600.0;
         if grounded {
-            // Bir adim ~0.9 blok: bacak dongusu hiza bagli
-            self.phase = (self.phase + moved.min(1.0) * 3.4) % (PI * 2.0);
+            // Adimlar gercekten gidilen yol kadar ilerler: bacaklar hizla eslesir
+            self.phase = (self.phase + moved.min(1.0) * PI / step_length(self.speed)) % TAU;
         }
         if self.swinging {
             self.swing_t += dt / 0.28;
@@ -108,6 +149,98 @@ impl Animator {
                 self.swinging = false;
             }
         }
+    }
+
+    /// Ayaklari yere basar / adim attirir; `update`ten sonra, govde yonu belli
+    /// olunca. Basan ayak dunyada yerinde kalir, govde onun ustunden gecer;
+    /// kalkan ayak inecegi yere gider. Durunca ayaklar tek tek govdenin altina gelir.
+    pub fn step_feet(&mut self, body_yaw: f32, grounded: bool, dt: f32) {
+        let Some(pos) = self.prev else { return };
+        let left = vec2(body_yaw.sin(), -body_yaw.cos());
+        let home = [1.0f32, -1.0].map(|side| vec2(pos.x, pos.z) + left * FOOT_SIDE * side);
+        let speed = self.velocity.length();
+        let dir = self.velocity.normalize_or_zero();
+        let (step, share) = (step_length(self.speed), stance_share(self.speed));
+        let reach = step * share;
+        if !grounded {
+            for (f, home) in self.feet.iter_mut().zip(home) {
+                *f = Foot { at: home + dir * 0.1, ..Default::default() };
+            }
+            self.walking = false;
+            self.hips *= (-dt * 12.0).exp();
+            return;
+        }
+        let walking = speed > if self.walking { 0.35 } else { 0.55 };
+        if walking != self.walking {
+            self.walking = walking;
+            if walking {
+                // Once geride kalan ayak kalkar
+                let behind = |i: usize| (self.feet[i].at - home[i]).dot(dir);
+                let first = if behind(0) <= behind(1) { 0.0 } else { 0.5 };
+                self.phase = (FRAC_PI_2 + (share - first) * TAU).rem_euclid(TAU);
+            }
+            self.feet.iter_mut().for_each(|f| f.swing = None);
+        }
+        for i in 0..2 {
+            let other_up = self.feet[1 - i].swing.is_some();
+            let f = &mut self.feet[i];
+            if (f.at - home[i]).length() > 1.6 {
+                *f = Foot { at: home[i], ..Default::default() }; // isinlandi
+            }
+            // Dongudeki yer: 0 ayak onde yere iner, `share`de arkada kalkar
+            let u = ((self.phase - FRAC_PI_2) / TAU + 0.5 * i as f32).rem_euclid(1.0);
+            if walking && u >= share {
+                let q = (u - share) / (1.0 - share);
+                if f.swing.is_none() {
+                    f.swing = Some((q, 0.0));
+                    (f.from, f.from_y) = (f.at, f.y);
+                }
+                let start = f.swing.map_or(q, |s| s.0);
+                let k = ((q - start) / (1.0 - start).max(1e-3)).clamp(0.0, 1.0);
+                f.swing = Some((start, k));
+                // Ayak inene kadar govdenin gidecegi yol da hesaba katilir
+                let land = home[i] + dir * (reach + (1.0 - u) * 2.0 * step);
+                f.at = f.from.lerp(land, smooth(k));
+                f.y = f.from_y * (1.0 - k) + (k * PI).sin() * (0.08 + 0.035 * self.speed).min(0.26);
+            } else if walking {
+                if f.swing.take().is_some() {
+                    f.at = home[i] + dir * (reach - u * 2.0 * step);
+                }
+                f.y *= (-dt * 25.0).exp();
+                // Sert donuste bacak yetismezse ayak suruklenir
+                f.at = home[i] + (f.at - home[i]).clamp_length_max(0.62);
+            } else {
+                if f.swing.is_none() && !other_up && ((f.at - home[i]).length() > 0.09 || f.y > 0.02) {
+                    f.swing = Some((0.0, 0.0));
+                    (f.from, f.from_y) = (f.at, f.y);
+                }
+                if let Some((start, k)) = f.swing {
+                    let k = (k + dt / 0.2).min(1.0);
+                    f.at = f.from.lerp(home[i], smooth(k));
+                    f.y = f.from_y * (1.0 - k) + (k * PI).sin() * 0.06;
+                    f.swing = (k < 1.0).then_some((start, k));
+                } else {
+                    f.y *= (-dt * 25.0).exp();
+                }
+            }
+        }
+        // Kalca: adim acilinca alcalir; kosarken iki ayak da havadayken yukselir
+        let run = ((0.5 - share) / 0.1).clamp(0.0, 1.0);
+        let beat = (2.0 * (self.phase - FRAC_PI_2 - share * PI)).cos();
+        let want = if walking { -0.15 * reach + beat * (0.015 - 0.045 * run) } else { 0.0 };
+        self.hips += (want - self.hips) * (1.0 - (-dt * 18.0).exp());
+    }
+
+    /// `Pose::feet`: ayaklarin govde eksenindeki kaymasi
+    pub fn feet(&self, body_yaw: f32) -> Option<[Vec3; 2]> {
+        let pos = self.prev?;
+        let (sin, cos) = body_yaw.sin_cos();
+        let (ahead, left) = (vec2(cos, sin), vec2(sin, -cos));
+        Some([0, 1].map(|i| {
+            let d = self.feet[i].at - vec2(pos.x, pos.z);
+            let side = if i == 0 { FOOT_SIDE } else { -FOOT_SIDE };
+            vec3(d.dot(left) - side, self.feet[i].y, d.dot(ahead))
+        }))
     }
 
     /// Kol vurusunu baslatir (calisan vurus bitmeden yenisi baslamaz).
@@ -241,8 +374,7 @@ impl RemoteAvatar {
                 let new_yaw = wrap_angle(cur_yaw + wrap_angle(yaw - cur_yaw) * k);
                 let new_pitch = cur_pitch + (pitch - cur_pitch) * k;
                 self.look = Some((new_yaw, new_pitch));
-                let moving = self.anim.speed > 0.3;
-                self.yaw = follow_body_yaw(self.yaw, new_yaw, moving, dt);
+                self.yaw = follow_body_yaw(self.yaw, new_yaw, heading(new_yaw, self.anim.velocity), dt);
             }
             (None, _) => {
                 if d.length() > 0.02 {
@@ -251,6 +383,7 @@ impl RemoteAvatar {
                 }
             }
         }
+        self.anim.step_feet(self.yaw, grounded, dt);
     }
 
     pub fn pose(&self) -> Pose {
@@ -272,6 +405,8 @@ impl RemoteAvatar {
             held: self.held(),
             crawl: self.crawl,
             lying: 0.0,
+            feet: self.anim.feet(self.yaw),
+            hips: self.anim.hips,
         }
     }
 }
@@ -283,22 +418,36 @@ pub fn wrap_angle(a: f32) -> f32 {
 /// Kafanin govdeye gore en fazla donebildigi aci (45 derece)
 pub const HEAD_TURN_LIMIT: f32 = PI / 4.0;
 
+/// Yururken govdenin donmek istedigi yon: gidilen yone dogru (capraz ve yan
+/// yuruyuste), ama bakistan en fazla 45 derece. Geri yururken govde bakista
+/// kalir. Duruyorsa None.
+pub fn heading(look: f32, velocity: Vec2) -> Option<f32> {
+    if velocity.length() < 0.4 {
+        return None;
+    }
+    let mut d = wrap_angle(velocity.y.atan2(velocity.x) - look);
+    if d.abs() > 1.75 {
+        d = wrap_angle(d + PI); // geri geri
+    }
+    Some(look + d.clamp(-HEAD_TURN_LIMIT, HEAD_TURN_LIMIT) * 0.9)
+}
+
 /// Govde yonu bakis yonunu gecikmeli izler (Minecraft gibi): bakis govdeden
-/// 45 dereceden az saparsa govde durur, fazlasinda govde siniri koruyacak
-/// kadar suruklenir. Yururken govde yumusakca bakis yonune doner.
-pub fn follow_body_yaw(body: f32, look: f32, moving: bool, dt: f32) -> f32 {
+/// 45 dereceden az saparsa govde durur, fazlasinda govde yumusakca pesinden
+/// gelir (aninda donmez; kafa en cok 80 derece onden gider). `heading`:
+/// yururken govdenin donecegi yon.
+pub fn follow_body_yaw(body: f32, look: f32, heading: Option<f32>, dt: f32) -> f32 {
+    const HARD_LIMIT: f32 = 1.4;
+    let dt = dt.max(0.0);
     let mut body = body;
-    if moving {
-        let k = 1.0 - (-dt.max(0.0) * 6.0).exp();
-        body += wrap_angle(look - body) * k;
+    if let Some(h) = heading {
+        body += wrap_angle(h - body) * (1.0 - (-dt * 6.0).exp());
     }
     let d = wrap_angle(look - body);
-    if d > HEAD_TURN_LIMIT {
-        body = look - HEAD_TURN_LIMIT;
-    } else if d < -HEAD_TURN_LIMIT {
-        body = look + HEAD_TURN_LIMIT;
-    }
-    wrap_angle(body)
+    let over = d - d.clamp(-HEAD_TURN_LIMIT, HEAD_TURN_LIMIT);
+    body += over * (1.0 - (-dt * 12.0).exp());
+    let d = wrap_angle(look - body);
+    wrap_angle(look - d.clamp(-HARD_LIMIT, HARD_LIMIT))
 }
 
 /// Kafanin govdeye gore donusu (`Pose::head_yaw`): kafa `look` yonune baksin.
@@ -397,7 +546,7 @@ fn player_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
     let (sin, cos) = pose.walk_phase.sin_cos();
     let swing = sin * 0.75 * amount;
     // Her adimda govde hafifce yukari kalkar, omuzlar adima karsi doner
-    let bounce = (sin * cos * 2.0).abs() * 0.03 * amount.min(1.0);
+    let bounce = if pose.feet.is_some() { pose.hips } else { (sin * cos * 2.0).abs() * 0.03 * amount.min(1.0) };
     let hit = (pose.swing * PI).sin().max(0.0);
     let twist = sin * 0.10 * amount + hit * 0.22;
     let breath = (pose.time * 1.7).sin() * (1.0 - amount.min(1.0));
@@ -510,7 +659,45 @@ fn body_root(feet: Vec3, pose: &Pose) -> Mat4 {
 fn player_mats(def: &ModelDef, feet: Vec3, pose: &Pose) -> Vec<Mat4> {
     // Model +Z'si oyuncunun bakis yonune (cos yaw, sin yaw) donsun
     let root = body_root(feet, pose) * def.anchor();
-    models::pose_parts(def, &root, |n| player_part_pose(n, pose))
+    let [left, right] = [0, 1].map(|i| planted_leg(def, i, pose));
+    models::pose_parts(def, &root, |n| {
+        let planted = match n {
+            "leg_left" => left.map(|l| l.0),
+            "shin_left" => left.map(|l| l.1),
+            "leg_right" => right.map(|l| l.0),
+            "shin_right" => right.map(|l| l.1),
+            _ => None,
+        };
+        planted.or_else(|| player_part_pose(n, pose))
+    })
+}
+
+/// Ayagi `Pose::feet`teki yerine getiren kalca ve diz donusumu (iki kemikli
+/// ters kinematik; diz one bukulur). Havadayken bacaklar toplanir.
+fn planted_leg(def: &ModelDef, i: usize, pose: &Pose) -> Option<(Mat4, Mat4)> {
+    if pose.crawl || pose.lying > 0.0 {
+        return None;
+    }
+    let foot = pose.feet?[i];
+    let names = [("leg_left", "shin_left"), ("leg_right", "shin_right")][i];
+    let (hip, shin) = (def.parts[def.part(names.0)?].pivot, def.parts[def.part(names.1)?].pivot);
+    let side = if i == 0 { 1.0 } else { -1.0 };
+    let (crouch, air) = (if pose.crouch { 1.0 } else { 0.0 }, pose.air.clamp(0.0, 1.0));
+    let shift = vec3(0.0, pose.hips - 0.18 * crouch, -0.05 * crouch);
+    let len = hip.y;
+    let (x, z) = (foot.x, foot.z - shift.z);
+    // Bacak yetismezse ayak yana kaymaz, topuk kalkar
+    let high = (len * len - x * x - z * z).max(0.25 * len * len).sqrt() * 0.9999;
+    let down = (len + shift.y - foot.y).clamp(0.3 * len, high);
+    let flat = down.hypot(x);
+    let knee = 2.0 * (flat.hypot(z) / len).clamp(0.0, 1.0).acos();
+    let thigh = (-z).atan2(flat) - knee * 0.5;
+    let mix = |ground: f32, up: f32| ground + (up - ground) * air;
+    let (thigh, knee) = (mix(thigh, -0.35 - 0.22 * side), mix(knee, 0.75));
+    let leg = Mat4::from_translation(shift) * Mat4::from_rotation_z(mix(x.atan2(down), 0.0)) * Mat4::from_rotation_x(thigh);
+    // Diz bacagin ortasindan bukulur
+    let axis = Mat4::from_translation(vec3(0.0, len * 0.5, hip.z) - vec3(0.0, shin.y, shin.z));
+    Some((leg, axis * Mat4::from_rotation_x(knee) * axis.inverse()))
 }
 
 /// Eldeki esyanin donusumu: `hand_right` grubunun pivotu (grup silindiyse
@@ -582,8 +769,8 @@ pub fn draw_character(feet: Vec3, pose: &Pose, look: &Look, brightness: f32) -> 
     hand_matrix(def, &mats)
 }
 
-/// Olen oyuncunun cesedi: yuzustu serilir; iskelete donunce ayni yerde
-/// kemikler (skeleton.bbmodel, sirtustu). `fallen`: 0 ayakta, 1 yatiyor.
+/// Olen oyuncunun cesedi: yuzustu serilir; iskelete donunce ayni yerde, ayni
+/// yone ayni durusla kemikler (skeleton.bbmodel) kalir. `fallen`: 0 ayakta, 1 yatiyor.
 pub fn draw_corpse(pos: Vec3, yaw: f32, fallen: f32, skeleton: bool, look: &Look) {
     let pose = Pose { body_yaw: yaw, lying: fallen.max(0.001), ..Default::default() };
     if !skeleton {
@@ -595,14 +782,10 @@ pub fn draw_corpse(pos: Vec3, yaw: f32, fallen: f32, skeleton: bool, look: &Look
         return;
     };
     let def = &reg[i as usize];
-    let root = Mat4::from_translation(pos + vec3(0.0, 0.14, 0.0))
-        * body_rotation(yaw)
-        * Mat4::from_rotation_y(PI)
-        * Mat4::from_translation(vec3(0.0, 0.0, BODY_MID))
-        * Mat4::from_rotation_x(-FRAC_PI_2)
-        * def.anchor();
+    // Kemikler etten ince: kafatasi yere gomulmesin diye biraz yuksekte
+    let root = body_root(pos + vec3(0.0, 0.06, 0.0), &pose) * def.anchor();
     let mut batch = CubeBatch::new();
-    models::add_model_posed(&mut batch, i, &root, |n| lying_part_pose(n, 1.0), 0.0, 1.0, None);
+    models::add_model_posed(&mut batch, i, &root, |n| lying_part_pose(n, pose.lying), 0.0, 1.0, None);
     batch.flush();
 }
 
@@ -782,36 +965,91 @@ impl Drop for CubeBatch {
 }
 
 // ======================= ELDEKI ESYA =======================
-/// Tasinan blogun ortasi (avuca gore)
-const BLOCK_IN_HAND: Vec3 = Vec3::new(0.0, -0.13, 0.05);
+/// Alet pikselinin ve kucuk esya (kulce, et) pikselinin boyu (blok)
+const TOOL_PIXEL: f32 = 0.052;
+const ITEM_PIXEL: f32 = 0.036;
 
 /// Eldeki esyayi cizer. `hand`: avucun ortasi (hand_right); kol asagi
 /// sarkarken +Z ileri, -Y parmak ucu. Sap +Z boyunca avuctan gecer, aletin
 /// agzi -Y'ye bakar: kol kalkip inince agiz one vurur.
 pub fn draw_held_item(hand: Mat4, id: u8, textures: &HashMap<(u8, u8), Texture2D>) {
+    let place = match grip_of(id) {
+        // Yumrugun onunde, kosesi ileri
+        Grip::Block => Mat4::from_translation(vec3(0.0, -0.30, 0.06)) * Mat4::from_rotation_z(PI / 4.0) * Mat4::from_scale(Vec3::splat(0.375)),
+        Grip::Food | Grip::Small => Mat4::from_translation(vec3(0.0, -0.07, 0.02)),
+        Grip::Tool | Grip::Torch => Mat4::IDENTITY,
+    };
+    draw_item(hand * place, id, textures);
+}
+
+/// Esya kendi ekseninde: sap / dik yon +Z, agiz -Y, tutulan yer ortada;
+/// blok 1 birimlik kup
+fn draw_item(m: Mat4, id: u8, textures: &HashMap<(u8, u8), Texture2D>) {
     let mut batch = CubeBatch::new();
     if grip_of(id) == Grip::Block {
-        let m = hand * Mat4::from_translation(BLOCK_IN_HAND);
+        // Blogun ustu +Z'ye gelsin
+        let m = m * Mat4::from_rotation_x(FRAC_PI_2);
         match block_cube_textures(textures, id) {
             Some(t) => {
-                for (f, (corners, uv)) in block_cube_corners(Vec3::ZERO, Vec3::splat(0.25)).into_iter().enumerate() {
+                for (f, (corners, uv)) in block_cube_corners(Vec3::ZERO, Vec3::ONE).into_iter().enumerate() {
                     batch.quad(Some(t[f]), &m, corners, uv, shaded(&m, corners, WHITE));
                 }
             }
-            None => shaded_box(&mut batch, &m, Vec3::ZERO, Vec3::splat(0.25), face_color(id, 1, 1.0, 1.0)),
+            None => shaded_box(&mut batch, &m, Vec3::ZERO, Vec3::ONE, face_color(id, 1, 1.0, 1.0)),
         }
         return;
     }
-    for (center, size, color) in held_boxes(id) {
-        shaded_box(&mut batch, &hand, center, size, color);
-    }
-    batch.flush();
     if id == crate::blocks::TORCH {
-        let tip = hand * Mat4::from_translation(vec3(0.0, 0.0, 0.38)) * Mat4::from_rotation_x(FRAC_PI_2);
+        for i in 0..6 {
+            let k = if i % 2 == 0 { 1.0 } else { 0.86 };
+            let wood = Color::new(0.52 * k, 0.36 * k, 0.18 * k, 1.0);
+            shaded_box(&mut batch, &m, vec3(0.0, 0.0, -0.15 + 0.1 * i as f32), vec3(0.105, 0.105, 0.1), wood);
+        }
+        batch.flush();
+        let tip = m * Mat4::from_translation(vec3(0.0, 0.0, 0.45)) * Mat4::from_rotation_x(FRAC_PI_2);
         let tint = LIGHT_TINT.with(|t| t.replace([1.0, 1.0, 1.0]));
-        crate::render::add_flame(&mut batch, &tip, Vec3::ZERO, 0.10);
+        crate::render::add_flame(&mut batch, &tip, Vec3::ZERO, 0.15);
         LIGHT_TINT.with(|t| t.set(tint));
         crate::render::flush_flames(&mut batch);
+        return;
+    }
+    add_shape(&mut batch, &m, id);
+}
+
+/// 16x16 seklin her pikselini kalin bir kup olarak ekler; komsu pikselle
+/// bitisen yuzler cizilmez
+fn add_shape(batch: &mut CubeBatch, m: &Mat4, id: u8) {
+    let shape = held_shape(id);
+    let at = |x: i32, y: i32| -> u8 {
+        if (0..16).contains(&x) && (0..16).contains(&y) {
+            shape[15 - y as usize].as_bytes()[x as usize]
+        } else {
+            b'.'
+        }
+    };
+    // Aletlerin capraz sapi +Z'ye gelir; digerleri dik durur. Resmin sagi -Y.
+    let tool = grip_of(id) == Grip::Tool;
+    let (turn, px, grip) = if tool { (-PI / 4.0, TOOL_PIXEL, vec2(4.0, 4.0)) } else { (0.0, ITEM_PIXEL, vec2(8.0, 5.0)) };
+    let m = *m
+        * Mat4::from_rotation_x(turn)
+        * Mat4::from_cols(-Vec4::Y * px, Vec4::Z * px, -Vec4::X * px, Vec4::W)
+        * Mat4::from_translation(vec3(-grip.x, -grip.y, 0.0));
+    for y in 0..16 {
+        for x in 0..16 {
+            let key = at(x, y);
+            if key == b'.' {
+                continue;
+            }
+            let color = shape_color(id, key);
+            // block_cube_corners sirasi: +X, -X, ust, alt, on, arka
+            let hidden = [at(x + 1, y), at(x - 1, y), at(x, y + 1), at(x, y - 1), b'.', b'.'].map(|k| k != b'.');
+            let depth = if tool { 1.0 } else { 1.4 };
+            for (f, (corners, uv)) in block_cube_corners(vec3(x as f32, y as f32, 0.0), vec3(1.0, 1.0, depth)).into_iter().enumerate() {
+                if !hidden[f] {
+                    batch.quad(None, &m, corners, uv, shaded(&m, corners, color));
+                }
+            }
+        }
     }
 }
 
@@ -829,68 +1067,46 @@ fn shaded_box(batch: &mut CubeBatch, m: &Mat4, center: Vec3, size: Vec3, color: 
     }
 }
 
-/// Esyanin kutulari (merkez, boy, renk), `draw_held_item` ekseninde
-fn held_boxes(id: u8) -> Vec<(Vec3, Vec3, Color)> {
-    use crate::blocks::{COOKED_BEEF, COOKED_MUTTON, RAW_BEEF, RAW_MUTTON, STICK, TORCH};
+/// Esyanin piksel sekli
+fn held_shape(id: u8) -> &'static crate::held_shapes::Shape {
+    use crate::blocks::{COAL, COOKED_BEEF, COOKED_MUTTON, RAW_BEEF, RAW_MUTTON, STICK};
+    use crate::held_shapes as shapes;
     use crate::survival::{tool_info, ToolKind};
+    match (tool_info(id), id) {
+        (Some((ToolKind::Pickaxe, _)), _) => &shapes::PICKAXE,
+        (Some((ToolKind::Axe, _)), _) => &shapes::AXE,
+        (Some((ToolKind::Shovel, _)), _) => &shapes::SHOVEL,
+        (_, STICK) => &shapes::STICK,
+        (_, RAW_BEEF | COOKED_BEEF | RAW_MUTTON | COOKED_MUTTON) => &shapes::MEAT,
+        (_, COAL) => &shapes::LUMP,
+        _ => &shapes::INGOT,
+    }
+}
+
+/// Sekildeki harfin rengi (bkz. held_shapes)
+fn shape_color(id: u8, key: u8) -> Color {
     let tone = |c: Color, k: f32| Color::new((c.r * k).min(1.0), (c.g * k).min(1.0), (c.b * k).min(1.0), 1.0);
-    let wood = Color::new(0.52, 0.36, 0.18, 1.0);
-    let mut out = Vec::new();
-    // Sap: iki tonlu parcalar, avucun biraz arkasindan `to`ya kadar
-    let mut handle = |to: f32| {
-        let (from, n) = (-0.14f32, 5);
-        let step = (to - from) / n as f32;
-        for i in 0..n {
-            out.push((vec3(0.0, 0.0, from + step * (i as f32 + 0.5)), vec3(0.05, 0.05, step), tone(wood, if i % 2 == 0 { 1.0 } else { 0.86 })));
-        }
+    let wood = Color::new(0.58, 0.40, 0.20, 1.0);
+    let meat = grip_of(id) == Grip::Food;
+    let (body, dark) = if crate::survival::tool_info(id).is_some() {
+        crate::ui::tool_head_colors(id)
+    } else if meat {
+        let c = crate::ui::meat_colors(id).0;
+        (c, tone(c, 0.72))
+    } else {
+        let c = face_color(id, 1, 1.0, 1.0);
+        (c, tone(c, 0.68))
     };
-    if let Some((kind, _)) = tool_info(id) {
-        let (light, dark) = crate::ui::tool_head_colors(id);
-        handle(0.46);
-        match kind {
-            // Kavisli iki uc: vurus yonunde ve arkada
-            ToolKind::Pickaxe => {
-                out.push((vec3(0.0, 0.0, 0.46), vec3(0.075, 0.20, 0.07), light));
-                for s in [-1.0f32, 1.0] {
-                    out.push((vec3(0.0, s * 0.14, 0.435), vec3(0.065, 0.10, 0.065), light));
-                    out.push((vec3(0.0, s * 0.215, 0.395), vec3(0.055, 0.07, 0.06), dark));
-                }
-            }
-            // Genis agiz vurus yonunde, arkada kisa topuz
-            ToolKind::Axe => {
-                out.push((vec3(0.0, 0.0, 0.40), vec3(0.075, 0.09, 0.13), dark));
-                out.push((vec3(0.0, -0.09, 0.40), vec3(0.055, 0.10, 0.17), light));
-                out.push((vec3(0.0, -0.165, 0.39), vec3(0.035, 0.05, 0.25), tone(light, 1.12)));
-            }
-            // Sapin ucunda yassi agiz
-            ToolKind::Shovel => {
-                out.push((vec3(0.0, 0.0, 0.46), vec3(0.07, 0.06, 0.07), dark));
-                out.push((vec3(0.0, 0.0, 0.565), vec3(0.17, 0.035, 0.16), light));
-                out.push((vec3(0.0, 0.0, 0.665), vec3(0.11, 0.03, 0.05), tone(light, 1.1)));
-            }
-        }
-        return out;
+    match key {
+        b'h' => wood,
+        b'g' => tone(wood, 0.78),
+        b'H' => tone(wood, 0.58),
+        b'a' => tone(body, 1.18),
+        b'c' => dark,
+        b'f' => crate::ui::meat_colors(id).1,
+        b'w' => Color::new(0.93, 0.89, 0.80, 1.0),
+        _ => body,
     }
-    match id {
-        TORCH => handle(0.33),
-        STICK => handle(0.40),
-        RAW_BEEF | COOKED_BEEF | RAW_MUTTON | COOKED_MUTTON => {
-            let (meat, fat) = crate::ui::meat_colors(id);
-            let bone = Color::new(0.93, 0.89, 0.80, 1.0);
-            out.push((vec3(0.0, 0.0, 0.0), vec3(0.05, 0.05, 0.26), bone));
-            out.push((vec3(0.0, 0.0, -0.12), vec3(0.08, 0.08, 0.05), bone));
-            out.push((vec3(0.0, 0.0, 0.21), vec3(0.15, 0.17, 0.20), meat));
-            out.push((vec3(0.0, 0.0, 0.32), vec3(0.10, 0.12, 0.04), tone(meat, 0.85)));
-            out.push((vec3(0.0, 0.09, 0.21), vec3(0.11, 0.03, 0.15), fat));
-        }
-        // Komur, kulce ve diger kucuk esyalar: parmak ucunda
-        _ => {
-            let c = face_color(id, 1, 1.0, 1.0);
-            out.push((vec3(0.0, -0.11, 0.03), vec3(0.11, 0.09, 0.20), c));
-            out.push((vec3(0.0, -0.165, 0.03), vec3(0.08, 0.03, 0.15), tone(c, 1.2)));
-        }
-    }
-    out
 }
 
 // ======================= BIRINCI SAHIS EL =======================
@@ -915,24 +1131,37 @@ impl Camera for HandCamera {
     }
 }
 
-/// Birinci sahiste esyanin durusu: sap biraz one yatar ve yana doner ki
-/// aletin yandan bicimi gorunsun
-fn held_in_view(hand: Mat4, id: u8) -> Mat4 {
-    let (tilt, turn, scale) = match grip_of(id) {
-        Grip::Tool => (0.55, 1.0, 0.72),
-        Grip::Torch => (0.2, 0.0, 0.8),
-        // Blok avucun ustunde, kendi ortasindan cevrilir: kosesi gorunur
-        Grip::Block => {
-            return hand
-                * Mat4::from_translation(vec3(0.0, -0.04, 0.17))
-                * Mat4::from_rotation_x(0.3)
-                * Mat4::from_rotation_z(0.7)
-                * Mat4::from_scale(Vec3::splat(0.8))
-                * Mat4::from_translation(-BLOCK_IN_HAND);
+/// Birinci sahiste esyanin yeri ve vurusu (Minecraft'taki gibi: kol gorunmez,
+/// esya sag altta buyuk durur). Eksen: x sag, y yukari, -z ileri. `s`: vurus
+/// ilerlemesi (0..1).
+fn held_in_view(id: u8, s: f32) -> Mat4 {
+    let grip = grip_of(id);
+    let (hit, root) = ((s * PI).sin(), (s.sqrt() * PI).sin());
+    if grip == Grip::Food {
+        // Yerken agza goturulur
+        let at = vec3(0.50, -0.42, -1.15).lerp(vec3(0.02, -0.24, -0.85), root);
+        return Mat4::from_translation(at) * upright(0.95 - 0.6 * root, 0.1) * Mat4::from_scale(Vec3::splat(0.78));
+    }
+    let deg = |d: f32| d.to_radians();
+    let swing = Mat4::from_translation(vec3(-0.4 * root, 0.2 * (s.sqrt() * TAU).sin(), -0.25 * hit))
+        * Mat4::from_translation(vec3(0.56, -0.52, -1.22))
+        * Mat4::from_rotation_y(deg(45.0 - 20.0 * (s * s * PI).sin()))
+        * Mat4::from_rotation_z(deg(-20.0) * root)
+        * Mat4::from_rotation_x(deg(-80.0) * root)
+        * Mat4::from_rotation_y(deg(-45.0));
+    swing
+        * match grip {
+            Grip::Tool => Mat4::from_translation(vec3(0.04, -0.10, 0.0)) * upright(0.55, 0.30) * Mat4::from_scale(Vec3::splat(0.84)),
+            Grip::Torch => Mat4::from_translation(vec3(-0.06, 0.02, 0.0)) * upright(0.4, 0.12) * Mat4::from_scale(Vec3::splat(0.68)),
+            Grip::Block => Mat4::from_rotation_y(PI / 4.0) * Mat4::from_rotation_x(-FRAC_PI_2) * Mat4::from_scale(Vec3::splat(0.40)),
+            Grip::Food | Grip::Small => Mat4::from_translation(vec3(-0.05, 0.10, 0.0)) * upright(0.95, 0.1) * Mat4::from_scale(Vec3::splat(0.78)),
         }
-        Grip::Food | Grip::Small => (0.35, 0.6, 0.85),
-    };
-    hand * Mat4::from_rotation_x(tilt) * Mat4::from_rotation_z(turn) * Mat4::from_scale(Vec3::splat(scale))
+}
+
+/// Esya ekseninden (sap +Z, agiz -Y) goruse: sap yukari, agiz ileri; `yaw`
+/// kadar donuk (yassi yuzu gorunsun), `lean` kadar one yatik
+fn upright(yaw: f32, lean: f32) -> Mat4 {
+    Mat4::from_rotation_y(yaw) * Mat4::from_rotation_x(-lean) * Mat4::from_rotation_y(PI) * Mat4::from_rotation_x(-FRAC_PI_2)
 }
 
 /// Birinci sahis el / eldeki esya. Sahnenin kendi kamerasi (`view_proj`) ile
@@ -982,6 +1211,13 @@ pub fn draw_first_person_hand(
     let hit = (s * PI).sin();
     let hit2 = (s.sqrt() * PI).sin();
 
+    if let Some(id) = held {
+        let view = Mat4::from_cols(right.extend(0.0), up.extend(0.0), (-front).extend(0.0), eye.extend(1.0));
+        let bob = Mat4::from_translation(vec3(bob_x, bob_y + breathe, 0.0));
+        draw_item(view * bob * held_in_view(id, s), id, textures);
+        return;
+    }
+
     // Omuz ekranin sag altinin disinda; kol yukari-ileri uzanir, el sag altta gorunur.
     // Vurusta kol ileri-asagi ve biraz ice dogru savrulur.
     let tx = 0.27 + bob_x - hit2 * 0.12;
@@ -997,20 +1233,13 @@ pub fn draw_first_person_hand(
     // Sag kol (ve alt gruplari) oyuncu modelinden: omuz = `arm` orijini
     let reg = models::registry();
     let pi = models::index_in(&reg, models::PLAYER_NAME);
-    let mut hand = arm * Mat4::from_translation(vec3(0.0, -ARM_H + 0.06, 0.0));
     if let Some((pi, def, i)) = pi.and_then(|pi| reg.get(pi as usize).and_then(|d| Some((pi, d, d.part("arm_right")?)))) {
         let place = arm * Mat4::from_translation(-def.parts[i].pivot);
-        if let Some(h) = def.part("hand_right") {
-            hand = place * Mat4::from_translation(def.parts[h].pivot);
-        }
         let mats = models::subtree(def, i, place);
         let texture = player_texture(def, look);
         let mut batch = CubeBatch::new();
         models::add_parts(&mut batch, pi, &mats, 0.0, brightness, texture.as_ref());
         batch.flush();
-    }
-    if let Some(id) = held {
-        draw_held_item(held_in_view(hand, id), id, textures);
     }
 }
 
@@ -1022,21 +1251,77 @@ mod tests {
         wrap_angle(a - b).abs() < 1e-4
     }
 
+    /// Bakis sabitken govdenin sonunda durdugu yon
+    fn settle(mut body: f32, look: f32) -> f32 {
+        for _ in 0..120 {
+            body = follow_body_yaw(body, look, None, 0.016);
+        }
+        body
+    }
+
+    /// Yururken basan ayak dunyada kaymaz, hizi ne olursa olsun; durunca ayaklar toplanir
+    #[test]
+    fn planted_foot_does_not_slide() {
+        let def = player_def();
+        let dt = 1.0 / 60.0;
+        for (speed, side) in [(1.3f32, 0.0f32), (4.3, 0.0), (5.6, 0.0), (4.3, 0.7), (4.3, PI)] {
+            let mut a = Animator::default();
+            let yaw = FRAC_PI_2;
+            let step = vec3((yaw + side).cos(), 0.0, (yaw + side).sin()) * speed * dt;
+            let mut pos = Vec3::ZERO;
+            let foot = |a: &Animator, pos: Vec3, i: usize| {
+                let pose = Pose { body_yaw: yaw, feet: a.feet(yaw), hips: a.hips, ..Default::default() };
+                let part = def.part(["shin_left", "shin_right"][i]).unwrap();
+                let hip = def.parts[def.part(["leg_left", "leg_right"][i]).unwrap()].pivot;
+                player_mats(&def, pos, &pose)[part].transform_point3(vec3(hip.x, 0.0, hip.z))
+            };
+            let (mut planted, mut steps) = (0, 0);
+            for n in 0..240 {
+                let before = [0, 1].map(|i| (a.feet[i], foot(&a, pos, i)));
+                pos += step;
+                a.update(pos, true, dt);
+                a.step_feet(yaw, true, dt);
+                if n < 60 {
+                    continue;
+                }
+                for (i, (f, at)) in before.into_iter().enumerate() {
+                    if f.swing.is_none() && a.feet[i].swing.is_none() {
+                        planted += 1;
+                        let slid = foot(&a, pos, i) - at;
+                        assert!(vec2(slid.x, slid.z).length() < 0.012, "hiz {speed} yon {side}: {slid:?}");
+                        assert!(at.y < 0.16, "basan ayak havada: {at:?}");
+                    }
+                    steps += (f.swing.is_some() && a.feet[i].swing.is_none()) as i32;
+                }
+            }
+            assert!(planted > 90, "hiz {speed}: {planted}");
+            // Adim sayisi gercek hizla eslesir
+            let want = 3.0 * speed / step_length(speed);
+            assert!((steps as f32 - want).abs() <= 1.6, "hiz {speed}: {steps} adim, beklenen {want}");
+            for _ in 0..90 {
+                a.update(pos, true, dt);
+                a.step_feet(yaw, true, dt);
+            }
+            for f in a.feet(yaw).unwrap() {
+                assert!(f.length() < 0.1, "durunca ayak {f:?}");
+            }
+        }
+    }
+
     #[test]
     fn body_stays_within_limit() {
         let body = 0.3;
-        assert!(close(follow_body_yaw(body, body + 0.5, false, 0.016), body));
-        assert!(close(follow_body_yaw(body, body - 0.7, false, 0.016), body));
+        assert!(close(follow_body_yaw(body, body + 0.5, None, 0.016), body));
+        assert!(close(follow_body_yaw(body, body - 0.7, None, 0.016), body));
     }
 
     #[test]
     fn body_dragged_to_limit() {
-        let b = follow_body_yaw(0.0, 1.5, false, 0.016);
-        assert!(close(b, 1.5 - HEAD_TURN_LIMIT));
-        let b = follow_body_yaw(0.0, -1.5, false, 0.016);
-        assert!(close(b, -1.5 + HEAD_TURN_LIMIT));
-        // Fark tam 45 derece olur
-        assert!((wrap_angle(1.5 - follow_body_yaw(0.0, 1.5, false, 0.016)).abs() - HEAD_TURN_LIMIT).abs() < 1e-4);
+        assert!(close(settle(0.0, 1.5), 1.5 - HEAD_TURN_LIMIT));
+        assert!(close(settle(0.0, -1.5), -1.5 + HEAD_TURN_LIMIT));
+        // Aninda degil, yumusakca doner
+        let b = follow_body_yaw(0.0, 1.3, None, 0.016);
+        assert!(b > 0.0 && b < 0.2, "{b}");
     }
 
     #[test]
@@ -1044,10 +1329,10 @@ mod tests {
         // Govde +170 derece, bakis -170 derece: fark sadece 20 derece
         let body = 170f32.to_radians();
         let look = -170f32.to_radians();
-        assert!(close(follow_body_yaw(body, look, false, 0.016), body));
+        assert!(close(follow_body_yaw(body, look, None, 0.016), body));
         // Govde +170, bakis -100: fark 90 derece, govde -145'e cekilir
         let look = -100f32.to_radians();
-        let b = follow_body_yaw(body, look, false, 0.016);
+        let b = settle(body, look);
         assert!(close(b, (-145f32).to_radians()));
         assert!(b.abs() <= PI);
     }
@@ -1058,7 +1343,7 @@ mod tests {
         let look = 0.6;
         let mut last = wrap_angle(look - body).abs();
         for _ in 0..120 {
-            body = follow_body_yaw(body, look, true, 1.0 / 60.0);
+            body = follow_body_yaw(body, look, Some(look), 1.0 / 60.0);
             let d = wrap_angle(look - body).abs();
             assert!(d <= last + 1e-6);
             last = d;
@@ -1232,7 +1517,8 @@ mod tests {
         let down = hand(crate::blocks::IRON_PICKAXE, 0.7).w_axis.y;
         assert!(up > hand(crate::blocks::IRON_PICKAXE, 0.0).w_axis.y + 0.4 && down < up - 0.2, "{up} {down}");
         for id in (0..=255u8).filter(|&id| is_tool_or_item(id)) {
-            assert!(!held_boxes(id).is_empty(), "{id}");
+            let shape = held_shape(id);
+            assert!(shape.iter().all(|r| r.len() == 16) && shape.iter().any(|r| r.contains('b') || r.contains('h')), "{id}");
         }
     }
 

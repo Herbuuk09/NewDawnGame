@@ -63,11 +63,22 @@ impl MobKind {
         }
     }
 
+    /// Kutudan tasan parcalar (govdenin onu / arkasi, kafa), hayvanin baktigi
+    /// yone gore: (ileri, yarim genislik, alt, ust). Ozel canlilarin kutusu
+    /// zaten butun modeli kaplar.
+    pub fn overhang(self) -> &'static [(f32, f32, f32, f32)] {
+        match self {
+            MobKind::Cow => &[(1.6, 0.45, 1.35, 2.15), (0.95, 0.45, 0.75, 1.8), (-1.0, 0.45, 0.75, 1.8)],
+            MobKind::Sheep => &[(1.4, 0.4, 1.15, 1.85), (0.9, 0.5, 0.75, 1.8), (-1.0, 0.5, 0.75, 1.8)],
+            MobKind::Custom(_) => &[],
+        }
+    }
+
     /// Carpisma kutusunun boyu
     pub fn height(self) -> f32 {
         match self {
-            MobKind::Cow => 1.3,
-            MobKind::Sheep => 1.2,
+            MobKind::Cow => 1.8,
+            MobKind::Sheep => 1.8,
             MobKind::Custom(i) => models::registry().get(i as usize).map_or(1.0, |m| m.height()),
         }
     }

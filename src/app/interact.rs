@@ -167,9 +167,13 @@ impl App {
         f.eye = g.player.eye();
         f.front = g.player.front();
         let world = &g.world;
-        f.camera = super::draw::camera_setup(g.camera_view, f.eye, f.front, |c| {
-            is_solid(world.get(c.0, c.1, c.2))
-        });
+        let solid = |c: Cell| is_solid(world.get(c.0, c.1, c.2));
+        g.camera_eye = super::draw::follow_eye(g.camera_eye, f.eye, g.camera_view, f.dt, solid);
+        f.camera = super::draw::camera_setup(g.camera_view, g.camera_eye, f.front, solid);
+        if !f.camera.draw_model {
+            // Duvara sikisti: birinci sahis, gecikmesiz
+            f.camera = CameraSetup::first_person(f.eye, f.front);
+        }
         f.target = if self.state == State::Playing {
             raycast(&g.world, f.eye, f.front)
         } else {
@@ -359,10 +363,11 @@ impl App {
                         let free = |b: u8| b == AIR || b == WATER;
                         let top = (prev.0, prev.1 + 1, prev.2);
                         // Kapi iki blok yuksek (ustu de bos olmali); mesale bir
-                        // blogun ustune konur
+                        // blogun ustune ya da yanina konur
+                        let mount = torch_mount(&g.world, prev, hit);
                         let fits = match place_id {
                             DOOR => prev.1 + 1 < CH && free(g.world.get(top.0, top.1, top.2)),
-                            TORCH => is_solid(g.world.get(prev.0, prev.1 - 1, prev.2)),
+                            TORCH => mount.is_some(),
                             _ => true,
                         };
                         if free(old) && fits && prev.1 >= 0 && prev.1 < CH {
@@ -398,7 +403,10 @@ impl App {
                                 // Her blogun ON yuzu koyana baksin. Yon her blokta
                                 // saklanir; yanlari ayni bloklarda gorunmez (mesh
                                 // onlari birlestirir), paket on yuz verince gorunur.
-                                let rot = facing_rot_toward_viewer(f.front);
+                                let rot = match mount {
+                                    Some(wall) if place_id == TORCH => wall,
+                                    _ => facing_rot_toward_viewer(f.front),
+                                };
                                 g.world.set_facing(prev.0, prev.1, prev.2, rot);
                                 if door {
                                     g.world.set_facing(top.0, top.1, top.2, rot);
@@ -553,10 +561,16 @@ impl App {
         } else {
             let above = (hit.0, hit.1 + 1, hit.2);
             let a = g.world.get(above.0, above.1, above.2);
-            if a == TORCH || (is_door(a) && !is_door_top(a)) {
+            if is_door(a) && !is_door_top(a) {
                 extra.push((above, drop_for(a).unwrap_or(0)));
-                if is_door(a) {
-                    extra.push(((above.0, above.1 + 1, above.2), 0));
+                extra.push(((above.0, above.1 + 1, above.2), 0));
+            }
+            // Bu bloga tutunan mesaleler (ustundeki ve yanlarindaki)
+            for facing in 0..=4u8 {
+                let s = torch_support(facing);
+                let c = (hit.0 - s.0, hit.1 - s.1, hit.2 - s.2);
+                if g.world.get(c.0, c.1, c.2) == TORCH && g.world.facing_of(c.0, c.1, c.2) == facing {
+                    extra.push((c, drop_for(TORCH).unwrap_or(0)));
                 }
             }
         }

@@ -3,7 +3,8 @@
 //!
 //! Fizik Minecraft'taki gibi saniyede 20 TIK ile, sabit adimla calisir ve ayni
 //! katsayilari kullanir (hizlar blok/tik):
-//!   yerde:  hiz = onceki * 0.546 + ivme   (yurume 0.098, kosma 0.1274 -> 4.32 / 5.61 blok/sn)
+//!   yerde:  hiz = onceki * 0.70 + ivme (yurume 4.32, kosma 5.61 blok/sn: Minecraft
+//!           hizi; ama tam hiza ~0.35 sn'de cikar, durunca / donunce kayarak yavaslar)
 //!   havada: hiz = onceki * 0.91 + 0.0196  (yon degistirmek zor, momentum korunur)
 //!   dikey:  ziplama 0.42; her tik (hiz - 0.08) * 0.98  (~1.25 blok yukseklik)
 //!   kosarak ziplama ileri 0.2 itis verir
@@ -26,13 +27,16 @@ pub const VOID_Y: f32 = -20.0;
 
 /// Fizik adimi: saniyede 20 tik
 pub const TICK: f32 = 0.05;
-/// Yerde surtunme (blok kayganligi 0.6 x 0.91)
-const GROUND_DRAG: f32 = 0.546;
+/// Yerde surtunme: hareket ederken (hizlanma ve yon degistirme suresi) ve tus
+/// birakilinca (durma). Kuculdukce hareket sertlesir (Minecraft: 0.546).
+const GROUND_DRAG: f32 = 0.70;
+const STOP_DRAG: f32 = 0.66;
 const AIR_DRAG: f32 = 0.91;
 const WATER_DRAG: f32 = 0.8;
 /// Tik basina ivme
-const WALK_ACCEL: f32 = 0.1;
-const SPRINT_ACCEL: f32 = 0.13;
+/// (yerde: son hiz Minecraft'inkiyle ayni kalsin diye surtunmeye gore olcekli)
+const WALK_ACCEL: f32 = 0.1 * (1.0 - GROUND_DRAG) / (1.0 - 0.546);
+const SPRINT_ACCEL: f32 = WALK_ACCEL * 1.3;
 const AIR_ACCEL: f32 = 0.02;
 const AIR_SPRINT_ACCEL: f32 = 0.026;
 const WATER_ACCEL: f32 = 0.02;
@@ -352,7 +356,7 @@ impl Player {
         } else if in_water {
             (WATER_ACCEL * move_mul, WATER_DRAG)
         } else if self.on_ground {
-            (if self.sprinting { SPRINT_ACCEL } else { WALK_ACCEL } * move_mul, GROUND_DRAG)
+            (if self.sprinting { SPRINT_ACCEL } else { WALK_ACCEL } * move_mul, if forward == 0.0 && strafe == 0.0 { STOP_DRAG } else { GROUND_DRAG })
         } else {
             (if self.sprinting { AIR_SPRINT_ACCEL } else { AIR_ACCEL } * move_mul, AIR_DRAG)
         };
@@ -621,6 +625,23 @@ mod tests {
         let before = p.vel.x;
         run(&mut p, &world, input(true, true, false, true), 1);
         assert!(p.vel.x > before, "kosarak ziplama itisi");
+    }
+
+    #[test]
+    fn speeding_up_and_turning_take_time() {
+        let world = flat_world();
+        let mut p = standing(&world);
+        run(&mut p, &world, input(true, false, false, false), 2);
+        let early = (p.pos.x - p.prev_pos.x) / TICK;
+        assert!((1.0..3.0).contains(&early), "2 tikte {early}");
+        run(&mut p, &world, input(true, false, false, false), 10);
+        assert!((p.pos.x - p.prev_pos.x) / TICK > 4.1);
+        // Geri donunce once yavaslar, hemen ters yone gitmez
+        p.yaw = std::f32::consts::PI;
+        run(&mut p, &world, input(true, false, false, false), 1);
+        assert!(p.pos.x > p.prev_pos.x, "bir tikte ters yone dondu");
+        run(&mut p, &world, input(true, false, false, false), 12);
+        assert!((p.pos.x - p.prev_pos.x) / TICK < -4.0);
     }
 
     /// 20 tiklik (1 sn) +x / -x hizi

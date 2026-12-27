@@ -5,6 +5,30 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.22.0 ===
+
+Yeni
+- Yeni ana menu: dugmeler solda, sagda logo gunesi ve 3B Kasif. Tek oyunculu dugmesi artik "Maceraya basla!".
+- Goz uyumu: ekran parlakligi isiga gore kendini ayarlar. Aydinliga cikinca goz kamasir, karanlikta yavas yavas acilir ve renkler solar (Ayarlar > Isik).
+- Eldeki mesale cevreyi aydinlatir. Mesale bloklarin yan yuzune de asilir; asildigi blok kirilinca duser.
+- Mesale ve gokyuzu isigi bloklarin ustunde yumusak gecisle yayilir.
+- Gunes ve Ay yuvarlak, Ay'in kraterleri var. Aksam Gunes tarafi turuncu, Ay tarafi lacivert.
+- Eldeki aletler ve esyalar kalin piksel sekiller; bloklar ve mesale de elde buyuk. Birinci sahista esya tutarken kol gorunmez.
+- Yururken basan ayak yerde sabit kalir, adimlar gercek hizla eslesir.
+
+Degisiklik
+- Karakter hizlanirken ivmelenir, dururken ve yon degistirirken kayarak yavaslar. En yuksek hizlar ayni.
+- Ucuncu sahis kamerasi oyuncuyu hafif gecikmeyle izler.
+- Golgeler yakinda daha keskin ve Gunes ile birlikte surekli kayar.
+
+Duzeltme
+- Blok cercevesi blogun tam ustune oturur; mesalenin cercevesi mesale kadar.
+- Blok kenarindaki pikseller artik yarim genislikte degil.
+- Isik huzmeleri kapali yerlere girmez; Gunes ve Ay isigi kafa cevrilince kaymaz.
+- Yuksekteyken oyuncunun golgesi yuvarlak lekeye donusmez.
+- Iskelet cesetle ayni yone ve ayni durusta kalir.
+- Inek ve koyunun kafasi ve govdesi bloklarin icine girmez.
+
 === Pre-Alpha v0.21.0 ===
 
 Yeni

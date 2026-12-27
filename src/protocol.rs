@@ -532,9 +532,12 @@ pub fn sanitize_slots(slots: Vec<ChestSlot>, len: usize, valid_item: impl Fn(u8)
         .collect()
 }
 
-/// Gecerli blok yonu girdileri (donme 0..4, dunya yuksekligi icinde)
+/// En buyuk blok yonu: 0..=3 donme, duvar mesalesinde 1..=4 duvarin yonu
+pub const MAX_FACING: u8 = 4;
+
+/// Gecerli blok yonu girdileri (dunya yuksekligi icinde)
 pub fn sanitize_facings(list: Vec<(i32, i32, i32, u8)>) -> Vec<(i32, i32, i32, u8)> {
-    list.into_iter().filter(|&(_, y, _, r)| r < 4 && valid_block_y(y)).take(4096).collect()
+    list.into_iter().filter(|&(_, y, _, r)| r <= MAX_FACING && valid_block_y(y)).take(4096).collect()
 }
 
 /// Bir oyun gunu kac saat (oyundaki daytime::HOURS_PER_DAY ile ayni)

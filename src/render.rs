@@ -19,14 +19,13 @@ const CHUNK_VERTEX: &str = r#"#version 100
 // [World-RAM] 8 bayt, dort 16 bit alan (bkz. render/mesh.rs ChunkVertex):
 // x | golge << 11 | su << 13, y | sutun << 11, z | satir << 11, (u+128) | (v+128) << 8
 attribute vec4 position;
-// Isik: x gokyuzu 0..15, y blok (mesale) 0..15, z isik geciren malzeme (mesh.rs)
+// Isik: x gokyuzu 0..60, y blok (mesale) 0..60, z isik geciren malzeme (mesh.rs)
 attribute vec4 light;
 
 varying mediump vec2 uv;
 varying mediump vec2 cell;
-varying lowp vec4 color;
 varying highp vec3 wpos;
-// x: yuz golgesi, y: isigin gokyuzunden gelen payi, z: gokyuzu isigi, w: malzeme
+// x: yuz golgesi, y: gokyuzu isigi 0..1, z: blok isigi 0..1, w: malzeme
 varying mediump vec4 lit;
 
 uniform mat4 Projection;
@@ -34,10 +33,6 @@ uniform mat4 Projection;
 uniform vec4 Origin;
 // x: doku kenar payi, y: atlas hucre boyu (1 / izgara)
 uniform mediump vec4 Inset;
-// x: gun isigi 0..1, y: en karanlik, z: egri, w: saydamlik kesmesi
-uniform mediump vec4 Light;
-// rgb: mesale rengi, a: mesale gucu
-uniform mediump vec4 LightColor;
 
 void main() {
     // [World-RAM] alanlari ayir (2'nin kuvvetleriyle: tam sayi, kayipsiz)
@@ -51,15 +46,7 @@ void main() {
     gl_Position = Projection * vec4(world, 1);
     // Golge tablosu: render/mesh.rs SHADES ile ayni sira
     float shade = si < 0.5 ? 255.0 : (si < 1.5 ? 128.0 : (si < 2.5 ? 204.0 : 166.0));
-    // Isik (bkz. world::light ve character::light_tint ile ayni formul)
-    float sky = light.x / 15.0 * Light.x;
-    float blk = light.y / 15.0 * LightColor.a;
-    float l = max(sky, blk);
-    float bright = Light.y + (1.0 - Light.y) * pow(l, Light.z);
-    float warm = clamp((blk - sky) * 2.0, 0.0, 1.0);
-    vec3 tint = mix(vec3(1.0), LightColor.rgb, warm);
-    color = vec4(tint * bright, 1.0);
-    lit = vec4(shade / 255.0, sky / max(sky + blk, 0.001), light.x / 15.0, light.z);
+    lit = vec4(shade / 255.0, light.xy / 60.0, light.z);
     wpos = world;
     float v8 = floor(position.w * (1.0 / 256.0));
     uv = vec2(position.w - v8 * 256.0, v8) - 128.0;
@@ -70,72 +57,122 @@ const CHUNK_FRAGMENT: &str = r#"#version 100
 precision highp float;
 varying mediump vec2 uv;
 varying mediump vec2 cell;
-varying lowp vec4 color;
 varying highp vec3 wpos;
 varying mediump vec4 lit;
 
 uniform sampler2D Texture;
 uniform mediump vec4 Inset;
+// x: gun isigi 0..1, y: en karanlik, z: egri, w: saydamlik kesmesi
 uniform mediump vec4 Light;
+// rgb: mesale rengi, a: mesale gucu
+uniform mediump vec4 LightColor;
+// Elde tasinan mesaleler (sutun basina bir): konum, w: isik (0 = yok)
+uniform highp mat4 Held;
 uniform sampler2D ShadowMap;
 uniform highp mat4 ShadowMat;
 // 1 / harita boyu, yaricap (blok), ornek sayisi, yari derinlik (blok)
 uniform highp vec4 Shadow;
+// Yakin (keskin) harita: uzak haritadaki yer * x + yz; w: yaricap (blok)
+uniform highp vec4 Near;
 // Isiga dogru yon; w: golge gucu
 uniform highp vec4 Sun;
 // Isigin rengi; w: isik gecirgenligi (subsurface scattering) gucu
 uniform highp vec4 SunColor;
 uniform highp vec4 Eye;
 
+// Hucrenin isigi: rgb = renk * parlaklik, a = isigin gokyuzunden gelen payi.
+// Ayni formul: SceneLight::tint. `n` = yuzun yonu (bilinmiyorsa 0)
+vec4 cell_light(vec3 n) {
+    float sky = lit.y * Light.x;
+    float blk = lit.z;
+    for (int i = 0; i < 4; i++) {
+        vec4 h = Held[i];
+        if (h.w <= 0.0) continue;
+        vec3 to = h.xyz - wpos;
+        float d = length(to);
+        // Mesaleye sirtini donen yuz aydinlanmaz
+        float side = dot(n, n) > 0.0 ? smoothstep(-0.05, 0.35, dot(n, to) / max(d, 0.01)) : 1.0;
+        blk = max(blk, (h.w - d / 15.0) * side);
+    }
+    blk *= LightColor.a;
+    float bright = Light.y + (1.0 - Light.y) * pow(max(max(sky, blk), 0.0), Light.z);
+    float warm = clamp((blk - sky) * 2.0, 0.0, 1.0);
+    return vec4(mix(vec3(1.0), LightColor.rgb, warm) * bright, sky / max(sky + blk, 0.001));
+}
+
 #ifdef ND_DERIV
 // Gunes gormeyen yerin payi ve dogrudan isigin gucu (tepe yuzu oglen ~1.3)
 const float AMBIENT = 0.62;
 const float DIRECT = 0.74;
 
-// x: isik goruyor mu (0..1, yumusak), y: isigin girdigi yuzeyden bu yana blok,
-// z: haritanin kenarina yakinlik (1 = harita yok)
-vec3 soft_shadow(vec3 n, float ndl) {
-    float blocks = 2.0 * Shadow.y;
+// Bir haritadan golge. `s`: haritadaki yer (0..1), `radius`: haritanin
+// yaricapi (blok), `tile`: ikili dokunun hangi yarisi. x: isik goruyor mu
+// (0..1), y: isigin girdigi yuzeyden bu yana blok
+vec2 map_shadow(vec3 s, vec3 nl, float ndl, float radius, float tile) {
+    float blocks = 2.0 * radius;
     float texel = Shadow.x * blocks;
-    vec3 s = (ShadowMat * vec4(wpos + n * texel * 0.7, 1.0)).xyz * 0.5 + 0.5;
-    vec2 e = abs(s.xy * 2.0 - 1.0);
-    float edge = smoothstep(0.86, 0.98, max(e.x, e.y));
-    if (edge >= 1.0) return vec3(1.0, 0.0, 1.0);
     // Duz yuzeyin haritadaki egimi: genis ornekleme yuzeyi kendine golgelemez
-    vec3 nl = (ShadowMat * vec4(n, 0.0)).xyz * vec3(Shadow.y, Shadow.y, -Shadow.w);
-    vec2 slope = ndl > 0.0 ? nl.xy / max(nl.z, 0.12) * (Shadow.y / Shadow.w) : vec2(0.0);
+    vec2 slope = ndl > 0.0 ? nl.xy / max(nl.z, 0.12) * (radius / Shadow.w) : vec2(0.0);
     float bias = 0.03 / Shadow.w;
     float turn = 6.28318 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-    // Golgeyi dusuren yuzeyin uzakligi: uzaktaysa golge kenari genisler
+    // Golgeyi dusuren yuzeyin uzakligi: uzaktaysa golge kenari biraz genisler
     float found = 0.0;
     float depth = 0.0;
-    float search = 0.9 / blocks;
+    float search = max(0.3, texel * 2.0) / blocks;
     for (int i = 0; i < 8; i++) {
         float a = float(i) * 2.39996 + turn;
         vec2 o = vec2(cos(a), sin(a)) * sqrt((float(i) + 0.5) / 8.0) * search;
-        float d = texture2D(ShadowMap, s.xy + o).r;
+        float d = texture2D(ShadowMap, vec2((s.x + o.x) * 0.5 + tile, s.y + o.y)).r;
         if (d < s.z + dot(o, slope) - bias) {
             found += 1.0;
             depth += d;
         }
     }
-    if (found < 0.5) return vec3(1.0, 0.0, edge);
+    if (found < 0.5) return vec2(1.0, 0.0);
     float gap = max(s.z - depth / found, 0.0) * 2.0 * Shadow.w;
-    float width = clamp(gap * 0.035, texel * 1.6, 0.9) / blocks;
+    float width = clamp(gap * 0.010, texel * 1.5, max(0.25, texel * 1.5)) / blocks;
     float open = 0.0;
     for (int i = 0; i < 24; i++) {
         if (float(i) >= Shadow.z) break;
         float a = float(i) * 2.39996 + turn;
         vec2 o = vec2(cos(a), sin(a)) * sqrt((float(i) + 0.5) / Shadow.z) * width;
-        open += step(s.z + dot(o, slope) - bias, texture2D(ShadowMap, s.xy + o).r);
+        open += step(s.z + dot(o, slope) - bias, texture2D(ShadowMap, vec2((s.x + o.x) * 0.5 + tile, s.y + o.y)).r);
     }
-    return vec3(open / Shadow.z, gap, edge);
+    return vec2(open / Shadow.z, gap);
+}
+
+// x, y: `map_shadow`; z: haritanin kenarina yakinlik (1 = harita yok)
+vec3 soft_shadow(vec3 n, float ndl) {
+    vec3 far = (ShadowMat * vec4(wpos, 1.0)).xyz;
+    vec3 nf = (ShadowMat * vec4(n, 0.0)).xyz;
+    vec3 nl = nf * vec3(Shadow.y, Shadow.y, -Shadow.w);
+    float texel = Shadow.x * 2.0;
+    vec3 near = vec3(far.xy * Near.x + Near.yz, far.z) + nf * vec3(Near.x, Near.x, 1.0) * (texel * Near.w * 0.7);
+    far += nf * (texel * Shadow.y * 0.7);
+    vec2 ne = abs(near.xy);
+    float leave = smoothstep(0.86, 0.96, max(ne.x, ne.y));
+    vec2 close = vec2(1.0, 0.0);
+    if (leave < 1.0) {
+        close = map_shadow(near * 0.5 + 0.5, nl, ndl, Near.w, 0.5);
+        if (leave <= 0.0) return vec3(close, 0.0);
+    }
+    vec2 fe = abs(far.xy);
+    float edge = smoothstep(0.86, 0.98, max(fe.x, fe.y));
+    if (edge >= 1.0) return vec3(1.0, 0.0, 1.0);
+    vec2 wide = map_shadow(far * 0.5 + 0.5, nl, ndl, Shadow.y, 0.0);
+    return vec3(mix(close, wide, leave), edge);
+}
+
+vec3 face_normal() {
+    vec3 n = normalize(cross(dFdx(wpos), dFdy(wpos)));
+    return dot(n, Eye.xyz - wpos) < 0.0 ? -n : n;
 }
 
 vec3 sunlight(vec3 albedo) {
-    vec3 n = normalize(cross(dFdx(wpos), dFdy(wpos)));
+    vec3 n = face_normal();
     vec3 view = normalize(Eye.xyz - wpos);
-    if (dot(n, view) < 0.0) n = -n;
+    vec4 around = cell_light(n);
+    albedo *= around.rgb;
     float ndl = dot(n, Sun.xyz);
     float leaf = lit.w > 0.5 && lit.w < 1.5 ? 1.0 : 0.0;
     float snow = lit.w > 1.5 ? 1.0 : 0.0;
@@ -143,20 +180,20 @@ vec3 sunlight(vec3 albedo) {
     vec3 sh = vec3(1.0, 0.0, 1.0);
     if (ndl > 0.0 || sss > 0.0) sh = soft_shadow(n, ndl);
     // Harita disinda (uzak): acik gokyuzu goren yer aydinlik
-    float vis = mix(sh.x, smoothstep(0.8, 1.0, lit.z), sh.z) * smoothstep(0.0, 0.25, lit.z);
+    float vis = mix(sh.x, smoothstep(0.8, 1.0, lit.y), sh.z) * smoothstep(0.0, 0.25, lit.y);
     // Kar: isik yuzeyin altinda dagilir, yuz donerken yumusak kararir
     float wrap = 0.45 * snow * SunColor.w;
     float direct = max((ndl + wrap) / (1.0 + wrap), 0.0);
-    vec3 light = mix(vec3(lit.x), lit.x * AMBIENT + SunColor.rgb * (DIRECT * vis * direct), Sun.w * lit.y);
+    vec3 light = mix(vec3(lit.x), lit.x * AMBIENT + SunColor.rgb * (DIRECT * vis * direct), Sun.w * around.a);
     vec3 c = albedo * light;
     if (leaf * sss > 0.0) {
         // Yaprak: isik arkadan girer, kalinlikla azalir, doygunlasarak cikar;
         // isiga dogru bakinca parlar
-        float through = exp(-sh.y * 0.55) * (1.0 - sh.z) * smoothstep(0.0, 0.25, lit.z);
+        float through = exp(-sh.y * 0.55) * (1.0 - sh.z) * smoothstep(0.0, 0.25, lit.y);
         float back = smoothstep(0.25, -0.35, ndl);
         float glow = pow(clamp(dot(view, -normalize(Sun.xyz + n * 0.3)), 0.0, 1.0), 4.0);
         vec3 inner = albedo * vec3(1.7, 1.55, 0.6);
-        c += inner * SunColor.rgb * (sss * lit.y * through * back * (0.6 + 1.8 * glow));
+        c += inner * SunColor.rgb * (sss * around.a * through * back * (0.6 + 1.8 * glow));
     }
     return c;
 }
@@ -164,13 +201,14 @@ vec3 sunlight(vec3 albedo) {
 
 void main() {
     // Birlestirilmis (greedy) yuzlerde doku tekrar etsin: atlas icinde fract.
-    // Doku kenarindan yarim piksel iceride kal: komsu doku sizmasin.
-    mediump vec2 t = fract(uv) * (1.0 - 2.0 * Inset.x) + Inset.x;
+    // Her doku pikselinin tam ortasi okunur: butun pikseller esit genislikte
+    // (eskiden kenardaki pikseller yarim cizilir, desen blok sinirinda bozulurdu)
+    highp vec2 t = (floor(fract(uv) * (0.5 / Inset.x)) + 0.5) * (2.0 * Inset.x);
     // MIPMAP (Dev-A): ATLAS_SAMPLE seviyeyi fract'siz UV'den secer (dikis
     // olmasin); tanimi atlas.rs chunk_shader_sources'ta (GLSL surumune gore).
     // Inset.z / Inset.w: mipmap'li atlasta doku yuvanin ortasinda (bkz.
     // BlockAtlas::shader_inset; mipmap kapaliyken 1 ve 0, eskisiyle ayni).
-    gl_FragColor = color * ATLAS_SAMPLE(Texture, cell + (Inset.w + t * Inset.z) * Inset.y,
+    gl_FragColor = ATLAS_SAMPLE(Texture, cell + (Inset.w + t * Inset.z) * Inset.y,
         uv * (Inset.z * Inset.y));
     // Cam gibi delikli dokular: saydam pikseller cizilmez (su gecisinde 0)
     if (gl_FragColor.a < Light.w) discard;
@@ -179,8 +217,11 @@ void main() {
         gl_FragColor.rgb = sunlight(gl_FragColor.rgb);
         return;
     }
+    vec3 normal = face_normal();
+#else
+    vec3 normal = vec3(0.0);
 #endif
-    gl_FragColor.rgb *= lit.x;
+    gl_FragColor.rgb *= cell_light(normal).rgb * lit.x;
 }"#;
 
 /// Golge haritasi: ayni vertex cozumu, sadece derinlik (delikli doku haric)
@@ -232,6 +273,8 @@ struct ChunkUniforms {
     sun: Vec4,
     sun_color: Vec4,
     eye: Vec4,
+    near: Vec4,
+    held: Mat4,
 }
 
 /// Sahnenin isik ayarlari (her kare; bkz. app/draw.rs)
@@ -253,14 +296,20 @@ pub struct SceneLight {
     pub shadow: f32,
     /// Isik gecirgenligi (yaprak, kar) gucu 0..1
     pub subsurface: f32,
+    /// Oyuncularin elindeki mesaleler: dunya konumu, w: isik 0..1 (0 = yok)
+    pub held: [Vec4; MAX_HELD],
 }
+
+/// Cevresini aydinlatan elde mesale sayisi (shader'da mat4)
+pub const MAX_HELD: usize = 4;
 
 impl SceneLight {
     /// Isik seviyelerinden parlaklik ve renk (shader ile ayni formul): hayvan,
     /// oyuncu, esya, mesale / kapi gibi ayri cizilenler icin
-    pub fn tint(&self, sky: u8, block: u8) -> Color {
-        let s = sky as f32 / 15.0 * self.daylight;
-        let b = block as f32 / 15.0 * self.torch;
+    /// Isik seviyeleri 0..15 (ara degerler olabilir).
+    pub fn tint(&self, sky: f32, block: f32) -> Color {
+        let s = sky / 15.0 * self.daylight;
+        let b = block / 15.0 * self.torch;
         let l = s.max(b);
         let bright = self.min + (1.0 - self.min) * l.powf(self.curve);
         let warm = ((b - s) * 2.0).clamp(0.0, 1.0);
@@ -273,12 +322,17 @@ impl SceneLight {
         )
     }
 
+    /// `p`ye elde tasinan mesalelerden gelen isik (0..15)
+    pub fn held_at(&self, p: Vec3) -> f32 {
+        self.held.iter().fold(0.0, |m, h| m.max((h.w - (h.truncate() - p).length() / 15.0) * 15.0))
+    }
+
     /// `tint`in golgeli hali: `visible` = Gunes'i gorme orani (0..1). Golge
     /// kapaliyken ayni renk.
-    pub fn shaded(&self, sky: u8, block: u8, visible: f32) -> Color {
+    pub fn shaded(&self, sky: f32, block: f32, visible: f32) -> Color {
         let c = self.tint(sky, block);
-        let s = sky as f32 / 15.0 * self.daylight;
-        let b = block as f32 / 15.0 * self.torch;
+        let s = sky / 15.0 * self.daylight;
+        let b = block / 15.0 * self.torch;
         let k = self.shadow * s / (s + b).max(0.001);
         let m = |v: f32, sun: f32| v * (1.0 - k + k * (0.62 + 0.38 * visible * sun));
         Color::new(m(c.r, self.sky.color.x), m(c.g, self.sky.color.y), m(c.b, self.sky.color.z), c.a)
@@ -296,6 +350,7 @@ impl Default for SceneLight {
             sky: SkyLight { dir: Vec3::Y, strength: 0.0, color: Vec3::ONE, scatter: 0.0 },
             shadow: 0.0,
             subsurface: 0.0,
+            held: [Vec4::ZERO; MAX_HELD],
         }
     }
 }
@@ -335,6 +390,8 @@ impl ChunkRenderer {
                     UniformDesc::new("Sun", UniformType::Float4),
                     UniformDesc::new("SunColor", UniformType::Float4),
                     UniformDesc::new("Eye", UniformType::Float4),
+                    UniformDesc::new("Near", UniformType::Float4),
+                    UniformDesc::new("Held", UniformType::Mat4),
                 ],
             },
         })
@@ -417,6 +474,7 @@ impl ChunkRenderer {
         rel: Vec3,
         atlas: &BlockAtlas,
         meshes: &[&GpuMesh],
+        cascade: usize,
     ) {
         let Some(pipeline) = &self.shadow else {
             return;
@@ -426,6 +484,9 @@ impl ChunkRenderer {
         let ctx = gl.quad_context;
         let tex = atlas.texture.raw_miniquad_id();
         ctx.begin_pass(Some(pass), miniquad::PassAction::Nothing);
+        let (matrix, (x, y, w, h)) = (frame.cascade(cascade), frame.viewport(cascade));
+        ctx.apply_viewport(x, y, w, h);
+        ctx.apply_scissor_rect(x, y, w, h);
         ctx.apply_pipeline(pipeline);
         for mesh in meshes {
             // Opak araliklar arka arkaya: tek cagri (su en sonda, golge dusurmez)
@@ -436,7 +497,7 @@ impl ChunkRenderer {
             ctx.apply_bindings_from_slice(&[buffers.0], buffers.1, &[tex]);
             let o = vec3(mesh.origin[0], mesh.origin[1], mesh.origin[2]) - rel;
             ctx.apply_uniforms(miniquad::UniformsSource::table(&ShadowUniforms {
-                projection: frame.matrix,
+                projection: matrix,
                 origin: o.extend(0.0),
                 inset: atlas.shader_inset(),
             }));
@@ -486,6 +547,8 @@ impl ChunkRenderer {
             sun: light.sky.dir.extend(light.shadow),
             sun_color: light.sky.color.extend(light.subsurface),
             eye: eye.extend(0.0),
+            near: shadow.near,
+            held: Mat4::from_cols_array_2d(&light.held.map(|h| (h - rel.extend(0.0)).to_array())),
         };
         let tex = atlas.texture.raw_miniquad_id();
         let is_gl = matches!(ctx.info().backend, miniquad::Backend::OpenGl);

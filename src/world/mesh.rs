@@ -91,14 +91,21 @@ impl MeshBuilder {
     }
     /// Her kose icin doku UV'si disaridan verilir (birlestirilmis yuzeylerde 0..N tekrar eder).
     pub(super) fn quad_uv(&mut self, p: [[f32; 3]; 4], uv: [[f32; 2]; 4], c: Color) {
-        self.quad_uv_lit(p, uv, c, light::pack(15, 0));
+        self.quad_uv_lit(p, uv, c, [[crate::render::VERTEX_LIGHT, 0]; 4]);
     }
-    /// Isikli dortgen (`light`: light::pack bicimi)
-    pub(super) fn quad_uv_lit(&mut self, p: [[f32; 3]; 4], uv: [[f32; 2]; 4], c: Color, light: u8) {
+    /// Isikli dortgen; `light` her kosenin isigi (bkz. CornerLight)
+    fn quad_uv_lit(&mut self, p: [[f32; 3]; 4], uv: [[f32; 2]; 4], c: Color, light: CornerLight) {
         let shade = (c.r * 255.0).round().clamp(0.0, 255.0) as u8;
-        for (q, t) in p.iter().zip(uv.iter()) {
-            let mut v = MeshVertex::new(*q, *t, shade);
-            v.light = [light::sky_of(light), light::block_of(light)];
+        // Dortgen 0-2 kosegeninden iki ucgene bolunur: isigi birbirine yakin
+        // olan koseler birlessin (yoksa kosede kirik gorunur)
+        let diff = |a: usize, b: usize| {
+            light[a][0].abs_diff(light[b][0]) as u32 + light[a][1].abs_diff(light[b][1]) as u32
+        };
+        let turn = (diff(0, 2) > diff(1, 3)) as usize;
+        for i in 0..4 {
+            let i = (i + turn) % 4;
+            let mut v = MeshVertex::new(p[i], uv[i], shade);
+            v.light = light[i];
             self.v.push(v);
         }
     }
@@ -145,11 +152,38 @@ pub(super) fn side_uv(width: usize, height: usize) -> [[f32; 2]; 4] {
 /// 16'lik yatay yuzler bunu zaten asmaz; dikey (yan) yuzler 512'lik dunyada asabilir.
 const MAX_MERGE: usize = 64;
 
+/// Dortgen koselerinin isigi [gokyuzu, blok], her biri 0..60 (seviye x 4:
+/// koseye degen en cok dort hucrenin ortalamasi). Maskede sira:
+/// (u0, v0), (u0, v1), (u1, v1), (u1, v0).
+type CornerLight = [[u8; 2]; 4];
+
+/// Birlestirilen yuz: ayni blok, ayni kose isiklari
+#[derive(Clone, Copy, PartialEq)]
+struct Face {
+    block: u8,
+    light: CornerLight,
+}
+
+impl Face {
+    /// Isik bu eksende degismiyorsa yan yana yuzler tek dortgen olabilir
+    fn flat_u(&self) -> bool {
+        self.light[0] == self.light[3] && self.light[1] == self.light[2]
+    }
+    fn flat_v(&self) -> bool {
+        self.light[0] == self.light[1] && self.light[3] == self.light[2]
+    }
+}
+
+/// u ekseni ters gezen yuzlerin (-X, +Z) kose sirasi
+fn mirrored(l: CornerLight) -> CornerLight {
+    [l[3], l[2], l[1], l[0]]
+}
+
 /// `mask` satirlari v, sutunlari u. Her Some hucre bir dortgene girer ve None
 /// olur: cagri bitince maske tamamen bostur (tekrar kullanilabilir).
-fn greedy_mask<const U: usize, T: Copy + PartialEq, F>(mask: &mut [[Option<T>; U]], mut emit: F)
+fn greedy_mask<const U: usize, F>(mask: &mut [[Option<Face>; U]], mut emit: F)
 where
-    F: FnMut(T, usize, usize, usize, usize),
+    F: FnMut(Face, usize, usize, usize, usize),
 {
     let rows = mask.len();
     for v in 0..rows {
@@ -160,11 +194,11 @@ where
                 continue;
             };
             let mut width = 1;
-            while u + width < U && mask[v][u + width] == Some(block) {
+            while block.flat_u() && u + width < U && mask[v][u + width] == Some(block) {
                 width += 1;
             }
             let mut height = 1;
-            'height: while v + height < rows && height < MAX_MERGE {
+            'height: while block.flat_v() && v + height < rows && height < MAX_MERGE {
                 for x in u..u + width {
                     if mask[v + height][x] != Some(block) {
                         break 'height;
@@ -248,11 +282,33 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
         }
         *lights.get(pidx(x, y, z)).unwrap_or(&0)
     };
-    // Maske anahtari: blok | isik << 8 (ayni isikli ayni bloklar birlesir)
-    let key = |b: u8, l: u8| b as u16 | (l as u16) << 8;
+    // Yuzun kose isiklari: yuzun onundeki hucre `c` ve ayni duzlemdeki
+    // komsulari. Opak hucreler ortalamaya girmez; iki yani da kapaliysa
+    // capraz hucrenin isigi koseden sizmaz.
+    let corners = |c: [i32; 3], u: usize, w: usize| -> CornerLight {
+        let at = |du: i32, dw: i32| -> Option<u8> {
+            let mut q = c;
+            q[u] += du;
+            q[w] += dw;
+            light::opacity(v.get(q[0], q[1], q[2])).map(|_| lit(q[0], q[1], q[2]))
+        };
+        let own = lit(c[0], c[1], c[2]);
+        [(-1, -1), (-1, 1), (1, 1), (1, -1)].map(|(du, dw)| {
+            let (a, b) = (at(du, 0), at(0, dw));
+            let d = if a.is_some() || b.is_some() { at(du, dw) } else { None };
+            let (mut sky, mut blk, mut n) = (0u32, 0u32, 0u32);
+            for l in [Some(own), a, b, d].into_iter().flatten() {
+                sky += light::sky_of(l) as u32;
+                blk += light::block_of(l) as u32;
+                n += 1;
+            }
+            [((sky * 4 + n / 2) / n) as u8, ((blk * 4 + n / 2) / n) as u8]
+        })
+    };
+    let key = |block: u8, light: CornerLight| Face { block, light };
     // Yan yuz maskesi: (max_y + 1) satir, butun dilimlerde tekrar kullanilir
     // (greedy_mask her seferinde bosaltir)
-    let mut side_mask = vec![[None::<u16>; 16]; (max_y + 1) as usize];
+    let mut side_mask = vec![[None::<Face>; 16]; (max_y + 1) as usize];
     let mut builders: FastMap<(u8, u8), MeshBuilder> = FastMap::default();
     // Kup olarak cizilen blok, arkasi gorunen komsu (cam, mesale, kapi
     // arkasindaki yuz cizilir; cam-cam arasi cizilmez)
@@ -269,12 +325,12 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
                 for x in 0..16 {
                     let b = v.get(x, y, z);
                     if visible(b, v.get(x, y + normal_y, z)) && !rotated(x, y, z) {
-                        mask[z as usize][x as usize] = Some(key(b, lit(x, y + normal_y, z)));
+                        mask[z as usize][x as usize] = Some(key(b, corners([x, y + normal_y, z], 0, 2)));
                     }
                 }
             }
-            greedy_mask(&mut mask[..], |k: u16, x, z, width, depth| {
-                let (b, l) = (k as u8, (k >> 8) as u8);
+            greedy_mask(&mut mask[..], |k, x, z, width, depth| {
+                let (b, l) = (k.block, k.light);
                 let yv = y as f32 + if face == 0 { 0.5 } else { -0.5 };
                 let x0 = (base_x + x as i32) as f32 - 0.5;
                 let z0 = (base_z + z as i32) as f32 - 0.5;
@@ -303,12 +359,13 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
                 for z in 0..16 {
                     let b = v.get(bx, y, z);
                     if visible(b, v.get(bx + normal_x, y, z)) && !rotated(bx, y, z) {
-                        mask[y as usize][z as usize] = Some(key(b, lit(bx + normal_x, y, z)));
+                        mask[y as usize][z as usize] = Some(key(b, corners([bx + normal_x, y, z], 2, 1)));
                     }
                 }
             }
-            greedy_mask(mask, |k: u16, z, y, width, height| {
-                let (b, l) = (k as u8, (k >> 8) as u8);
+            greedy_mask(mask, |k, z, y, width, height| {
+                let b = k.block;
+                let l = if face == 2 { k.light } else { mirrored(k.light) };
                 let xv = (base_x + x) as f32 - 0.5;
                 let z0 = (base_z + z as i32) as f32 - 0.5;
                 let z1 = z0 + width as f32;
@@ -340,12 +397,13 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
                 for x in 0..16 {
                     let b = v.get(x, y, bz);
                     if visible(b, v.get(x, y, bz + normal_z)) && !rotated(x, y, bz) {
-                        mask[y as usize][x as usize] = Some(key(b, lit(x, y, bz + normal_z)));
+                        mask[y as usize][x as usize] = Some(key(b, corners([x, y, bz + normal_z], 0, 1)));
                     }
                 }
             }
-            greedy_mask(mask, |k: u16, x, y, width, height| {
-                let (b, l) = (k as u8, (k >> 8) as u8);
+            greedy_mask(mask, |k, x, y, width, height| {
+                let b = k.block;
+                let l = if face == 4 { mirrored(k.light) } else { k.light };
                 let zv = (base_z + z) as f32 - 0.5;
                 let x0 = (base_x + x as i32) as f32 - 0.5;
                 let x1 = x0 + width as f32;
@@ -374,7 +432,7 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
         for z in 0..16 {
             for x in 0..16 {
                 if v.get(x, y, z) == WATER && v.get(x, y + 1, z) == AIR {
-                    mask[z as usize][x as usize] = Some(key(WATER, lit(x, y + 1, z)));
+                    mask[z as usize][x as usize] = Some(key(WATER, corners([x, y + 1, z], 0, 2)));
                     any = true;
                 }
             }
@@ -383,8 +441,8 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
             continue;
         }
         let yy = y as f32 + 0.4;
-        greedy_mask(&mut mask[..], |k: u16, x, z, width, depth| {
-            let l = (k >> 8) as u8;
+        greedy_mask(&mut mask[..], |k, x, z, width, depth| {
+            let l = k.light;
             let x0 = (base_x + x as i32) as f32 - 0.5;
             let z0 = (base_z + z as i32) as f32 - 0.5;
             let (x1, z1) = (x0 + width as f32, z0 + depth as f32);
@@ -436,10 +494,13 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
                 _ => ([[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]], side_uv(1, 1)),
             };
             let tex = facing_tex_dir(face, rot) as u8;
+            let (u, w) = [(0, 2), (2, 1), (0, 1)][face / 2];
+            let l = corners([x + n.0, y + n.1, z + n.2], u, w);
+            let l = if face == 3 || face == 4 { mirrored(l) } else { l };
             rot_builders
                 .entry((b, face as u8, tex))
                 .or_insert_with(MeshBuilder::new)
-                .quad_uv_lit(quad, uv, Color::new(shade[face], shade[face], shade[face], 1.0), lit(x + n.0, y + n.1, z + n.2));
+                .quad_uv_lit(quad, uv, Color::new(shade[face], shade[face], shade[face], 1.0), l);
         }
     }
     let mut opaque = finish_builders(builders, true);

@@ -56,6 +56,109 @@ pub fn has_support(world: &World, feet: Vec3) -> bool {
     false
 }
 
+/// Yan yonun birim vektoru (2 +X, 3 -X, 4 +Z, 5 -Z)
+pub fn side_vec(dir: usize) -> Vec3 {
+    match dir {
+        2 => Vec3::X,
+        3 => -Vec3::X,
+        4 => Vec3::Z,
+        _ => -Vec3::Z,
+    }
+}
+
+/// Mesalenin saklanan yonu: 0 yerde, 1..=4 duvarda (duvarin tarafi SIDES[yon - 1])
+const SIDES: [usize; 4] = [4, 2, 5, 3];
+
+/// Duvardaki mesaleden duvara dogru birim vektor (yerdeyse None)
+pub fn torch_wall(facing: u8) -> Option<Vec3> {
+    SIDES.get((facing as usize).checked_sub(1)?).map(|&d| side_vec(d))
+}
+
+/// Mesaleyi tasiyan blogun mesaleye gore yeri
+pub fn torch_support(facing: u8) -> Cell {
+    torch_wall(facing).map_or((0, -1, 0), |n| (n.x as i32, 0, n.z as i32))
+}
+
+/// `at`e konan mesalenin yonu: nisan alinan `hit` blogunun yanina, o olmazsa
+/// yere, o da olmazsa yandaki bir duvara. Tutunacak yer yoksa None.
+pub fn torch_mount(world: &World, at: Cell, hit: Cell) -> Option<u8> {
+    let holds = |f: u8| {
+        let s = torch_support(f);
+        is_solid(world.get(at.0 + s.0, at.1 + s.1, at.2 + s.2))
+    };
+    let aimed = (1..=4).find(|&f| {
+        let s = torch_support(f);
+        (at.0 + s.0, at.1 + s.1, at.2 + s.2) == hit
+    });
+    aimed.filter(|&f| holds(f)).or_else(|| (0..=4).find(|&f| holds(f)))
+}
+
+/// Mesale cubugunun boyu ve alevin cubuk dibinden yuksekligi
+pub const TORCH_STICK: f32 = 0.6;
+const TORCH_FLAME: f32 = 0.64;
+
+/// Mesale cubugunun dibi (blok merkezine gore); +Y cubuk boyunca
+pub fn torch_matrix(facing: u8) -> Mat4 {
+    match torch_wall(facing) {
+        None => Mat4::from_translation(vec3(0.0, -0.5, 0.0)),
+        Some(n) => {
+            Mat4::from_translation(n * 0.45 + vec3(0.0, -0.22, 0.0)) * Mat4::from_axis_angle(Vec3::Y.cross(-n), 0.42)
+        }
+    }
+}
+
+/// Alevin blok merkezine gore yeri
+pub fn torch_flame(facing: u8) -> Vec3 {
+    torch_matrix(facing).transform_point3(vec3(0.0, TORCH_FLAME, 0.0))
+}
+
+/// Kapi kanadinin (merkez, boy) kutusu, blok merkezine gore. Kapali: on yuzde
+/// (koyana bakan kenar); acik: yan kenara yatar.
+pub fn door_box(b: u8, facing: u8) -> (Vec3, Vec3) {
+    let rot = facing as usize;
+    let n = side_vec(SIDES[(rot + crate::blocks::is_door_open(b) as usize) % 4]);
+    let thick = 3.0 / 16.0;
+    (n * (0.5 - thick / 2.0), Vec3::ONE - n.abs() * (1.0 - thick))
+}
+
+/// Blogun nisan alinan ve cercevelenen (merkez, boy) kutusu, blok merkezine gore
+pub fn block_box(world: &World, c: Cell) -> (Vec3, Vec3) {
+    let b = world.get(c.0, c.1, c.2);
+    if b == TORCH {
+        return match torch_wall(world.facing_of(c.0, c.1, c.2)) {
+            None => (vec3(0.0, -0.13, 0.0), vec3(0.18, 0.74, 0.18)),
+            Some(n) => (n * 0.29 + vec3(0.0, 0.11, 0.0), Vec3::splat(0.18) + n.abs() * 0.24 + Vec3::Y * 0.52),
+        };
+    }
+    if is_door(b) {
+        return door_box(b, world.facing_of(c.0, c.1, c.2));
+    }
+    (Vec3::ZERO, Vec3::ONE)
+}
+
+/// Isin, blogun kendi kutusuna degiyor mu (ince bloklar hucreyi doldurmaz)
+fn hits_box(world: &World, c: Cell, eye: Vec3, dir: Vec3) -> bool {
+    let (center, size) = block_box(world, c);
+    if size == Vec3::ONE {
+        return true;
+    }
+    let o = eye - vec3(c.0 as f32, c.1 as f32, c.2 as f32) - center;
+    let (mut near, mut far) = (0.0f32, REACH);
+    for k in 0..3 {
+        let h = size[k] * 0.5;
+        if dir[k].abs() < 1e-6 {
+            if o[k].abs() > h {
+                return false;
+            }
+            continue;
+        }
+        let (a, b) = ((-h - o[k]) / dir[k], (h - o[k]) / dir[k]);
+        near = near.max(a.min(b));
+        far = far.min(a.max(b));
+    }
+    near <= far
+}
+
 /// Oyuncunun ulasabildigi en uzak mesafe (blok)
 pub const REACH: f32 = 6.0;
 
@@ -93,7 +196,7 @@ pub fn raycast(world: &World, eye: Vec3, dir: Vec3) -> Option<(Cell, Cell)> {
     let t_delta = vec3(delta(dir.x), delta(dir.y), delta(dir.z));
     let mut t = 0.0;
     while t <= REACH {
-        if is_targetable(world.get(cell.0, cell.1, cell.2)) {
+        if is_targetable(world.get(cell.0, cell.1, cell.2)) && hits_box(world, cell, eye, dir) {
             return Some((cell, prev));
         }
         prev = cell;
@@ -117,6 +220,31 @@ pub fn raycast(world: &World, eye: Vec3, dir: Vec3) -> Option<(Cell, Cell)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn torch_hangs_on_walls_and_is_aimed_by_its_own_shape() {
+        let mut world = World::new(1);
+        let mut blocks = gen_chunk_data(0, 0, 1).blocks;
+        blocks.iter_mut().for_each(|b| *b = AIR);
+        world.accept_generated(0, 0, blocks);
+        world.set(5, 30, 5, STONE);
+        // Duvarin dort yanina: her biri kendi duvarina tutunur
+        for (at, d) in [((6, 30, 5), (-1, 0, 0)), ((4, 30, 5), (1, 0, 0)), ((5, 30, 6), (0, 0, -1)), ((5, 30, 4), (0, 0, 1))] {
+            let f = torch_mount(&world, at, (5, 30, 5)).unwrap();
+            assert!((1..=4).contains(&f));
+            assert_eq!(torch_support(f), d);
+            // Alev duvardan uzaga ve yukari egik
+            let flame = torch_flame(f);
+            assert!(flame.y > 0.2 && flame.dot(torch_wall(f).unwrap()) < 0.4);
+        }
+        assert_eq!(torch_mount(&world, (5, 31, 5), (5, 30, 5)), Some(0));
+        assert_eq!(torch_mount(&world, (9, 30, 9), (9, 31, 9)), None);
+        // Yerdeki mesale: govdesine bakinca secilir, bos kosesinden gecilir
+        world.set(5, 31, 5, TORCH);
+        world.set(8, 31, 5, STONE);
+        assert_eq!(raycast(&world, vec3(3.0, 31.0, 5.0), Vec3::X).unwrap().0, (5, 31, 5));
+        assert_eq!(raycast(&world, vec3(3.0, 31.0, 5.35), Vec3::X).unwrap().0, (8, 31, 5));
+    }
 
     #[test]
     fn raycast_hits_ground_and_returns_face_neighbor() {

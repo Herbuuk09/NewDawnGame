@@ -602,10 +602,11 @@ impl SettingsScreen {
         clicked: bool,
         hover: &mut Hover,
     ) {
-        // Iki sutun: butun efektler kucuk pencerede de sigar
-        let (panel_w, gap) = (360.0f32, 16.0f32);
-        let left = (screen_width() - panel_w * 2.0 - gap) / 2.0;
-        let cell = |i: usize| (left + (i % 2) as f32 * (panel_w + gap), content_y + (i / 2) as f32 * 62.0);
+        // Uc sutun: butun efektler kucuk pencerede de sigar
+        let gap = 12.0f32;
+        let panel_w = ((screen_width() - gap * 4.0) / 3.0).min(310.0);
+        let left = (screen_width() - panel_w * 3.0 - gap * 2.0) / 2.0;
+        let cell = |i: usize| (left + (i % 3) as f32 * (panel_w + gap), content_y + (i / 3) as f32 * 62.0);
         let (px, py) = cell(0);
         hover.track(mouse, px, py, panel_w, 52.0, tips::SHADOWS);
         let label = format!("Gölgeler: {}", SHADOW_NAMES[settings.shadows.min(SHADOW_MAX)]);
@@ -613,20 +614,27 @@ impl SettingsScreen {
             settings.shadows = (settings.shadows + 1) % (SHADOW_MAX + 1);
             settings.request_save();
         }
+        // Goz uyumu olculen pozlamaya, isiga / karanliga alisma goz uyumuna dayanir
+        let auto = settings.auto_exposure;
+        let eye = auto && settings.eye_adaptation;
         let toggles = [
-            ("Ambient occlusion", tips::AMBIENT_OCCLUSION, &mut settings.ambient_occlusion),
-            ("Volumetrik ışık", tips::VOLUMETRIC, &mut settings.volumetric),
-            ("Subsurface scattering", tips::SUBSURFACE, &mut settings.subsurface),
-            ("ACES tone mapping", tips::ACES, &mut settings.aces),
-            ("Bloom", tips::BLOOM, &mut settings.bloom),
-            ("Glow", tips::GLOW, &mut settings.glow),
+            ("Ambient occlusion", tips::AMBIENT_OCCLUSION, &mut settings.ambient_occlusion, true),
+            ("Volumetrik ışık", tips::VOLUMETRIC, &mut settings.volumetric, true),
+            ("Subsurface scattering", tips::SUBSURFACE, &mut settings.subsurface, true),
+            ("ACES tone mapping", tips::ACES, &mut settings.aces, true),
+            ("Bloom", tips::BLOOM, &mut settings.bloom, true),
+            ("Glow", tips::GLOW, &mut settings.glow, true),
+            ("Auto exposure", tips::AUTO_EXPOSURE, &mut settings.auto_exposure, true),
+            ("Eye adaptation", tips::EYE_ADAPTATION, &mut settings.eye_adaptation, auto),
+            ("Light adaptation", tips::LIGHT_ADAPTATION, &mut settings.light_adaptation, eye),
+            ("Dark adaptation", tips::DARK_ADAPTATION, &mut settings.dark_adaptation, eye),
         ];
         let mut changed = false;
-        for (i, (name, tip, on)) in toggles.into_iter().enumerate() {
+        for (i, (name, tip, on, enabled)) in toggles.into_iter().enumerate() {
             let (px, y) = cell(i + 1);
             hover.track(mouse, px, y, panel_w, 52.0, tip);
-            let label = format!("{}: {}", name, if *on { "Açık" } else { "Kapalı" });
-            if button(&label, px, y, panel_w, 52.0, mouse, clicked) {
+            let label = format!("{}: {}", name, if *on && enabled { "Açık" } else { "Kapalı" });
+            if theme::draw_button(&label, px, y, panel_w, 52.0, mouse, clicked, theme::Style::Normal, enabled) {
                 *on = !*on;
                 changed = true;
             }

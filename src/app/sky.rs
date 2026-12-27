@@ -4,6 +4,7 @@ use super::*;
 use crate::character::{block_cube_textures, clear_light_tint, set_light_tint, CubeBatch};
 use crate::render::{SceneLight, SkyLight};
 use crate::world::light::{block_of, sky_of};
+use crate::world::{door_box, torch_flame, torch_matrix, TORCH_STICK};
 use std::f32::consts::TAU;
 
 /// Gunes / Ay'in kameraya uzakligi (gorunen boy buna gore)
@@ -22,9 +23,7 @@ pub fn sun_direction(hour: f32) -> Vec3 {
 /// Golge ve huzmelerin kaynagi: gunduz Gunes, gece Ay. Ufukta gucu 0'a iner,
 /// kaynak o sirada degisir (golge ziplamaz).
 pub fn sky_light(hour: f32) -> SkyLight {
-    // Yon 0.1 derecelik adimlarla: golge kenarlari her karede kipirdamaz
-    let step = daytime::HOURS_PER_DAY / 3600.0;
-    let sun = sun_direction((hour / step).round() * step);
+    let sun = sun_direction(hour);
     let smooth = |a: f32, b: f32, v: f32| {
         let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
@@ -36,10 +35,10 @@ pub fn sky_light(hour: f32) -> SkyLight {
             dir: sun,
             strength,
             color: vec3(1.0, 0.66, 0.38).lerp(vec3(1.0, 0.97, 0.9), high),
-            scatter: strength * (0.9 - 0.45 * high),
+            scatter: strength * (0.5 - 0.15 * high),
         }
     } else {
-        SkyLight { dir: -sun, strength: strength * 0.7, color: vec3(0.78, 0.88, 1.0), scatter: strength * 0.05 }
+        SkyLight { dir: -sun, strength: strength * 0.7, color: vec3(0.78, 0.88, 1.0), scatter: strength * 0.035 }
     }
 }
 
@@ -56,39 +55,129 @@ fn light_visible(world: &World, dir: Vec3, p: Vec3) -> f32 {
     (open(p) as u8 + open(p + vec3(0.3, 0.45, 0.3)) as u8) as f32 * 0.5
 }
 
-/// Kameraya bakan kare (dunya ekseninde `dir` yonunde, `size` kenar)
-fn sky_square(batch: &mut CubeBatch, camera: Vec3, dir: Vec3, size: f32, color: Color) {
+/// Gunes ve Ay'in piksel deseni (yuvarlak, basamakli kenar): 0 bos, 1 kenar,
+/// 2 orta halka, 3 ic
+const DISC: [&[u8; 11]; 11] = [
+    b"00111111100",
+    b"01122222110",
+    b"11223332211",
+    b"12233333221",
+    b"12333333321",
+    b"12333333321",
+    b"12333333321",
+    b"12233333221",
+    b"11223332211",
+    b"01122222110",
+    b"00111111100",
+];
+/// Ay'in kraterleri (sutun, satir)
+const CRATERS: [(usize, usize); 9] = [(3, 3), (4, 3), (3, 4), (7, 4), (7, 6), (6, 7), (7, 7), (4, 8), (2, 6)];
+
+/// Gokyuzunde `dir` yonunde duran yuvarlak cisim. `color`: (deger, sutun,
+/// satir) -> renk; ayni renkli yan yana pikseller tek dortgen olur.
+fn sky_disc(batch: &mut CubeBatch, camera: Vec3, dir: Vec3, size: f32, color: impl Fn(u8, usize, usize) -> Color) {
     let center = camera + dir * SKY_DISTANCE;
-    let right = dir.cross(Vec3::Z).normalize_or_zero() * (size / 2.0);
-    let up = right.cross(dir).normalize_or_zero() * (size / 2.0);
-    let v = |p: Vec3| macroquad::models::Vertex::new2(p, vec2(0.0, 0.0), color);
-    let (a, b, c, d) = (center - right - up, center + right - up, center + right + up, center - right + up);
-    batch.tri(None, [v(a), v(b), v(c)]);
-    batch.tri(None, [v(a), v(c), v(d)]);
+    let right = dir.cross(Vec3::Z).normalize_or_zero() * size;
+    let up = right.cross(dir).normalize_or_zero() * size;
+    let at = |x: usize, y: usize| center + right * (x as f32 / 11.0 - 0.5) + up * (0.5 - y as f32 / 11.0);
+    for (y, row) in DISC.iter().enumerate() {
+        let mut x = 0;
+        while x < 11 {
+            let from = x;
+            if row[x] == b'0' {
+                x += 1;
+                continue;
+            }
+            let c = color(row[x] - b'0', x, y);
+            while x < 11 && row[x] != b'0' && color(row[x] - b'0', x, y) == c {
+                x += 1;
+            }
+            let v = |p: Vec3| macroquad::models::Vertex::new2(p, vec2(0.0, 0.0), c);
+            let (a, b, d, e) = (at(from, y + 1), at(x, y + 1), at(x, y), at(from, y));
+            batch.tri(None, [v(a), v(b), v(d)]);
+            batch.tri(None, [v(a), v(d), v(e)]);
+        }
+    }
 }
 
-/// Gunes ve Ay (arazinin arkasinda kalir: derinlige yazilmadan once cizilir)
+/// `dir` yonundeki cismin cevresinde, tam ona ortali yumusak hale.
+/// `reach`: yaricap (radyan), `color.a`: merkezdeki guc
+fn sky_halo(batch: &mut CubeBatch, camera: Vec3, dir: Vec3, reach: f32, color: Color) {
+    const AROUND: usize = 28;
+    const RINGS: usize = 9;
+    let right = dir.cross(Vec3::Z).normalize_or_zero();
+    let up = right.cross(dir).normalize_or_zero();
+    let point = |ring: usize, i: usize| {
+        let k = ring as f32 / RINGS as f32;
+        let (sin, cos) = (k * reach).sin_cos();
+        let (y, x) = (i as f32 / AROUND as f32 * TAU).sin_cos();
+        let at = camera + (dir * cos + (right * x + up * y) * sin) * SKY_DISTANCE;
+        macroquad::models::Vertex::new2(at, vec2(0.0, 0.0), Color { a: color.a * (1.0 - k).powi(3), ..color })
+    };
+    for ring in 0..RINGS {
+        for i in 0..AROUND {
+            let (a, b, c, d) = (point(ring, i), point(ring, i + 1), point(ring + 1, i + 1), point(ring + 1, i));
+            batch.tri(None, [a, b, c]);
+            batch.tri(None, [a, c, d]);
+        }
+    }
+}
+
+/// Gokyuzu kubbesi: her yonun kendi rengi (bkz. daytime::sky_color_at)
+fn draw_sky_dome(batch: &mut CubeBatch, camera: Vec3, hour: f32, sun: Vec3) {
+    const AROUND: usize = 32;
+    // Ufukta sik, tepede seyrek (yuksekligin sinusu)
+    const RINGS: [f32; 14] = [-1.0, -0.6, -0.25, -0.08, 0.0, 0.05, 0.1, 0.17, 0.26, 0.38, 0.52, 0.7, 0.88, 1.0];
+    let point = |ring: usize, i: usize| {
+        let y = RINGS[ring];
+        let flat = (1.0 - y * y).max(0.0).sqrt();
+        let a = i as f32 / AROUND as f32 * TAU;
+        let dir = vec3(a.cos() * flat, y, a.sin() * flat);
+        macroquad::models::Vertex::new2(camera + dir * SKY_DISTANCE, vec2(0.0, 0.0), daytime::sky_color_at(hour, dir, sun))
+    };
+    for ring in 0..RINGS.len() - 1 {
+        for i in 0..AROUND {
+            let (a, b, c, d) = (point(ring, i), point(ring, i + 1), point(ring + 1, i + 1), point(ring + 1, i));
+            batch.tri(None, [a, b, c]);
+            batch.tri(None, [a, c, d]);
+        }
+    }
+}
+
+/// Gokyuzu, Gunes ve Ay (arazinin arkasinda kalir: derinlige yazilmadan once cizilir)
 pub fn draw_sky_bodies(camera: Vec3, hour: f32) {
     clear_light_tint();
     let sun = sun_direction(hour);
-    let mut batch = CubeBatch::new();
     unsafe {
         get_internal_gl().quad_gl.depth_test(false);
     }
+    let mut batch = CubeBatch::new();
+    draw_sky_dome(&mut batch, camera, hour, sun);
+    batch.flush();
     if sun.y > -0.2 {
-        sky_square(&mut batch, camera, sun, SUN_SIZE * 1.6, Color::new(1.0, 0.85, 0.45, 0.18));
-        sky_square(&mut batch, camera, sun, SUN_SIZE, Color::new(1.0, 0.93, 0.62, 1.0));
+        let low = 1.0 - (sun.y / 0.4).clamp(0.0, 1.0);
+        let rise = ((sun.y + 0.2) / 0.2).clamp(0.0, 1.0);
+        sky_halo(&mut batch, camera, sun, 0.55, Color::new(1.0, 0.95 - 0.27 * low, 0.80 - 0.42 * low, 0.55 * rise));
+        sky_disc(&mut batch, camera, sun, SUN_SIZE, |v, _, _| match v {
+            1 => Color::from_rgba(255, 207, 71, 255),
+            2 => Color::from_rgba(255, 255, 164, 255),
+            _ => Color::from_rgba(255, 255, 224, 255),
+        });
     }
     let moon = -sun;
     if moon.y > -0.2 {
-        sky_square(&mut batch, camera, moon, MOON_SIZE, Color::new(0.86, 0.88, 0.92, 1.0));
-        // Ay lekeleri
-        let right = moon.cross(Vec3::Z).normalize_or_zero();
-        let up = right.cross(moon).normalize_or_zero();
-        for (dx, dy, s) in [(-0.2, 0.15, 0.28), (0.22, -0.1, 0.22), (0.05, -0.28, 0.16)] {
-            let off = (right * dx + up * dy) * MOON_SIZE / SKY_DISTANCE;
-            sky_square(&mut batch, camera, (moon + off).normalize(), MOON_SIZE * s, Color::new(0.70, 0.72, 0.78, 1.0));
-        }
+        // Gece goz karanliga alisir: Ay soluk cizilir ki deseni beyaza patlamasin
+        let rise = ((moon.y + 0.2) / 0.2).clamp(0.0, 1.0);
+        let dark = 1.0 - daytime::daylight(hour);
+        sky_halo(&mut batch, camera, moon, 0.4, Color::new(0.30, 0.38, 0.58, 0.35 * rise * dark));
+        let k = 0.36 + 0.58 * daytime::daylight(hour);
+        let tone = |r: f32, g: f32, b: f32| Color::new(r / 255.0 * k, g / 255.0 * k, b / 255.0 * k, 1.0);
+        sky_disc(&mut batch, camera, moon, MOON_SIZE, |v, x, y| match v {
+            1 => tone(140.0, 156.0, 194.0),
+            _ if CRATERS.contains(&(x, y)) => tone(162.0, 174.0, 202.0),
+            2 => tone(206.0, 214.0, 232.0),
+            _ => tone(240.0, 244.0, 252.0),
+        });
     }
     batch.flush();
     unsafe {
@@ -96,22 +185,43 @@ pub fn draw_sky_bodies(camera: Vec3, hour: f32) {
     }
 }
 
-/// Hucrenin isik rengi (dunya cizimleri icin)
-pub fn tint_at(world: &World, light: &SceneLight, p: Vec3) -> Color {
+/// `p`deki isik (gokyuzu, blok; 0..15): cevredeki sekiz hucrenin yumusak
+/// ortalamasi, yurudukce basamak basamak degismez. Opak hucreler sayilmaz.
+pub fn smooth_light(world: &World, p: Vec3) -> (f32, f32) {
+    let base = p.floor();
+    let f = p - base;
+    let (mut sky, mut blk, mut total) = (0.0, 0.0, 0.0);
+    for i in 0..8 {
+        let o = [i & 1, i >> 1 & 1, i >> 2];
+        let w = (0..3).fold(1.0, |w, k| w * if o[k] == 1 { f[k] } else { 1.0 - f[k] });
+        let c = (base.x as i32 + o[0], base.y as i32 + o[1], base.z as i32 + o[2]);
+        if w > 0.0 && crate::world::light::opacity(world.get(c.0, c.1, c.2)).is_some() {
+            let l = world.light_at(c.0, c.1, c.2);
+            sky += w * sky_of(l) as f32;
+            blk += w * block_of(l) as f32;
+            total += w;
+        }
+    }
+    if total > 0.01 {
+        return (sky / total, blk / total);
+    }
     let c = cell_of(p);
     let l = world.light_at(c.0, c.1, c.2);
-    let visible = if light.shadow > 0.0 && sky_of(l) > 0 { light_visible(world, light.sky.dir, p) } else { 0.0 };
-    light.shaded(sky_of(l), block_of(l), visible)
+    (sky_of(l) as f32, block_of(l) as f32)
 }
 
-/// Yan yonun birim vektoru (2 +X, 3 -X, 4 +Z, 5 -Z)
-fn dir_vec(dir: usize) -> Vec3 {
-    match dir {
-        2 => Vec3::X,
-        3 => -Vec3::X,
-        4 => Vec3::Z,
-        _ => -Vec3::Z,
-    }
+/// Elinde mesale olan oyuncunun cevreye yaydigi isik (bkz. SceneLight::held)
+pub fn held_torch(feet: Vec3, eye_height: f32, yaw: f32, time: f32) -> Vec4 {
+    let flicker = 1.0 + 0.015 * (time * 9.0).sin() + 0.01 * (time * 23.0).sin();
+    let front = vec3(yaw.cos(), 0.0, yaw.sin());
+    (feet + vec3(0.0, eye_height * 0.85, 0.0) + front * 0.3).extend(14.0 / 15.0 * flicker)
+}
+
+/// Hucrenin isik rengi (dunya cizimleri icin)
+pub fn tint_at(world: &World, light: &SceneLight, p: Vec3) -> Color {
+    let (sky, blk) = smooth_light(world, p);
+    let visible = if light.shadow > 0.0 && sky > 0.0 { light_visible(world, light.sky.dir, p) } else { 0.0 };
+    light.shaded(sky, blk.max(light.held_at(p)), visible)
 }
 
 /// Mesaleler ve kapilar (kameraya yakin chunk'lardaki)
@@ -130,25 +240,16 @@ pub fn draw_special_blocks(world: &World, textures: &HashMap<(u8, u8), Texture2D
                 let p = vec3(x as f32, y as f32, z as f32);
                 if b == TORCH {
                     set_light_tint(tint_at(world, light, p));
-                    batch.color_cube(&m, p + vec3(0.0, -0.2, 0.0), vec3(0.125, 0.6, 0.125), Color::new(0.45, 0.30, 0.14, 1.0));
+                    let facing = world.facing_of(x, y, z);
+                    let stick = Mat4::from_translation(p) * torch_matrix(facing);
+                    batch.color_cube(&stick, vec3(0.0, TORCH_STICK * 0.5, 0.0), vec3(0.125, TORCH_STICK, 0.125), Color::new(0.45, 0.30, 0.14, 1.0));
                     // Alev kendi isigini verir: boyanmaz
                     clear_light_tint();
-                    crate::render::add_flame(&mut flames, &m, p + FLAME_OFFSET, 0.16);
+                    crate::render::add_flame(&mut flames, &m, p + torch_flame(facing), 0.16);
                 } else if is_door(b) {
                     set_light_tint(tint_at(world, light, p));
-                    // Kapali: on yuzde (koyana bakan kenar); acik: yan kenara yatar
-                    let rot = world.facing_of(x, y, z) as usize;
-                    let cycle = [4usize, 2, 5, 3];
-                    let front = cycle[rot % 4];
-                    let side = if is_door_open(b) { cycle[(rot + 1) % 4] } else { front };
-                    let n = dir_vec(side);
-                    let thick = 3.0 / 16.0;
-                    let center = p + n * (0.5 - thick / 2.0);
-                    let size = vec3(
-                        if n.x != 0.0 { thick } else { 1.0 },
-                        1.0,
-                        if n.z != 0.0 { thick } else { 1.0 },
-                    );
+                    let (center, size) = door_box(b, world.facing_of(x, y, z));
+                    let center = p + center;
                     match block_cube_textures(textures, b) {
                         Some(t) => batch.block_cube(&m, center, size, t, WHITE),
                         None => batch.color_cube(&m, center, size, face_color(b, 0, 1.0, 1.0)),
@@ -162,8 +263,6 @@ pub fn draw_special_blocks(world: &World, textures: &HashMap<(u8, u8), Texture2D
     crate::render::flush_flames(&mut flames);
 }
 
-/// Alevin blok merkezine gore yeri
-const FLAME_OFFSET: Vec3 = vec3(0.0, 0.14, 0.0);
 /// Mesale halesinin gorundugu en uzak mesafe (blok)
 const GLOW_DISTANCE: f32 = 56.0;
 
@@ -181,7 +280,7 @@ pub fn visible_flames(world: &World, fade: &mut FlameFade, eye: Vec3, front: Vec
                 continue;
             };
             for &(x, y, z) in &chunk.specials {
-                let to = vec3(x as f32, y as f32, z as f32) + FLAME_OFFSET - eye;
+                let to = vec3(x as f32, y as f32 + 0.14, z as f32) - eye;
                 let d = to.length();
                 if d < GLOW_DISTANCE && (d < 4.0 || to.dot(front) > 0.0) && world.get(x, y, z) == TORCH {
                     near.push((d, (x, y, z)));
@@ -200,7 +299,7 @@ pub fn visible_flames(world: &World, fade: &mut FlameFade, eye: Vec3, front: Vec
     });
     let mut out = Vec::with_capacity(near.len());
     for (d, cell) in near {
-        let at = vec3(cell.0 as f32, cell.1 as f32, cell.2 as f32) + FLAME_OFFSET;
+        let at = vec3(cell.0 as f32, cell.1 as f32, cell.2 as f32) + torch_flame(world.facing_of(cell.0, cell.1, cell.2));
         let v = fade.entry(cell).or_insert(0.0);
         *v = (*v + if flame_seen(world, eye, at) { step } else { -step }).clamp(0.0, 1.0);
         if *v <= 0.0 {

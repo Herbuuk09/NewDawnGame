@@ -221,26 +221,28 @@ pub fn draw_chunk_shadows(
     frame: &ShadowFrame,
     rel: Vec3,
 ) {
-    let frustum = Frustum::from_matrix(frame.matrix);
-    let mut meshes: Vec<&GpuMesh> = Vec::new();
-    let inside = |x0: f32, z0: f32, size: f32, max_y: i32| {
-        let min = vec3(x0 - 3.0, -1.0, z0 - 3.0) - rel;
-        frustum.aabb_visible(min, vec3(x0 + size + 3.0, max_y as f32 + 2.0, z0 + size + 3.0) - rel)
-    };
-    for (&(cx, cz), c) in world.chunks.iter() {
-        if let Some(mesh) = c.mesh.as_ref().filter(|_| c.has_mesh()) {
-            if inside(cx as f32 * 16.0, cz as f32 * 16.0, 16.0, c.max_y) && !world.region_covers(cx, cz) {
-                meshes.push(mesh);
+    for cascade in 0..crate::render::CASCADES {
+        let frustum = Frustum::from_matrix(frame.cascade(cascade));
+        let mut meshes: Vec<&GpuMesh> = Vec::new();
+        let inside = |x0: f32, z0: f32, size: f32, max_y: i32| {
+            let min = vec3(x0 - 3.0, -1.0, z0 - 3.0) - rel;
+            frustum.aabb_visible(min, vec3(x0 + size + 3.0, max_y as f32 + 2.0, z0 + size + 3.0) - rel)
+        };
+        for (&(cx, cz), c) in world.chunks.iter() {
+            if let Some(mesh) = c.mesh.as_ref().filter(|_| c.has_mesh()) {
+                if inside(cx as f32 * 16.0, cz as f32 * 16.0, 16.0, c.max_y) && !world.region_covers(cx, cz) {
+                    meshes.push(mesh);
+                }
             }
         }
-    }
-    for (&rk, r) in world.regions.iter() {
-        let size = region_span(rk) as f32 * 16.0;
-        if let Some(mesh) = r.mesh.as_ref() {
-            if inside(rk.0 as f32 * size, rk.1 as f32 * size, size, r.max_y) && !world.region_replaced(rk) {
-                meshes.push(mesh);
+        for (&rk, r) in world.regions.iter() {
+            let size = region_span(rk) as f32 * 16.0;
+            if let Some(mesh) = r.mesh.as_ref() {
+                if inside(rk.0 as f32 * size, rk.1 as f32 * size, size, r.max_y) && !world.region_replaced(rk) {
+                    meshes.push(mesh);
+                }
             }
         }
+        renderer.draw_shadow(pass, frame, rel, atlas, &meshes, cascade);
     }
-    renderer.draw_shadow(pass, frame, rel, atlas, &meshes);
 }

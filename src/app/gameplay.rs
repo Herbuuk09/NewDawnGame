@@ -282,15 +282,17 @@ impl App {
                 }
             }
         }
-        g.player_anim.update(g.player.pos, g.player.on_ground, f.dt);
+        // Cizilen konumla: tikler (20 Hz) arasinda da ayaklar yere sabit kalsin
+        g.player_anim.update(g.player.render_pos(), g.player.on_ground, f.dt);
         // Govde yonu: birinci sahiste bakisa kilitli (F5'e basinca hizali baslar),
         // ucuncu sahiste kafa 45 dereceye kadar govdeden bagimsiz doner.
         g.body_yaw = if g.camera_view.is_third_person() {
-            let moving = g.player_anim.speed > 0.3;
-            crate::character::follow_body_yaw(g.body_yaw, g.player.yaw, moving, f.dt)
+            let heading = crate::character::heading(g.player.yaw, g.player_anim.velocity);
+            crate::character::follow_body_yaw(g.body_yaw, g.player.yaw, heading, f.dt)
         } else {
             g.player.yaw
         };
+        g.player_anim.step_feet(g.body_yaw, g.player.on_ground, f.dt);
         // Olum nedeni: bu karede olduren hasarin kaynagi
         let mut cause = DeathCause::Other;
         if bench_survival {

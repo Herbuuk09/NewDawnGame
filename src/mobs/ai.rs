@@ -53,6 +53,38 @@ pub fn collides(world: &World, pos: Vec3, kind: MobKind) -> bool {
     false
 }
 
+/// Kutudan tasan govde ve kafanin (bkz. MobKind::overhang) kac noktasi kati
+/// blogun icinde. Hareket ve donus bu sayiyi artiramaz: hayvan bloga girmez,
+/// bir sekilde girmisse (yanina blok kondu) cikabilir.
+pub fn body_hits(world: &World, pos: Vec3, yaw: f32, kind: MobKind) -> usize {
+    let (sin, cos) = yaw.sin_cos();
+    let mut hits = 0;
+    for &(ahead, half, low, high) in kind.overhang() {
+        for side in [-half, 0.0, half] {
+            for y in [low, high] {
+                let p = pos + vec3(cos * ahead - sin * side, y, sin * ahead + cos * side);
+                let c = cell_of(p);
+                hits += is_solid(world.get(c.0, c.1, c.2)) as usize;
+            }
+        }
+    }
+    hits
+}
+
+/// Hayvani `yaw`a dondurur; govdesi ya da kafasi bloga girecekse donmez,
+/// yer acmak icin biraz geri cekilir
+fn turn(m: &mut Mob, world: &World, yaw: f32) {
+    let now = body_hits(world, m.pos, m.yaw, m.kind);
+    if body_hits(world, m.pos, yaw, m.kind) <= now {
+        m.yaw = yaw;
+        return;
+    }
+    let back = m.pos - vec3(m.yaw.cos(), 0.0, m.yaw.sin()) * 0.03;
+    if !collides(world, back, m.kind) && body_hits(world, back, m.yaw, m.kind) <= now {
+        m.pos = back;
+    }
+}
+
 /// Ayak hizasi suyun icinde mi?
 fn in_water(world: &World, pos: Vec3) -> bool {
     let c = cell_of(pos + vec3(0.0, 0.4, 0.0));
@@ -87,7 +119,7 @@ pub fn animate(m: &mut Mob, speed: f32, dt: f32) {
 }
 
 /// Durum makinesi: dur -> dolas -> dur; vurulunca kac. `r`: 0..1 rastgele.
-fn think(m: &mut Mob, dt: f32, r: [f32; 3]) {
+fn think(m: &mut Mob, world: &World, dt: f32, r: [f32; 3]) {
     m.ai_timer -= dt;
     match m.ai {
         AiState::Idle => {
@@ -120,7 +152,7 @@ fn think(m: &mut Mob, dt: f32, r: [f32; 3]) {
         }
     }
     let rate = if m.ai == AiState::Flee { 8.0 } else { 3.0 };
-    m.yaw = turn_towards(m.yaw, m.target_yaw, rate * dt);
+    turn(m, world, turn_towards(m.yaw, m.target_yaw, rate * dt));
 }
 
 /// Bir hayvanin bir karesi (host / tek oyunculu)
@@ -134,7 +166,7 @@ pub fn step(m: &mut Mob, world: &World, dt: f32, r: [f32; 3]) {
         *t += dt;
         m.speed = 0.0;
     } else {
-        think(m, dt, r);
+        think(m, world, dt, r);
     }
     let dir = vec2(m.yaw.cos(), m.yaw.sin());
     // Hedef yone donmeden yurumez
@@ -187,10 +219,11 @@ fn physics(m: &mut Mob, world: &World, dt: f32) -> bool {
     let mut blocked = false;
     m.on_ground = false;
     for _ in 0..steps {
+        let hits = body_hits(world, m.pos, m.yaw, m.kind);
         for axis in [0usize, 2] {
             let mut p = m.pos;
             p[axis] += m.vel[axis] * h;
-            if collides(world, p, m.kind) {
+            if collides(world, p, m.kind) || body_hits(world, p, m.yaw, m.kind) > hits {
                 blocked = true;
                 m.knock[axis] = 0.0;
             } else {
@@ -199,7 +232,9 @@ fn physics(m: &mut Mob, world: &World, dt: f32) -> bool {
         }
         let mut p = m.pos;
         p.y += m.vel.y * h;
-        if !collides(world, p, m.kind) {
+        // Yukari ziplarken kafa tavana girmesin (inerken govde takilmaz)
+        let bumps = m.vel.y > 0.0 && body_hits(world, p, m.yaw, m.kind) > body_hits(world, m.pos, m.yaw, m.kind);
+        if !collides(world, p, m.kind) && !bumps {
             m.pos = p;
             continue;
         }

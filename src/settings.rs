@@ -72,6 +72,11 @@ pub struct Settings {
     pub bloom: bool,
     /// Mesalelerin cevresindeki isik halesi
     pub glow: bool,
+    /// Otomatik pozlama; alttakiler onun uzerine kurulur (bkz. render::PostSettings)
+    pub auto_exposure: bool,
+    pub eye_adaptation: bool,
+    pub light_adaptation: bool,
+    pub dark_adaptation: bool,
     /// Sesli sohbette diger oyuncularin ses seviyesi (yuzde, 0..MAX_VOICE_VOLUME)
     pub voice_volume: f32,
     /// Mikrofon hassasiyeti (0..100): yuksek = kisik sesler de gonderilir
@@ -128,6 +133,10 @@ impl Settings {
             aces: true,
             bloom: true,
             glow: true,
+            auto_exposure: true,
+            eye_adaptation: true,
+            light_adaptation: true,
+            dark_adaptation: true,
             voice_volume: 100.0,
             mic_sensitivity: 50.0,
             pending_save: false,
@@ -313,6 +322,10 @@ impl Settings {
                         "aces" => s.aces = v == "1",
                         "bloom" => s.bloom = v == "1",
                         "glow" => s.glow = v == "1",
+                        "auto_exposure" => s.auto_exposure = v == "1",
+                        "eye_adaptation" => s.eye_adaptation = v == "1",
+                        "light_adaptation" => s.light_adaptation = v == "1",
+                        "dark_adaptation" => s.dark_adaptation = v == "1",
                         "mic_sensitivity" => {
                             if let Ok(f) = v.parse::<f32>() {
                                 if f.is_finite() {
@@ -370,6 +383,10 @@ impl Settings {
             s.aces = b.fx & 32 != 0;
             s.bloom = b.fx & 64 != 0;
             s.glow = b.fx & 128 != 0;
+            s.auto_exposure = b.fx & 256 != 0;
+            s.eye_adaptation = b.fx & 512 != 0;
+            s.light_adaptation = b.fx & 1024 != 0;
+            s.dark_adaptation = b.fx & 2048 != 0;
             s.chunk_loading = 2;
             s.particles = true;
             s.leaf_quality = 1;
@@ -391,6 +408,10 @@ impl Settings {
             aces: self.aces,
             bloom: self.bloom,
             glow: self.glow,
+            auto_exposure: self.auto_exposure,
+            eye_adaptation: self.eye_adaptation,
+            light_adaptation: self.light_adaptation,
+            dark_adaptation: self.dark_adaptation,
         }
     }
 
@@ -442,6 +463,10 @@ impl Settings {
             "shadows={}\nambient_occlusion={}\nvolumetric={}\nsubsurface={}\naces={}\nbloom={}\nglow={}\n",
             self.shadows, self.ambient_occlusion as u8, self.volumetric as u8, self.subsurface as u8, self.aces as u8,
             self.bloom as u8, self.glow as u8
+        ));
+        text.push_str(&format!(
+            "auto_exposure={}\neye_adaptation={}\nlight_adaptation={}\ndark_adaptation={}\n",
+            self.auto_exposure as u8, self.eye_adaptation as u8, self.light_adaptation as u8, self.dark_adaptation as u8
         ));
         let _ = std::fs::write(Settings::path(), text);
     }

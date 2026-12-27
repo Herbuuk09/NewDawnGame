@@ -14,18 +14,27 @@ fn draw_pose_sheet(eye: Vec3, textures: &std::collections::HashMap<(u8, u8), Tex
     let base = Pose { body_yaw: PI + 0.6, time: 1.0, ..Default::default() };
     let side = Pose { body_yaw: PI * 0.5 + 0.25, ..base };
     let hold = |id: u8| Pose { held: Some(id), ..base };
-    let walk = |phase: f32| Pose { walk_phase: phase, walk_amount: 1.0, ..side };
+    // Gercek yuruyus: `speed` hizla `frames` kare gitmis karakter
+    let walk = |speed: f32, frames: i32| {
+        let (yaw, dt) = (side.body_yaw, 1.0 / 60.0);
+        let mut anim = Animator::default();
+        for i in 0..frames {
+            anim.update(vec3(yaw.cos(), 0.0, yaw.sin()) * (speed * dt * i as f32), true, dt);
+            anim.step_feet(yaw, true, dt);
+        }
+        Pose { walk_phase: anim.phase, walk_amount: anim.amount, feet: anim.feet(yaw), hips: anim.hips, ..side }
+    };
     let chop = |swing: f32| Pose { swing, held: Some(IRON_PICKAXE), ..side };
     let top = [base, hold(IRON_PICKAXE), hold(STONE_AXE), hold(IRON_SHOVEL), hold(TORCH), hold(STONE), hold(RAW_BEEF), hold(IRON_INGOT)];
     let mid = [
-        walk(0.0),
-        walk(0.8),
-        Pose { held: Some(IRON_AXE), ..walk(2.4) },
+        walk(4.3, 90),
+        walk(4.3, 94),
+        walk(4.3, 98),
+        Pose { held: Some(IRON_AXE), ..walk(4.3, 102) },
+        walk(5.6, 97),
         chop(0.3),
         chop(0.5),
-        chop(0.65),
-        Pose { crouch: true, held: Some(TORCH), ..side },
-        Pose { air: 1.0, ..side },
+        Pose { crouch: true, held: Some(TORCH), ..walk(1.3, 80) },
     ];
     let at = |i: usize, y: f32| eye + vec3(10.0, y, (i as f32 - 3.5) * 1.75);
     for (row, y) in [(top, 1.6), (mid, -0.8)] {
@@ -44,6 +53,18 @@ fn draw_pose_sheet(eye: Vec3, textures: &std::collections::HashMap<(u8, u8), Tex
         draw_posed(kind, at(i * 5 / 2 + 1, -2.7) + vec3(0.0, 0.0, 0.7), PI * 0.5 + 0.3, 0.0, 0.0, 1.0);
     }
 }
+/// Oyuncunun golgesinin boyu (1 tam, 0 yok): ayaklarin altindaki zemine
+/// uzakliga gore. Gercekte de yuksekteki kucuk cismin tam golgesi kuculur.
+fn shadow_size(world: &World, feet: Vec3) -> f32 {
+    const FROM: f32 = 8.0;
+    const TO: f32 = 26.0;
+    let c = cell_of(feet);
+    let ground = (0..=TO as i32 + 1).map(|d| c.1 - d).find(|&y| is_solid(world.get(c.0, y, c.2)));
+    let height = ground.map_or(TO, |y| (feet.y - y as f32 - 0.5).max(0.0));
+    let t = ((TO - height) / (TO - FROM)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// Cesetler ve iskeletler (uzaktakiler cizilmez)
 fn draw_corpses(corpses: &[Corpse], camera: Vec3, tint: &dyn Fn(Vec3) -> Color) {
     for c in corpses.iter().filter(|c| (c.pos - camera).length() < 96.0) {
@@ -96,6 +117,22 @@ fn free_distance(from: Vec3, dir: Vec3, len: f32, solid: impl Fn(Cell) -> bool) 
         t += 0.02;
     }
     len
+}
+
+/// Ucuncu sahis kamerasinin izledigi nokta: goze hafif gecikmeyle yetisir
+/// (hizlaninca oyuncu biraz one kacar, durunca kamera yumusakca gelir).
+/// Birinci sahiste ve isinlaninca gozun kendisi. Araya blok girerse onunde kalir.
+pub(super) fn follow_eye(from: Vec3, eye: Vec3, view: CameraView, dt: f32, solid: impl Fn(Cell) -> bool) -> Vec3 {
+    if view == CameraView::FirstPerson || (from - eye).length() > 4.0 {
+        return eye;
+    }
+    let keep = vec3((-dt * 11.0).exp(), (-dt * 8.0).exp(), (-dt * 11.0).exp());
+    let lag = (from - eye) * keep;
+    let len = lag.length();
+    if len < 1e-3 {
+        return eye;
+    }
+    eye + lag / len * free_distance(eye, lag / len, len, solid)
 }
 
 /// Omuz ustu kamera: once gozden `right` yonune, sonra `dir` yonune gidilir.
@@ -274,13 +311,15 @@ impl App {
         let needs_map = sun_ok && sky.strength > 0.0 && (s.shadows > 0 || s.volumetric || s.subsurface);
         // Yeni gelen mesh'ler GPU'ya bir kez yuklenir, sonra her karede sadece cizilir
         g.world.upload_pending();
-        let map = needs_map.then(|| gfx.shadow_map.begin(s.shadows, sky.dir, camera_position, f.front, rel)).flatten();
+        let map = needs_map.then(|| gfx.shadow_map.begin(s.shadows, sky.dir, camera_position, rel)).flatten();
         if !(s.shadows > 0 || s.volumetric || s.subsurface) {
             gfx.shadow_map.release();
         }
         let shadow = map.unwrap_or_else(|| gfx.shadow_map.disabled());
         let pose = Pose {
             body_yaw: g.body_yaw,
+            feet: g.player_anim.feet(g.body_yaw),
+            hips: g.player_anim.hips,
             head_yaw: head_yaw_for(g.body_yaw, g.player.yaw),
             head_pitch: g.player.pitch,
             walk_phase: g.player_anim.phase,
@@ -295,34 +334,51 @@ impl App {
         };
         if let (Some(frame), Some(pass)) = (map, gfx.shadow_map.pass()) {
             draw_chunk_shadows(&g.world, &gfx.chunk_renderer, &gfx.textures.atlas, pass, &frame, rel);
+            // Yerden yukseldikce oyuncunun golgesi kuculur, sonunda kaybolur
+            let own_shadow = shadow_size(&g.world, g.player.render_pos());
             // Oyuncular, hayvanlar, esyalar, kapilar da golge dusurur
-            set_camera(&crate::render::ShadowCamera(frame.matrix));
-            unsafe {
-                let gl = get_internal_gl().quad_gl;
-                gl.render_pass(Some(pass));
-                gl.push_model_matrix(Mat4::from_translation(-rel));
-            }
-            crate::character::clear_light_tint();
-            sky::draw_special_blocks(&g.world, &gfx.textures.blocks, camera_position, &crate::render::SceneLight::default());
-            if !g.health.dead {
-                draw_character(g.player.render_pos(), &pose, &Look::local(), 1.0);
-            }
-            for r in self.net.remotes.values().filter(|r| r.visible()) {
-                draw_character(r.avatar.pos, &r.avatar.pose(), &r.look, 1.0);
-            }
-            draw_corpses(&g.world.corpses, camera_position, &|_| WHITE);
-            g.mobs.draw(camera_position, &|_| WHITE);
-            g.dropped.draw(&gfx.textures.blocks, get_time() as f32, &|_| WHITE);
-            unsafe {
-                get_internal_gl().quad_gl.pop_model_matrix();
+            for cascade in 0..crate::render::CASCADES {
+                set_camera(&crate::render::ShadowCamera(frame.cascade(cascade), frame.viewport(cascade)));
+                unsafe {
+                    let gl = get_internal_gl().quad_gl;
+                    gl.render_pass(Some(pass));
+                    gl.push_model_matrix(Mat4::from_translation(-rel));
+                }
+                crate::character::clear_light_tint();
+                sky::draw_special_blocks(&g.world, &gfx.textures.blocks, camera_position, &crate::render::SceneLight::default());
+                if !g.health.dead && own_shadow > 0.02 {
+                    let feet = g.player.render_pos();
+                    let middle = feet + vec3(0.0, 0.9, 0.0);
+                    let shrink = Mat4::from_translation(middle) * Mat4::from_scale(Vec3::splat(own_shadow)) * Mat4::from_translation(-middle);
+                    unsafe {
+                        get_internal_gl().quad_gl.push_model_matrix(shrink);
+                    }
+                    draw_character(feet, &pose, &Look::local(), 1.0);
+                    unsafe {
+                        get_internal_gl().quad_gl.pop_model_matrix();
+                    }
+                }
+                for r in self.net.remotes.values().filter(|r| r.visible()) {
+                    draw_character(r.avatar.pos, &r.avatar.pose(), &r.look, 1.0);
+                }
+                draw_corpses(&g.world.corpses, camera_position, &|_| WHITE);
+                g.mobs.draw(camera_position, &|_| WHITE);
+                g.dropped.draw(&gfx.textures.blocks, get_time() as f32, &|_| WHITE);
+                unsafe {
+                    get_internal_gl().quad_gl.pop_model_matrix();
+                }
             }
         }
+        let open = (sky::smooth_light(&g.world, camera_position).0 / 3.0).min(1.0);
+        gfx.sky_open += (open - gfx.sky_open) * (1.0 - (-f.dt * 4.0).exp());
         gfx.post_frame = Some(crate::render::PostFrame {
             settings: crate::render::PostSettings { volumetric: s.volumetric && map.is_some(), ..s.post() },
             camera: Camera3D { render_target: None, ..render_camera },
             shadow,
             sky,
+            open: gfx.sky_open,
             exposure: 1.0,
+            dt: f.dt,
             flames: if s.glow {
                 sky::visible_flames(&g.world, &mut gfx.flame_fade, camera_position, f.front, rel, get_time() as f32, f.dt)
             } else {
@@ -342,7 +398,27 @@ impl App {
         // Isik: gokyuzu isigi gun isigiyla (gece ay isigi kadar), mesale rengi
         let day = daytime::daylight(g.world.time_of_day);
         let warm = t.light_warm;
+        // Elinde mesale olan oyuncular cevrelerini aydinlatir
+        let time = get_time() as f32;
+        let mut held = [Vec4::ZERO; crate::render::MAX_HELD];
+        let own = (f.held == Some(TORCH) && !g.health.dead)
+            .then(|| sky::held_torch(g.player.render_pos(), g.player.eye_h, g.player.yaw, time));
+        let mut others: Vec<Vec4> = self
+            .net
+            .remotes
+            .values()
+            .filter(|r| r.visible() && r.avatar.held() == Some(TORCH))
+            .map(|r| {
+                let pose = r.avatar.pose();
+                sky::held_torch(r.avatar.pos, if pose.crawl { 0.6 } else { 1.6 }, pose.body_yaw, time)
+            })
+            .collect();
+        others.sort_by(|a, b| (a.truncate() - camera_position).length_squared().total_cmp(&(b.truncate() - camera_position).length_squared()));
+        for (slot, torch) in held.iter_mut().zip(own.into_iter().chain(others)) {
+            *slot = torch;
+        }
         let scene_light = crate::render::SceneLight {
+            held,
             daylight: t.light_moon + (1.0 - t.light_moon) * day,
             min: t.light_min,
             curve: t.light_curve,
@@ -353,10 +429,11 @@ impl App {
             subsurface: if s.subsurface && map.is_some() { sky.strength } else { 0.0 },
         };
         gfx.scene_light = scene_light;
-        // Pozlama: goz karanliga / aydinliga yaklasik bir saniyede alisir
+        // Otomatik pozlama kapaliyken: goz, bulundugu yerin isigina yaklasik
+        // bir saniyede alisir (acikken postfx.rs ekrandan olcer)
         let ec = cell_of(f.eye);
         let l = g.world.light_at(ec.0, ec.1, ec.2);
-        let seen = scene_light.tint(crate::world::light::sky_of(l), crate::world::light::block_of(l));
+        let seen = scene_light.tint(crate::world::light::sky_of(l) as f32, crate::world::light::block_of(l) as f32);
         let target = crate::render::exposure_for(seen.r.max(seen.g));
         gfx.exposure = if gfx.exposure <= 0.0 {
             target
@@ -440,8 +517,15 @@ impl App {
         g.particles.draw();
 
         if let Some((hit, _)) = f.target {
-            let p = vec3(hit.0 as f32, hit.1 as f32, hit.2 as f32);
-            draw_cube_wires(p, vec3(1.02, 1.02, 1.02), BLACK);
+            // Kutu blogun tam uzerinde. Yuzeyle ic ice titremesin diye buyutulmez,
+            // butun koseler kameraya dogru binde iki yaklastirilir: ekranda
+            // blogun kenarina birebir oturur, arada bosluk kalmaz.
+            const PULL: f32 = 0.998;
+            let (center, size) = block_box(&g.world, hit);
+            let p = vec3(hit.0 as f32, hit.1 as f32, hit.2 as f32) + center;
+            let p = camera_position + (p - camera_position) * PULL;
+            let size = size * PULL;
+            draw_cube_wires(p, size, BLACK);
             // Kirma ilerlemesi: blok giderek kararir
             // (--bench-shot outline: sabit ilerlemeyle hep cizilir)
             let progress = match g.breaking {
@@ -452,7 +536,7 @@ impl App {
             if let Some(progress) = progress {
                 draw_cube(
                     p,
-                    vec3(1.006, 1.006, 1.006),
+                    size,
                     None,
                     Color::new(0.0, 0.0, 0.0, 0.12 + 0.45 * progress),
                 );
@@ -563,6 +647,23 @@ mod tests {
         let fp = camera_setup(CameraView::FirstPerson, eye, front, |_| false);
         assert!(!fp.draw_model && fp.draw_hand && fp.show_crosshair);
         assert_eq!(fp.target, eye + front);
+    }
+
+    #[test]
+    fn third_person_camera_lags_then_catches_up() {
+        let view = CameraView::ThirdBack;
+        let (mut eye, mut cam) = (vec3(0.5, 5.0, 0.5), vec3(0.5, 5.0, 0.5));
+        for _ in 0..60 {
+            eye.x += 5.6 / 60.0;
+            cam = follow_eye(cam, eye, view, 1.0 / 60.0, |_| false);
+        }
+        assert!((0.3..0.8).contains(&(eye.x - cam.x)), "{}", eye.x - cam.x);
+        for _ in 0..60 {
+            cam = follow_eye(cam, eye, view, 1.0 / 60.0, |_| false);
+        }
+        assert!((eye - cam).length() < 0.01);
+        assert_eq!(follow_eye(cam, eye + Vec3::X, CameraView::FirstPerson, 0.016, |_| false), eye + Vec3::X);
+        assert_eq!(follow_eye(cam, eye + Vec3::X * 50.0, view, 0.016, |_| false), eye + Vec3::X * 50.0);
     }
 
     #[test]
