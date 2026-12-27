@@ -244,7 +244,10 @@ impl App {
         let mut broke_block: Option<(Cell, u8)> = None;
         let mut placed_block: Option<(Cell, u8)> = None;
         let held = g.inventory.selected_block(g.selected);
-        f.held = held;
+        f.held = match self.bench.as_ref().map(|b| b.shot()) {
+            Some(crate::bench::BenchShot::Poses(id)) => (id != 0).then_some(id),
+            _ => held,
+        };
         // Tiklayinca / kazarken kol sallanir (birinci ve ucuncu sahis)
         if can_interact
             && (is_mouse_button_pressed(MouseButton::Left)

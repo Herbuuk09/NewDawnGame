@@ -5,7 +5,7 @@
 //! Modelin gruplari (kemikler) ada gore pivotlari etrafinda oynatilir; her
 //! ucgen CPU'da donusturulup yuz yonune gore golgelendirilir, butun karakter
 //! tek bir mesh olarak cizilir.
-use super::blocks::{face_color, WOODEN_PICKAXE};
+use super::blocks::face_color;
 use super::mobs::builtin;
 use super::mobs::models::{self, ModelDef};
 use super::survival::is_tool_or_item;
@@ -53,6 +53,12 @@ pub struct Pose {
     pub crouch: bool,
     /// Hasar kizarmasi (0..1, 0 = yok): model kirmiziya boyanir
     pub hurt: f32,
+    /// Havada olma miktari (0..1): bacaklar toplanir
+    pub air: f32,
+    /// Nefes alma saati (sn)
+    pub time: f32,
+    /// Sag eldeki esya: kolun durusu ona gore degisir
+    pub held: Option<u8>,
 }
 
 /// Hareketten yurume animasyonunu cikarir (yerel ve uzak oyuncular icin)
@@ -66,6 +72,9 @@ pub struct Animator {
     swinging: bool,
     /// Son karedeki yatay hiz (blok / saniye)
     pub speed: f32,
+    /// Havada olma miktari (0..1) ve nefes alma saati (sn)
+    pub air: f32,
+    pub time: f32,
 }
 
 impl Animator {
@@ -82,6 +91,8 @@ impl Animator {
         self.speed += (speed - self.speed) * (dt * 12.0).min(1.0);
         let target = if grounded { (self.speed / 4.5).min(1.25) } else { 0.15 };
         self.amount += (target - self.amount) * (dt * 10.0).min(1.0);
+        self.air += (if grounded { 0.0 } else { 1.0 } - self.air) * (dt * 9.0).min(1.0);
+        self.time = (self.time + dt) % 3600.0;
         if grounded {
             // Bir adim ~0.9 blok: bacak dongusu hiza bagli
             self.phase = (self.phase + moved.min(1.0) * 3.4) % (PI * 2.0);
@@ -249,6 +260,9 @@ impl RemoteAvatar {
             swing: self.anim.swing_progress(),
             crouch: self.crouch,
             hurt: (self.hurt / HURT_FLASH_SECS).clamp(0.0, 1.0),
+            air: self.anim.air,
+            time: self.anim.time,
+            held: self.held(),
         }
     }
 }
@@ -287,10 +301,10 @@ pub fn head_yaw_for(body: f32, look: f32) -> f32 {
 
 // ======================= KARAKTER =======================
 // Oyuncu modeli `models/player.bbmodel` (gomulu yedegi exe'de, bkz.
-// mobs::models). Gruplar: body, head, arm_left, arm_right, hand_right
-// (eldeki esya), leg_left, leg_right. Model yerel eksenleri:
+// mobs::models). Gruplar: body, head, arm_* > forearm_* (> hand_right: avucun
+// ortasi, eldeki esya), leg_* > shin_*. Model yerel eksenleri:
 // +Z = ileri, +Y = yukari, +X = karakterin solu.
-/// Kol boyu (birinci sahiste eldeki esyanin yeri)
+/// Kol boyu (el grubu olmayan eski modelde esyanin yeri)
 const ARM_H: f32 = 0.66;
 
 /// Govde donusu: model +Z'si oyuncunun bakis yonune (cos yaw, sin yaw) doner
@@ -312,35 +326,107 @@ fn head_rotation(pose: &Pose, lean: f32) -> Mat4 {
         * Mat4::from_rotation_x(-pose.head_pitch.clamp(-1.3, 1.3))
 }
 
-/// Poz animasyonu: grubun pivotu etrafindaki yerel donusumu (yurume,
-/// kol vurusu, comelme, kafa bakisi). Bilinmeyen grup: None (durus).
-fn player_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
-    let crouch_drop = if pose.crouch { 0.18 } else { 0.0 };
-    let lean = if pose.crouch { 0.45 } else { 0.0 };
-    let swing = pose.walk_phase.sin() * 0.75 * pose.walk_amount.min(1.2);
-    // Her adimda govde hafifce yukari kalkar
-    let bounce = (pose.walk_phase * 2.0).sin().abs() * 0.03 * pose.walk_amount.min(1.0);
-    // Bacaklar kalcadan doner; comelince kalca geri ve asagi
-    let leg = |s: f32| {
-        Mat4::from_translation(vec3(0.0, -crouch_drop * 0.5, if pose.crouch { -0.08 } else { 0.0 })) * Mat4::from_rotation_x(-s)
-    };
-    match name {
-        "leg_left" => Some(leg(swing)),
-        "leg_right" => Some(leg(-swing)),
-        "body" => Some(Mat4::from_translation(vec3(0.0, -crouch_drop + bounce, 0.0)) * torso_lean(lean)),
-        // Kollar karsi bacakla birlikte sallanir, hafif yana acik
-        "arm_left" => Some(Mat4::from_rotation_x(swing * 0.9) * Mat4::from_rotation_z(0.06)),
-        "arm_right" => {
-            let mut rot_x = -swing * 0.9;
-            let mut rot_z = -0.06;
-            if pose.swing > 0.0 {
-                let s = (pose.swing * PI).sin();
-                rot_x -= s * 1.6;
-                rot_z -= s * 0.35;
-            }
-            Some(Mat4::from_rotation_x(rot_x) * Mat4::from_rotation_z(rot_z))
+/// Eldeki esyanin tutulus bicimi
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Grip {
+    /// Alet / cubuk: sap one ve biraz yukari
+    Tool,
+    /// Mesale: dik
+    Torch,
+    /// Blok: onde tasinir
+    Block,
+    /// Et: vurusta agza goturulur
+    Food,
+    /// Komur, kulce
+    Small,
+}
+
+fn grip_of(id: u8) -> Grip {
+    use crate::blocks::{COOKED_MEAT, RAW_MEAT, STICK, TORCH};
+    match id {
+        TORCH => Grip::Torch,
+        RAW_MEAT | COOKED_MEAT => Grip::Food,
+        STICK => Grip::Tool,
+        _ if crate::survival::tool_info(id).is_some() => Grip::Tool,
+        _ if is_tool_or_item(id) => Grip::Small,
+        _ => Grip::Block,
+    }
+}
+
+/// Sag kolun vurus egrisi: `s` (0..1) -> (kolun kalkisi, dirsek bukulmesi).
+/// Once geri / yukari kurulur, sonra hizla one iner ve yerine doner.
+fn chop(s: f32) -> (f32, f32) {
+    const KEYS: [(f32, f32, f32); 5] = [(0.0, 0.0, 0.0), (0.3, 1.9, 0.75), (0.6, 0.95, -0.15), (0.75, 0.75, -0.1), (1.0, 0.0, 0.0)];
+    for w in KEYS.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if s <= b.0 {
+            let k = ((s - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
+            let k = k * k * (3.0 - 2.0 * k);
+            return (a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k);
         }
-        "head" => Some(head_rotation(pose, lean)),
+    }
+    (0.0, 0.0)
+}
+
+/// Poz animasyonu: grubun pivotu etrafindaki yerel donusumu (yurume,
+/// kol vurusu, comelme, ziplama, nefes, kafa bakisi). Eklem acilari: diz ayagi
+/// geri, dirsek eli one buker. Bilinmeyen grup: None (durus).
+fn player_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
+    let amount = pose.walk_amount.min(1.2);
+    let crouch = if pose.crouch { 1.0 } else { 0.0 };
+    let crouch_drop = 0.18 * crouch;
+    let air = pose.air.clamp(0.0, 1.0);
+    let ground = 1.0 - air;
+    // Hizlandikca govde hafif one egilir
+    let lean = 0.45 * crouch + 0.07 * (amount - 0.6).max(0.0);
+    let (sin, cos) = pose.walk_phase.sin_cos();
+    let swing = sin * 0.75 * amount;
+    // Her adimda govde hafifce yukari kalkar, omuzlar adima karsi doner
+    let bounce = (sin * cos * 2.0).abs() * 0.03 * amount.min(1.0);
+    let hit = (pose.swing * PI).sin().max(0.0);
+    let twist = sin * 0.10 * amount + hit * 0.22;
+    let breath = (pose.time * 1.7).sin() * (1.0 - amount.min(1.0));
+    // `side`: sol +1, sag -1. Kalca one / geri; one giden bacagin dizi bukulur
+    let leg = |side: f32| {
+        let lift = -0.55 * crouch - 0.35 * air - 0.22 * side * air;
+        Mat4::from_translation(vec3(0.0, -crouch_drop * 0.45, -0.05 * crouch)) * Mat4::from_rotation_x(lift - swing * side * (0.35 + 0.65 * ground))
+    };
+    let knee = |side: f32| {
+        let step = (cos * side).max(0.0) * 0.95 * amount * ground;
+        Mat4::from_rotation_x(0.95 * crouch + 0.75 * air + 0.06 * amount + step)
+    };
+    // Sag kol esyaya gore durur: (kol one, dirsek, yurume salinimi carpani)
+    let (raise, bend, sway) = match pose.held.map(grip_of) {
+        None => (0.0, 0.14, 1.0),
+        Some(Grip::Tool) => (0.10, 0.60, 0.45),
+        Some(Grip::Torch) => (0.30, 1.15, 0.2),
+        Some(Grip::Block) => (0.25, 0.95, 0.25),
+        Some(Grip::Food | Grip::Small) => (0.15, 0.95, 0.35),
+    };
+    let run = 0.45 * amount;
+    match name {
+        "leg_left" => Some(leg(1.0)),
+        "leg_right" => Some(leg(-1.0)),
+        "shin_left" => Some(knee(1.0)),
+        "shin_right" => Some(knee(-1.0)),
+        "body" => Some(
+            Mat4::from_translation(vec3(0.0, -crouch_drop + bounce + breath * 0.004, 0.0)) * torso_lean(lean) * Mat4::from_rotation_y(twist),
+        ),
+        // Kollar karsi bacakla birlikte sallanir, hafif yana acik
+        "arm_left" => Some(Mat4::from_rotation_x(swing * 0.9 - 0.25 * air) * Mat4::from_rotation_z(0.06 + breath * 0.015 + 0.35 * air)),
+        "forearm_left" => Some(Mat4::from_rotation_x(-(0.14 + run + breath * 0.03 + (-sin).max(0.0) * 0.3 * amount + 0.3 * air))),
+        "arm_right" => {
+            let up = if pose.held.map(grip_of) == Some(Grip::Food) { hit * 0.55 } else { chop(pose.swing).0 };
+            let z = -0.06 - breath * 0.015 - 0.35 * air * sway - hit * 0.2;
+            Some(Mat4::from_rotation_x(-swing * 0.9 * sway - raise - up - 0.25 * air * sway) * Mat4::from_rotation_z(z))
+        }
+        "forearm_right" => {
+            let extra = if pose.held.map(grip_of) == Some(Grip::Food) { hit * 1.15 } else { chop(pose.swing).1 };
+            let walk = (run + sin.max(0.0) * 0.3 * amount + 0.3 * air) * if pose.held.is_some() { 0.25 } else { 1.0 };
+            Some(Mat4::from_rotation_x(-(bend + walk + breath * 0.03 + extra).clamp(0.0, 2.2)))
+        }
+        // Kafa govdenin donusunu izlemez, bakis yonunde kalir
+        "head" => Some(Mat4::from_rotation_y(-twist) * head_rotation(pose, lean)),
         _ => None,
     }
 }
@@ -597,69 +683,115 @@ impl Drop for CubeBatch {
 }
 
 // ======================= ELDEKI ESYA =======================
-/// `m` donusumunde (orijin = esyanin merkezi) eldeki esyayi cizer
-pub fn draw_held_item(m: Mat4, id: u8, textures: &HashMap<(u8, u8), Texture2D>, scale: f32) {
-    // Donusum GPU'da (model matrisi): kenar pikselleri eskisiyle birebir ayni
-    unsafe {
-        get_internal_gl().quad_gl.push_model_matrix(m * Mat4::from_scale(Vec3::splat(scale)));
-    }
+/// Tasinan blogun ortasi (avuca gore)
+const BLOCK_IN_HAND: Vec3 = Vec3::new(0.0, -0.13, 0.05);
+
+/// Eldeki esyayi cizer. `hand`: avucun ortasi (hand_right); kol asagi
+/// sarkarken +Z ileri, -Y parmak ucu. Sap +Z boyunca avuctan gecer, aletin
+/// agzi -Y'ye bakar: kol kalkip inince agiz one vurur.
+pub fn draw_held_item(hand: Mat4, id: u8, textures: &HashMap<(u8, u8), Texture2D>) {
     let mut batch = CubeBatch::new();
+    if grip_of(id) == Grip::Block {
+        let m = hand * Mat4::from_translation(BLOCK_IN_HAND);
+        match block_cube_textures(textures, id) {
+            Some(t) => {
+                for (f, (corners, uv)) in block_cube_corners(Vec3::ZERO, Vec3::splat(0.25)).into_iter().enumerate() {
+                    batch.quad(Some(t[f]), &m, corners, uv, shaded(&m, corners, WHITE));
+                }
+            }
+            None => shaded_box(&mut batch, &m, Vec3::ZERO, Vec3::splat(0.25), face_color(id, 1, 1.0, 1.0)),
+        }
+        return;
+    }
+    for (center, size, color) in held_boxes(id) {
+        shaded_box(&mut batch, &hand, center, size, color);
+    }
+    batch.flush();
     if id == crate::blocks::TORCH {
-        // Sap ileri dogru, alev ucunda
-        batch.color_cube(&Mat4::IDENTITY, Vec3::ZERO, vec3(0.09, 0.09, 0.44), Color::new(0.45, 0.30, 0.14, 1.0));
-        batch.flush();
-        let tip = Mat4::from_translation(vec3(0.0, 0.0, 0.26)) * Mat4::from_rotation_x(FRAC_PI_2);
+        let tip = hand * Mat4::from_translation(vec3(0.0, 0.0, 0.38)) * Mat4::from_rotation_x(FRAC_PI_2);
         let tint = LIGHT_TINT.with(|t| t.replace([1.0, 1.0, 1.0]));
-        crate::render::add_flame(&mut batch, &tip, Vec3::ZERO, 0.12);
+        crate::render::add_flame(&mut batch, &tip, Vec3::ZERO, 0.10);
         LIGHT_TINT.with(|t| t.set(tint));
         crate::render::flush_flames(&mut batch);
-    } else {
-        add_held_item(&mut batch, id, textures);
-        batch.flush();
-    }
-    unsafe {
-        get_internal_gl().quad_gl.pop_model_matrix();
     }
 }
 
-/// Eldeki esyayi (esya merkezi orijinde) biriktiriciye ekler
-fn add_held_item(batch: &mut CubeBatch, id: u8, textures: &HashMap<(u8, u8), Texture2D>) {
-    let m = Mat4::IDENTITY;
-    if is_tool_or_item(id) {
-        let color = face_color(id, 1, 1.0, 1.0);
-        use crate::survival::{tool_info, ToolKind};
-        let head = crate::ui::tool_head_colors(id).0;
-        let _ = WOODEN_PICKAXE;
-        if let Some((kind, _)) = tool_info(id) {
-            match kind {
-                // Sap ileri dogru, bas ustte
-                ToolKind::Pickaxe => {
-                    batch.color_cube(&m, vec3(0.0, 0.0, 0.0), vec3(0.06, 0.06, 0.45), color);
-                    batch.color_cube(&m, vec3(0.0, 0.04, 0.2), vec3(0.36, 0.07, 0.07), head);
-                }
-                // Bas sapin ucunda tek yana
-                ToolKind::Axe => {
-                    batch.color_cube(&m, vec3(0.0, 0.0, 0.0), vec3(0.06, 0.06, 0.45), color);
-                    batch.color_cube(&m, vec3(0.08, 0.04, 0.17), vec3(0.14, 0.05, 0.16), head);
-                }
-                // Sapin ucunda yassi agiz
-                ToolKind::Shovel => {
-                    batch.color_cube(&m, vec3(0.0, 0.0, 0.0), vec3(0.05, 0.05, 0.42), color);
-                    batch.color_cube(&m, vec3(0.0, 0.0, 0.26), vec3(0.14, 0.03, 0.14), head);
+/// Yuzun yonune gore golgeli renk (modellerin golgesiyle ayni)
+fn shaded(m: &Mat4, c: [Vec3; 4], color: Color) -> Color {
+    let p = c.map(|c| m.transform_point3(c));
+    // block_cube_corners koseleri disaridan bakana gore hep ayni sirada
+    let k = models::face_shade((p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero(), 1.0);
+    Color::new(color.r * k, color.g * k, color.b * k, color.a)
+}
+
+fn shaded_box(batch: &mut CubeBatch, m: &Mat4, center: Vec3, size: Vec3, color: Color) {
+    for (corners, uv) in block_cube_corners(center, size) {
+        batch.quad(None, m, corners, uv, shaded(m, corners, color));
+    }
+}
+
+/// Esyanin kutulari (merkez, boy, renk), `draw_held_item` ekseninde
+fn held_boxes(id: u8) -> Vec<(Vec3, Vec3, Color)> {
+    use crate::blocks::{COOKED_MEAT, RAW_MEAT, STICK, TORCH};
+    use crate::survival::{tool_info, ToolKind};
+    let tone = |c: Color, k: f32| Color::new((c.r * k).min(1.0), (c.g * k).min(1.0), (c.b * k).min(1.0), 1.0);
+    let wood = Color::new(0.52, 0.36, 0.18, 1.0);
+    let mut out = Vec::new();
+    // Sap: iki tonlu parcalar, avucun biraz arkasindan `to`ya kadar
+    let mut handle = |to: f32| {
+        let (from, n) = (-0.14f32, 5);
+        let step = (to - from) / n as f32;
+        for i in 0..n {
+            out.push((vec3(0.0, 0.0, from + step * (i as f32 + 0.5)), vec3(0.05, 0.05, step), tone(wood, if i % 2 == 0 { 1.0 } else { 0.86 })));
+        }
+    };
+    if let Some((kind, _)) = tool_info(id) {
+        let (light, dark) = crate::ui::tool_head_colors(id);
+        handle(0.46);
+        match kind {
+            // Kavisli iki uc: vurus yonunde ve arkada
+            ToolKind::Pickaxe => {
+                out.push((vec3(0.0, 0.0, 0.46), vec3(0.075, 0.20, 0.07), light));
+                for s in [-1.0f32, 1.0] {
+                    out.push((vec3(0.0, s * 0.14, 0.435), vec3(0.065, 0.10, 0.065), light));
+                    out.push((vec3(0.0, s * 0.215, 0.395), vec3(0.055, 0.07, 0.06), dark));
                 }
             }
-        } else if id == crate::blocks::STICK {
-            batch.color_cube(&m, vec3(0.0, 0.0, 0.0), vec3(0.05, 0.05, 0.42), color);
-        } else {
-            batch.color_cube(&m, Vec3::ZERO, vec3(0.06, 0.24, 0.28), color);
+            // Genis agiz vurus yonunde, arkada kisa topuz
+            ToolKind::Axe => {
+                out.push((vec3(0.0, 0.0, 0.40), vec3(0.075, 0.09, 0.13), dark));
+                out.push((vec3(0.0, -0.09, 0.40), vec3(0.055, 0.10, 0.17), light));
+                out.push((vec3(0.0, -0.165, 0.39), vec3(0.035, 0.05, 0.25), tone(light, 1.12)));
+            }
+            // Sapin ucunda yassi agiz
+            ToolKind::Shovel => {
+                out.push((vec3(0.0, 0.0, 0.46), vec3(0.07, 0.06, 0.07), dark));
+                out.push((vec3(0.0, 0.0, 0.565), vec3(0.17, 0.035, 0.16), light));
+                out.push((vec3(0.0, 0.0, 0.665), vec3(0.11, 0.03, 0.05), tone(light, 1.1)));
+            }
         }
-    } else {
-        let size = Vec3::splat(0.3);
-        match block_cube_textures(textures, id) {
-            Some(t) => batch.block_cube(&m, Vec3::ZERO, size, t, WHITE),
-            None => batch.color_cube(&m, Vec3::ZERO, size, face_color(id, 1, 1.0, 1.0)),
+        return out;
+    }
+    match id {
+        TORCH => handle(0.33),
+        STICK => handle(0.40),
+        RAW_MEAT | COOKED_MEAT => {
+            let (meat, fat) = crate::ui::meat_colors(id == COOKED_MEAT);
+            let bone = Color::new(0.93, 0.89, 0.80, 1.0);
+            out.push((vec3(0.0, 0.0, 0.0), vec3(0.05, 0.05, 0.26), bone));
+            out.push((vec3(0.0, 0.0, -0.12), vec3(0.08, 0.08, 0.05), bone));
+            out.push((vec3(0.0, 0.0, 0.21), vec3(0.15, 0.17, 0.20), meat));
+            out.push((vec3(0.0, 0.0, 0.32), vec3(0.10, 0.12, 0.04), tone(meat, 0.85)));
+            out.push((vec3(0.0, 0.09, 0.21), vec3(0.11, 0.03, 0.15), fat));
+        }
+        // Komur, kulce ve diger kucuk esyalar: parmak ucunda
+        _ => {
+            let c = face_color(id, 1, 1.0, 1.0);
+            out.push((vec3(0.0, -0.11, 0.03), vec3(0.11, 0.09, 0.20), c));
+            out.push((vec3(0.0, -0.165, 0.03), vec3(0.08, 0.03, 0.15), tone(c, 1.2)));
         }
     }
+    out
 }
 
 // ======================= BIRINCI SAHIS EL =======================
@@ -682,6 +814,26 @@ impl Camera for HandCamera {
     fn viewport(&self) -> Option<(i32, i32, i32, i32)> {
         None
     }
+}
+
+/// Birinci sahiste esyanin durusu: sap biraz one yatar ve yana doner ki
+/// aletin yandan bicimi gorunsun
+fn held_in_view(hand: Mat4, id: u8) -> Mat4 {
+    let (tilt, turn, scale) = match grip_of(id) {
+        Grip::Tool => (0.55, 1.0, 0.72),
+        Grip::Torch => (0.2, 0.0, 0.8),
+        // Blok avucun ustunde, kendi ortasindan cevrilir: kosesi gorunur
+        Grip::Block => {
+            return hand
+                * Mat4::from_translation(vec3(0.0, -0.04, 0.17))
+                * Mat4::from_rotation_x(0.3)
+                * Mat4::from_rotation_z(0.7)
+                * Mat4::from_scale(Vec3::splat(0.8))
+                * Mat4::from_translation(-BLOCK_IN_HAND);
+        }
+        Grip::Food | Grip::Small => (0.35, 0.6, 0.85),
+    };
+    hand * Mat4::from_rotation_x(tilt) * Mat4::from_rotation_z(turn) * Mat4::from_scale(Vec3::splat(scale))
 }
 
 /// Birinci sahis el / eldeki esya. Sahnenin kendi kamerasi (`view_proj`) ile
@@ -746,19 +898,20 @@ pub fn draw_first_person_hand(
     // Sag kol (ve alt gruplari) oyuncu modelinden: omuz = `arm` orijini
     let reg = models::registry();
     let pi = models::index_in(&reg, models::PLAYER_NAME);
+    let mut hand = arm * Mat4::from_translation(vec3(0.0, -ARM_H + 0.06, 0.0));
     if let Some((pi, def, i)) = pi.and_then(|pi| reg.get(pi as usize).and_then(|d| Some((pi, d, d.part("arm_right")?)))) {
-        let mats = models::subtree(def, i, arm * Mat4::from_translation(-def.parts[i].pivot));
+        let place = arm * Mat4::from_translation(-def.parts[i].pivot);
+        if let Some(h) = def.part("hand_right") {
+            hand = place * Mat4::from_translation(def.parts[h].pivot);
+        }
+        let mats = models::subtree(def, i, place);
         let texture = player_texture(def, look);
         let mut batch = CubeBatch::new();
         models::add_parts(&mut batch, pi, &mats, 0.0, brightness, texture.as_ref());
         batch.flush();
     }
     if let Some(id) = held {
-        let item = arm
-            * Mat4::from_translation(vec3(0.0, -ARM_H + 0.02, 0.20))
-            * Mat4::from_rotation_x(FRAC_PI_2 - 0.2)
-            * Mat4::from_rotation_y(0.7);
-        draw_held_item(item, id, textures, 0.62);
+        draw_held_item(held_in_view(hand, id), id, textures);
     }
 }
 
@@ -923,43 +1076,64 @@ mod tests {
         assert!(wrap_angle(FRAC_PI_2 - avatar.pose().body_yaw).abs() < 0.05);
     }
 
-    /// Eski kutu modelinin (draw_character) sag el donusumu
-    fn old_hand(feet: Vec3, pose: &Pose) -> Mat4 {
-        let crouch_drop = if pose.crouch { 0.18 } else { 0.0 };
-        let lean = if pose.crouch { 0.45 } else { 0.0 };
-        let swing = pose.walk_phase.sin() * 0.75 * pose.walk_amount.min(1.2);
-        let bounce = (pose.walk_phase * 2.0).sin().abs() * 0.03 * pose.walk_amount.min(1.0);
-        let root = Mat4::from_translation(feet) * body_rotation(pose.body_yaw);
-        let torso = root * Mat4::from_translation(vec3(0.0, 0.72 - crouch_drop + bounce, 0.0)) * torso_lean(lean);
-        let mut rot_x = -swing * 0.9;
-        let mut rot_z = -0.06;
-        if pose.swing > 0.0 {
-            let s = (pose.swing * PI).sin();
-            rot_x -= s * 1.6;
-            rot_z -= s * 0.35;
-        }
-        let shoulder = torso
-            * Mat4::from_translation(vec3(-(0.23 + 0.095), 0.66 - 0.04, 0.0))
-            * Mat4::from_rotation_x(rot_x)
-            * Mat4::from_rotation_z(rot_z);
-        shoulder * Mat4::from_translation(vec3(0.0, -ARM_H + 0.06, 0.12))
+    fn player_def() -> ModelDef {
+        models::parse(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/models/player.bbmodel")).unwrap(), "player").unwrap()
     }
 
     #[test]
-    fn player_model_poses_like_old_box_model() {
-        let def = models::parse(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/models/player.bbmodel")).unwrap(), "player").unwrap();
-        let feet = vec3(3.0, 20.0, -7.0);
-        for crouch in [false, true] {
-            let pose = Pose { body_yaw: 0.7, head_yaw: 0.3, head_pitch: -0.4, walk_phase: 1.1, walk_amount: 0.9, swing: 0.4, crouch, hurt: 0.0 };
-            let mats = player_mats(&def, feet, &pose);
-            let (new, old) = (hand_matrix(&def, &mats), old_hand(feet, &pose));
-            assert!(new.abs_diff_eq(old, 1e-4), "crouch={crouch}: {new:?} != {old:?}");
-            // Kafanin yuzu bakis yonunde (eski zincirle ayni)
-            let head = def.part("head").unwrap();
-            let face = mats[head].transform_vector3(Vec3::Z);
-            let want = (body_rotation(pose.body_yaw) * torso_lean(if crouch { 0.45 } else { 0.0 }) * head_rotation(&pose, if crouch { 0.45 } else { 0.0 }))
-                .transform_vector3(Vec3::Z);
-            assert!((face - want).length() < 1e-4);
+    fn head_looks_ahead_in_every_pose() {
+        let def = player_def();
+        for (crouch, air, swing) in [(false, 0.0, 0.4), (true, 0.0, 0.0), (false, 1.0, 0.7)] {
+            let pose = Pose { body_yaw: 0.7, head_yaw: 0.3, head_pitch: -0.4, walk_phase: 1.1, walk_amount: 0.9, swing, crouch, air, ..Default::default() };
+            let mats = player_mats(&def, vec3(3.0, 20.0, -7.0), &pose);
+            let face = mats[def.part("head").unwrap()].transform_vector3(Vec3::Z);
+            let want = (body_rotation(0.7) * head_rotation(&pose, 0.0)).transform_vector3(Vec3::Z);
+            assert!((face - want).length() < 1e-4, "{face:?} != {want:?}");
+        }
+    }
+
+    /// Modelde eklemler var ve dogru yone bukuluyor
+    #[test]
+    fn knees_bend_back_and_elbows_forward() {
+        let def = player_def();
+        // body_yaw = PI/2: model +Z'si dunya +Z'si
+        let at = |pose: &Pose, part: &str, p: Vec3| {
+            let i = def.part(part).unwrap_or_else(|| panic!("{part} yok"));
+            player_mats(&def, Vec3::ZERO, pose)[i].transform_point3(p - vec3(def.anchor().w_axis.x, 0.0, def.anchor().w_axis.z))
+        };
+        let stand = Pose { body_yaw: FRAC_PI_2, ..Default::default() };
+        // Adim ortasi: sol bacak one gidiyor, ayagi yerden kalkar ve geride kalir
+        let step = Pose { walk_amount: 1.0, ..stand };
+        let foot = vec3(0.14, 0.0, 0.0);
+        let (a, b) = (at(&stand, "shin_left", foot), at(&step, "shin_left", foot));
+        assert!(b.y > a.y + 0.05 && b.z < a.z - 0.1, "{a:?} -> {b:?}");
+        assert!((at(&step, "shin_right", vec3(-0.14, 0.0, 0.0)).y).abs() < 0.03, "sag ayak yerde");
+        // Comelince ayaklar yerde kalir
+        let low = at(&Pose { crouch: true, ..stand }, "shin_left", vec3(0.14, 0.0, 0.12));
+        assert!(low.y.abs() < 0.08, "{low:?}");
+        let hand = |held| player_mats(&def, Vec3::ZERO, &Pose { held, ..stand })[def.part("hand_right").unwrap()];
+        let grip = def.parts[def.part("hand_right").unwrap()].pivot;
+        assert!(hand(Some(crate::blocks::STONE_AXE)).transform_point3(grip).z > hand(None).transform_point3(grip).z + 0.1);
+    }
+
+    /// Aletin sapi one-yukari bakar, mesale dik durur; vurusta alet kalkip iner
+    #[test]
+    fn held_items_point_the_right_way() {
+        let def = player_def();
+        let hand = |id: u8, swing: f32| {
+            let pose = Pose { body_yaw: FRAC_PI_2, held: Some(id), swing, ..Default::default() };
+            let mats = player_mats(&def, Vec3::ZERO, &pose);
+            hand_matrix(&def, &mats)
+        };
+        let tool = hand(crate::blocks::IRON_PICKAXE, 0.0).transform_vector3(Vec3::Z);
+        assert!(tool.z > 0.6 && tool.y > 0.3, "{tool:?}");
+        let torch = hand(crate::blocks::TORCH, 0.0).transform_vector3(Vec3::Z);
+        assert!(torch.y > 0.95, "{torch:?}");
+        let up = hand(crate::blocks::IRON_PICKAXE, 0.3).w_axis.y;
+        let down = hand(crate::blocks::IRON_PICKAXE, 0.7).w_axis.y;
+        assert!(up > hand(crate::blocks::IRON_PICKAXE, 0.0).w_axis.y + 0.4 && down < up - 0.2, "{up} {down}");
+        for id in (0..=255u8).filter(|&id| is_tool_or_item(id)) {
+            assert!(!held_boxes(id).is_empty(), "{id}");
         }
     }
 

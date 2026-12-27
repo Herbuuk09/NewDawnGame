@@ -44,31 +44,92 @@ fn root_matrix(m: &Mob) -> Mat4 {
     root
 }
 
-/// Bacaklarin pozu: kalcadan doner, dort ayaklilarda capraz ciftler birlikte
-/// sallanir (on-sol ile arka-sag ayni yone). Iki ayaklilar: leg_left /
-/// leg_right; kanatlar (wing_*) yururken hafif acilir. +X hayvanin solu, +Z onu.
-fn leg_pose(name: &str, swing: f32) -> Option<Mat4> {
-    let s = match name {
-        "leg_fl" | "leg_br" | "leg_left" => swing,
-        "leg_fr" | "leg_bl" | "leg_right" => -swing,
-        "wing_left" => return Some(Mat4::from_rotation_z(swing.abs() * 0.6)),
-        "wing_right" => return Some(Mat4::from_rotation_z(-swing.abs() * 0.6)),
-        _ => return None,
-    };
-    Some(Mat4::from_rotation_x(s))
+/// Hayvanin bir karedeki durusu
+#[derive(Clone, Copy, Default)]
+struct MobPose {
+    /// Yurume dongusu ve siddeti
+    phase: f32,
+    amount: f32,
+    /// Bosta hareketlerin saati (sn; her hayvanda kayik)
+    time: f32,
+    /// Otlama / yem gagalama (0..1)
+    graze: f32,
+    bird: bool,
+}
+
+/// Dururken arada bir otlar: 0..1, yurumeye baslayinca hemen kalkar
+fn graze_amount(time: f32, walk: f32) -> f32 {
+    let k = (((time * 0.45).sin() - 0.1) * 3.0).clamp(0.0, 1.0);
+    k * k * (3.0 - 2.0 * k) * (1.0 - walk * 4.0).clamp(0.0, 1.0)
+}
+
+/// Grubun yerel donusumu. Bacaklar kalcadan doner, dort ayaklilarda capraz
+/// ciftler birlikte sallanir (on-sol ile arka-sag ayni yone); one giden
+/// bacagin dizi (shin_*) bukulur. Kuyruk, kulak, kafa ve kanatlar bosta da
+/// oynar. +X hayvanin solu, +Z onu.
+fn part_pose(name: &str, p: &MobPose) -> Option<Mat4> {
+    let amount = p.amount.min(1.0);
+    let (sin, cos) = p.phase.sin_cos();
+    let swing = sin * 0.6 * amount;
+    let knee = |forward: f32| Some(Mat4::from_rotation_x(forward.max(0.0) * 0.9 * amount));
+    // Kulak arada bir seyirir
+    let twitch = ((p.time * 0.9).sin() - 0.93).max(0.0) * 14.0 * (p.time * 22.0).sin() * 0.35;
+    match name {
+        "leg_fl" | "leg_br" | "leg_left" => Some(Mat4::from_rotation_x(swing)),
+        "leg_fr" | "leg_bl" | "leg_right" => Some(Mat4::from_rotation_x(-swing)),
+        "shin_fl" | "shin_br" => knee(-cos),
+        "shin_fr" | "shin_bl" => knee(cos),
+        "body" if p.bird => Some(Mat4::from_rotation_z(swing * 0.12)),
+        "body" => Some(Mat4::from_translation(vec3(0.0, (sin * cos).abs() * 0.03 * amount, 0.0))),
+        "tail" if p.bird => Some(Mat4::from_rotation_x((p.time * 3.0).sin() * 0.06 + p.graze * 0.25)),
+        "tail" => Some(Mat4::from_rotation_z((p.time * 2.1).sin() * (0.10 + 0.12 * amount)) * Mat4::from_rotation_x(0.08 + 0.22 * amount)),
+        "ear_left" => Some(Mat4::from_rotation_z(-0.05 + twitch)),
+        "ear_right" => Some(Mat4::from_rotation_z(0.05 + twitch)),
+        "wing_left" | "wing_right" => {
+            let open = swing.abs() * 0.6 + ((p.time * 0.7).sin() - 0.95).max(0.0) * 16.0 * (p.time * 18.0).sin().abs();
+            Some(Mat4::from_rotation_z(if name == "wing_left" { open } else { -open }))
+        }
+        // Tavuk gagalar ve yururken kafasini one atar; digerleri otlar
+        "head" if p.bird => {
+            let peck = p.graze * (0.75 + 0.25 * (p.time * 9.0).sin());
+            Some(Mat4::from_translation(vec3(0.0, -0.10 * peck, 0.06 * peck + sin * cos * 0.08 * amount)) * Mat4::from_rotation_x(0.95 * peck))
+        }
+        "head" => {
+            let chew = p.graze * (p.time * 6.0).sin() * 0.04;
+            let nod = (sin * cos) * 0.10 * amount + (p.time * 1.3).sin() * 0.02;
+            Some(Mat4::from_translation(vec3(0.0, -0.30 * p.graze, 0.02 * p.graze)) * Mat4::from_rotation_x(0.55 * p.graze + nod + chew))
+        }
+        _ => None,
+    }
+}
+
+/// Poz sayfasi (`--bench-shot poses`): tek hayvan, verilen durusla
+pub fn draw_posed(kind: MobKind, pos: Vec3, yaw: f32, phase: f32, amount: f32, graze: f32) {
+    let mut batch = CubeBatch::new();
+    let pose = MobPose { phase, amount, time: 0.6, graze, bird: false };
+    draw_with(&mut batch, &Mob::new(0, kind, pos, yaw), pose);
 }
 
 fn draw_mob(batch: &mut CubeBatch, m: &Mob) {
+    let time = (get_time() % 3600.0) as f32 + (m.id % 97) as f32 * 1.7;
+    let mut pose = MobPose { phase: m.walk_phase, amount: m.walk_amount, time, graze: 0.0, bird: false };
+    if m.alive() && m.hurt_flash <= 0.0 {
+        pose.graze = graze_amount(time, m.walk_amount);
+    }
+    draw_with(batch, m, pose);
+}
+
+fn draw_with(batch: &mut CubeBatch, m: &Mob, mut pose: MobPose) {
     let red = (m.hurt_flash / HURT_TIME).clamp(0.0, 1.0);
     let root = root_matrix(m);
-    let swing = m.walk_phase.sin() * 0.6 * m.walk_amount.min(1.0);
     let reg = models::registry();
     // Inek / koyun modeli (assets/models); silindiyse cizilmez
     let found = match m.kind {
         MobKind::Cow => models::index_in(&reg, models::COW_NAME),
         MobKind::Sheep => models::index_in(&reg, models::SHEEP_NAME),
         MobKind::Custom(i) => {
-            models::add_model_posed(batch, i, &root, |n| leg_pose(n, swing), red, 1.0, None);
+            pose.bird = reg.get(i as usize).is_some_and(|d| d.part("wing_left").is_some());
+            models::add_model_posed(batch, i, &root, |n| part_pose(n, &pose), red, 1.0, None);
             return;
         }
     };
@@ -78,7 +139,7 @@ fn draw_mob(batch: &mut CubeBatch, m: &Mob) {
     };
     let def = &reg[index as usize];
     let root = root * def.anchor();
-    models::add_model_posed(batch, index, &root, |n| leg_pose(n, swing), red, 1.0, None);
+    models::add_model_posed(batch, index, &root, |n| part_pose(n, &pose), red, 1.0, None);
 }
 
 #[cfg(test)]
@@ -98,7 +159,7 @@ mod tests {
     #[test]
     fn cow_legs_swing_in_diagonal_pairs_about_hips() {
         let def = models::parse(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/models/cow.bbmodel")).unwrap(), "cow").unwrap();
-        let mats = models::pose_parts(&def, &def.anchor(), |n| leg_pose(n, 0.5));
+        let mats = models::pose_parts(&def, &def.anchor(), |n| part_pose(n, &MobPose { phase: std::f32::consts::FRAC_PI_2, amount: 0.8, ..Default::default() }));
         let foot = |name: &str| {
             let i = def.part(name).unwrap();
             let hip = def.parts[i].pivot;

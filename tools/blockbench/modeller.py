@@ -27,8 +27,10 @@ class Model:
     def bone(s, name, pivot, parent=None): s.bones.append((name, pivot, parent)); return name
     def cube(s, bone, name, x, y, z, role, **art):
         """x, y, z: (ilk, son) voxel. art: yuz -> [(u, v, en, boy, rol)] ya da satir dizisi;
-        yuzler disaridan bakana gore, sol ustten. `at`: f(x, y, z) -> rol ya da None (butun yuzlerde)."""
-        s.cubes.append(dict(bone=bone, name=name, lo=(x[0], y[0], z[0]), hi=(x[1], y[1], z[1]), role=role, art=art))
+        yuzler disaridan bakana gore, sol ustten. `at`: f(x, y, z) -> rol ya da None (butun yuzlerde).
+        `grow`: Blockbench "inflate" (eklemde ust uste binen yuzler titremesin)."""
+        grow = art.pop("grow", 0)
+        s.cubes.append(dict(grow=grow, bone=bone, name=name, lo=(x[0], y[0], z[0]), hi=(x[1], y[1], z[1]), role=role, art=art))
     def pair(s, bones, name, x, y, z, role, **art):
         """Sol parca ve sagdaki aynasi"""
         swap = {"sol": "sag", "sag": "sol"}
@@ -38,6 +40,7 @@ class Model:
                 a = {}
                 for k, v in art.items():
                     if k == "at": a[k] = (lambda f: lambda X, Y, Z: f(-1 - X, Y, Z))(v)
+                    elif k == "grow": a[k] = v
                     else:
                         w = (z[1] - z[0] + 1) if k in swap else (x[1] - x[0] + 1)
                         a[swap.get(k, k)] = [(w - u - W, V, W, H, r) for u, V, W, H, r in v]
@@ -118,7 +121,7 @@ class Model:
         for c in s.cubes:
             (x0, y0, z0), (x1, y1, z1) = c["lo"], c["hi"]
             e = {"name": c["name"], "box_uv": False, "rescale": False, "locked": False, "render_order": "default", "allow_mirror_modeling": True,
-                 "from": [-x1 - 1, y0, -z1 - 1], "to": [-x0, y1 + 1, -z0], "autouv": 0, "color": len(own) % 8,
+                 "from": [-x1 - 1, y0, -z1 - 1], "to": [-x0, y1 + 1, -z0], "inflate": c["grow"], "autouv": 0, "color": len(own) % 8,
                  "origin": [-(x0 + x1 + 1) / 2, y0, -(z0 + z1 + 1) / 2],
                  "faces": {f: {"uv": r or [0, 0, 0, 0], "texture": 0 if r else None} for f, r in c["faces"].items()}, "type": "cube", "uuid": uid()}
             elements.append(e); own.setdefault(c["bone"], []).append(e["uuid"])
@@ -151,20 +154,25 @@ def player():
         "knit": (h2("b85a22"), CLOTH), "cream": (h2("d8cbb0"), SOFT), "button": (h2("8f8064"), FLAT), "roll": (h2("b9552a"), CLOTH), "page": (h2("efe5cb"), SOFT)}, 7)
     m.key = {"d": "dark", "c": "cheek", "m": "mouth", "b": "brow", "e": "eye", "p": "pupil", "w": "white"}
     LL, LR = m.bone("leg_left", (2.86, 18, 0)), m.bone("leg_right", (-2.86, 18, 0))
+    # Alt parcalar: diz one, dirsek arkaya yakin kenardan doner (bukulunce bosluk acilmaz)
+    shins = m.bone("shin_left", (3.5, 9, 3), LL), m.bone("shin_right", (-3.5, 9, 3), LR)
     B = m.bone("body", (0, 18, 0))
     AL, AR = m.bone("arm_left", (8.125, 33.5, 0), B), m.bone("arm_right", (-8.125, 33.5, 0), B)
-    m.bone("hand_right", (-8.125, 18.5, 3), AR)
+    fores = m.bone("forearm_left", (9, 25, -2), AL), m.bone("forearm_right", (-9, 25, -2), AR)
+    m.bone("hand_right", (-9, 18, 0), fores[1])  # avucun ortasi: esya buradan tutulur
     H = m.bone("head", (0, 34.5, 0), B)
     legs, arms = (LL, LR), (AL, AR)
-    m.pair(legs, "pantolon", (1, 5), (8, 19), (-3, 2), "pants")
-    m.pair(legs, "bot", (1, 5), (1, 7), (-3, 2), "boot", at=lambda x, y, z: "leather" if y == 7 else None)
-    m.pair(legs, "bot_burnu", (1, 5), (1, 2), (3, 4), "boot", ust=[(1, 1, 3, 1, "stitch")])
-    m.pair(legs, "taban", (1, 5), (0, 0), (-3, 4), "sole")
+    m.pair(legs, "pantolon", (1, 5), (9, 19), (-3, 2), "pants")
+    m.pair(shins, "paca", (1, 5), (8, 8), (-3, 2), "pants", grow=-.1)
+    m.pair(shins, "bot", (1, 5), (1, 7), (-3, 2), "boot", at=lambda x, y, z: "leather" if y == 7 else None)
+    m.pair(shins, "bot_burnu", (1, 5), (1, 2), (3, 4), "boot", ust=[(1, 1, 3, 1, "stitch")])
+    m.pair(shins, "taban", (1, 5), (0, 0), (-3, 4), "sole")
     m.pair(legs, "etek", (0, 6), (9, 17), (-4, 3), "coat", at=lambda x, y, z: "hem" if y == 9 or (z == 3 and x == 0) else None)
     m.cube(LL, "defter", (3, 6), (12, 17), (4, 5), "flap", on=[(0, 0, 1, 6, "leather"), (2, 2, 1, 2, "metal")], sol=[(1, 0, 1, 6, "page")], alt=[(0, 0, 4, 1, "page")])
-    m.pair(arms, "kol", (7, 10), (20, 32), (-2, 1), "coat", at=lambda x, y, z: "hem" if y < 23 else None, sol=[(1, 3, 2, 3, "scarf")])
-    m.pair(arms, "el", (7, 10), (16, 19), (-2, 1), "skin", on=[(1, 3, 1, 1, "dark"), (3, 3, 1, 1, "dark")])
-    m.pair(arms, "basparmak", (7, 7), (17, 18), (2, 2), "dark")
+    m.pair(arms, "kol", (7, 10), (25, 32), (-2, 1), "coat", sol=[(1, 3, 2, 3, "scarf")])
+    m.pair(fores, "on_kol", (7, 10), (20, 24), (-2, 1), "coat", at=lambda x, y, z: "hem" if y < 23 else None, grow=-.1)
+    m.pair(fores, "el", (7, 10), (16, 19), (-2, 1), "skin", on=[(1, 3, 1, 1, "dark"), (3, 3, 1, 1, "dark")])
+    m.pair(fores, "basparmak", (7, 7), (17, 18), (2, 2), "dark")
     m.cube(B, "govde", (-7, 6), (20, 32), (-3, 2), "coat", on=[(5, 0, 4, 13, "cream"), (6, 4, 1, 1, "button"), (6, 7, 1, 1, "button"), (6, 10, 1, 1, "button")])
     # Yaka: ic kenari koyu, ustunde canta askisi
     m.pair((B, B), "yaka", (2, 6), (20, 32), (3, 3), "coat", at=lambda x, y, z: "hem" if x == 2 else "leather" if 4 <= x <= 5 else None)
@@ -202,6 +210,10 @@ def cow():
     m.key = {"w": "white", "d": "dark", "e": "eye", "s": "shine"}
     B = m.bone("body", (0, 13, 0)); H = m.bone("head", (0, 26, 15))
     front, back = (m.bone("leg_fl", (4.5, 13, 10.5)), m.bone("leg_fr", (-4.5, 13, 10.5))), (m.bone("leg_bl", (4.5, 13, -10.5)), m.bone("leg_br", (-4.5, 13, -10.5)))
+    fshin = m.bone("shin_fl", (4.5, 6, 13), front[0]), m.bone("shin_fr", (-4.5, 6, 13), front[1])
+    bshin = m.bone("shin_bl", (4.5, 6, -8), back[0]), m.bone("shin_br", (-4.5, 6, -8), back[1])
+    T = m.bone("tail", (0, 28, -15), B)
+    ears = m.bone("ear_left", (5, 27.5, 18), H), m.bone("ear_right", (-5, 27.5, 18), H)
     # Benekler govdeyi sarar: (merkez, yaricap), kenarlari puruzlu
     spots = [((8, 23, 3), (6, 6, 6)), ((-8, 20, -8), (6, 7, 5)), ((-6, 28, 9), (7, 4, 5)), ((5, 28, -11), (5, 6, 4)), ((0, 12, 0), (9, 4, 12))]
     def patch(x, y, z):
@@ -211,15 +223,16 @@ def cow():
         return "dark" if y == 28 and -2 <= x <= 1 else None
     m.cube(B, "govde", (-8, 7), (13, 28), (-15, 14), "brown", at=patch)
     m.cube(B, "meme", (-3, 2), (11, 12), (-10, -5), "pink")
-    m.cube(B, "kuyruk", (-1, 0), (17, 27), (-16, -16), "brown")
-    m.cube(B, "kuyruk_ucu", (-2, 1), (13, 16), (-17, -16), "dark")
+    m.cube(T, "kuyruk", (-1, 0), (17, 27), (-16, -16), "brown")
+    m.cube(T, "kuyruk_ucu", (-2, 1), (13, 16), (-17, -16), "dark")
     leg = lambda x, y, z: "hoof" if y < 3 else "white" if y < 6 + (x + z) % 2 else None
-    m.pair(front, "bacak", (2, 6), (0, 12), (8, 12), "brown", at=leg)
-    m.pair(back, "bacak", (2, 6), (0, 12), (-13, -9), "brown", at=leg)
+    for up, low, z in ((front, fshin, (8, 12)), (back, bshin, (-13, -9))):
+        m.pair(up, "bacak", (2, 6), (6, 12), z, "brown", at=leg)
+        m.pair(low, "alt_bacak", (2, 6), (0, 5), z, "brown", at=leg, grow=-.1)
     m.cube(H, "kafa", (-5, 4), (21, 31), (15, 23), "brown", on=[
         "....ww....", "...wwww...", "....ww....", "ee..ww..ee", "se..ww..es", "....ww....", "...wwww...", "..wwwwww..", "..........", "..........", ".........."])
     m.cube(H, "burun", (-4, 3), (21, 25), (24, 25), "snout", on=[(1, 1, 1, 2, "nostril"), (6, 1, 1, 2, "nostril"), (2, 4, 4, 1, "nostril")])
-    m.pair((H, H), "kulak", (5, 8), (26, 28), (17, 18), "brown", on=[(1, 1, 2, 1, "snout")])
+    m.pair(ears, "kulak", (5, 8), (26, 28), (17, 18), "brown", on=[(1, 1, 2, 1, "snout")])
     m.pair((H, H), "boynuz", (5, 6), (30, 31), (18, 19), "horn")
     m.pair((H, H), "boynuz_ucu", (6, 6), (32, 34), (18, 19), "horn", at=lambda x, y, z: "tip" if y == 34 else None)
     m.cube(H, "percem", (-3, 2), (32, 32), (17, 22), "dark")
@@ -232,6 +245,10 @@ def sheep():
     m.key = {"w": "white", "e": "eye", "n": "nose", "d": "dark"}
     B = m.bone("body", (0, 12, 0)); H = m.bone("head", (0, 24, 12))
     front, back = (m.bone("leg_fl", (4, 11, 8)), m.bone("leg_fr", (-4, 11, 8))), (m.bone("leg_bl", (4, 11, -9)), m.bone("leg_br", (-4, 11, -9)))
+    fshin = m.bone("shin_fl", (4, 5, 10), front[0]), m.bone("shin_fr", (-4, 5, 10), front[1])
+    bshin = m.bone("shin_bl", (4, 5, -7), back[0]), m.bone("shin_br", (-4, 5, -7), back[1])
+    T = m.bone("tail", (0, 23, -15), B)
+    ears = m.bone("ear_left", (4, 24, 16.5), H), m.bone("ear_right", (-4, 24, 16.5), H)
     # Yun bukleleri: piksel sirasinda kivrimlar
     curl = lambda x, y, z: "shade" if ((x + 2 * y + z) % 7 == 0 and (x - y + z) % 3 != 0) or y <= 11 else None
     m.cube(B, "govde", (-8, 7), (11, 26), (-13, 12), "wool", at=curl)
@@ -239,17 +256,18 @@ def sheep():
     m.pair((B, B), "yun_yan", (8, 9), (13, 24), (-11, 10), "wool", at=curl)
     m.cube(B, "yun_arka", (-6, 5), (13, 24), (-15, -14), "wool", at=curl)
     m.cube(B, "yun_gogus", (-6, 5), (13, 22), (13, 13), "wool", at=curl)
-    m.cube(B, "kuyruk", (-2, 1), (17, 22), (-17, -16), "wool", at=curl)
+    m.cube(T, "kuyruk", (-2, 1), (17, 22), (-17, -16), "wool", at=curl)
     leg = lambda x, y, z: "dark" if y < 2 else None
-    for pr, z in ((front, 6), (back, -11)):
-        m.pair(pr, "bacak", (2, 5), (0, 10), (z, z + 3), "face", at=leg)
+    for pr, low, z in ((front, fshin, 6), (back, bshin, -11)):
+        m.pair(pr, "bacak", (2, 5), (5, 10), (z, z + 3), "face", at=leg)
+        m.pair(low, "alt_bacak", (2, 5), (0, 4), (z, z + 3), "face", at=leg, grow=-.1)
         m.pair(pr, "bacak_yunu", (1, 6), (7, 10), (z - 1, z + 4), "wool", at=curl)
     m.cube(H, "yuz", (-4, 3), (18, 27), (14, 21), "face", on=[
         "........", "........", "........", "ew....we", "ew....we", "........", "...nn...", "..dnnd..", "...dd...", "...nn..."])
     m.cube(H, "yun_basi", (-5, 4), (25, 29), (12, 19), "wool", at=curl)
     m.cube(H, "yun_percem", (-3, 2), (26, 28), (20, 22), "wool", at=curl)
-    m.pair((H, H), "kulak", (4, 7), (23, 24), (15, 17), "face", on=[(0, 0, 3, 1, "inner")])
-    m.pair((H, H), "kulak_ucu", (7, 8), (20, 22), (15, 17), "face", on=[(0, 0, 1, 2, "inner")])
+    m.pair(ears, "kulak", (4, 7), (23, 24), (15, 17), "face", on=[(0, 0, 3, 1, "inner")])
+    m.pair(ears, "kulak_ucu", (7, 8), (20, 22), (15, 17), "face", on=[(0, 0, 1, 2, "inner")])
     return m
 
 def chicken():
@@ -257,11 +275,12 @@ def chicken():
                           "red": (h2("cf2b2b"), SOFT), "eye": (h2("0a0a0a"), FLAT)}, 5)
     m.key = {}
     B = m.bone("body", (0, 5, 0)); H = m.bone("head", (0, 10, 3)); L = (m.bone("leg_left", (1.5, 4, -.5)), m.bone("leg_right", (-1.5, 4, -.5)))
+    T = m.bone("tail", (0, 9, -5), B)
     rows = lambda x, y, z: "feather" if y % 2 == 0 and (z + y // 2) % 3 != 0 else None
     m.cube(B, "govde", (-3, 2), (4, 9), (-5, 3), "white", at=lambda x, y, z: "feather" if y == 4 else None)
     m.pair((m.bone("wing_left", (3, 9, 0), B), m.bone("wing_right", (-3, 9, 0), B)), "kanat", (3, 3), (5, 8), (-4, 1), "white", at=rows)
-    m.cube(B, "kuyruk", (-2, 1), (8, 11), (-7, -6), "white", at=lambda x, y, z: "feather" if (x + y) % 3 == 0 else None)
-    m.cube(B, "kuyruk_ucu", (-1, 0), (10, 13), (-8, -8), "feather")
+    m.cube(T, "kuyruk", (-2, 1), (8, 11), (-7, -6), "white", at=lambda x, y, z: "feather" if (x + y) % 3 == 0 else None)
+    m.cube(T, "kuyruk_ucu", (-1, 0), (10, 13), (-8, -8), "feather")
     m.pair(L, "bacak", (1, 1), (1, 3), (-1, -1), "orange"); m.pair(L, "ayak", (1, 2), (0, 0), (-1, 1), "orange", ust=[(0, 0, 1, 1, "beak2")])
     m.cube(H, "kafa", (-2, 1), (9, 14), (2, 5), "white", sol=[(1, 1, 1, 2, "eye")], sag=[(2, 1, 1, 2, "eye")], on=[(0, 1, 1, 2, "eye"), (3, 1, 1, 2, "eye")])
     m.cube(H, "gaga", (-1, 0), (11, 12), (6, 7), "orange", on=[(0, 1, 2, 1, "beak2")])

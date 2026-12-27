@@ -146,6 +146,9 @@ impl Bench {
             let pitch = (to.y / vec2(to.x, to.z).length()).atan();
             return (eye - vec3(0.0, 1.62, 0.0), yaw, pitch);
         }
+        if matches!(self.args.shot, BenchShot::Poses(_)) {
+            return (vec3(spawn.x, 90.0, spawn.z), 0.0, 0.0);
+        }
         let t = self.elapsed();
         let pos = vec3(spawn.x + t * FLY_SPEED, FLY_HEIGHT, spawn.z + t * FLY_SPEED * 0.35);
         let yaw = 0.33 + (t * 0.4).sin() * 1.0;

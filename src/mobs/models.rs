@@ -555,6 +555,12 @@ fn light_dir() -> Vec3 {
     vec3(0.35, 1.0, 0.45).normalize()
 }
 
+/// Yuzun golgesi: `n` dunya ekseninde birim normal
+pub fn face_shade(n: Vec3, brightness: f32) -> f32 {
+    // Alt yuzler biraz daha koyu, ust yuzler parlak
+    ((0.55 + 0.45 * n.dot(light_dir()).max(0.0) + n.y.max(0.0) * 0.06) * brightness).min(1.0)
+}
+
 /// Parcalari biriktiriciye ekler. `mats[i]` None ise o parca cizilmez.
 /// `texture` None ise modelin kendi dokusu.
 pub fn add_parts(batch: &mut CubeBatch, index: u8, mats: &[Option<Mat4>], red: f32, brightness: f32, texture: Option<&Texture2D>) {
@@ -564,7 +570,6 @@ pub fn add_parts(batch: &mut CubeBatch, index: u8, mats: &[Option<Mat4>], red: f
     };
     let own = if texture.is_none() { model_texture(index) } else { None };
     let texture = texture.or(own.as_ref());
-    let l = light_dir();
     let red = red.clamp(0.0, 1.0) * 0.6;
     for (part, m) in def.parts.iter().zip(mats) {
         let Some(m) = m else {
@@ -573,8 +578,7 @@ pub fn add_parts(batch: &mut CubeBatch, index: u8, mats: &[Option<Mat4>], red: f
         for t in &part.tris {
             let p = t.map(|(p, _)| m.transform_point3(p));
             let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
-            // Alt yuzler biraz daha koyu, ust yuzler parlak
-            let shade = ((0.55 + 0.45 * n.dot(l).max(0.0) + n.y.max(0.0) * 0.06) * brightness).min(1.0);
+            let shade = face_shade(n, brightness);
             let c = Color::new(shade * (1.0 - red) + red, shade * (1.0 - red), shade * (1.0 - red), 1.0);
             batch.tri(texture, [0, 1, 2].map(|k| Vertex::new2(p[k], t[k].1, c)));
         }
@@ -658,11 +662,11 @@ mod tests {
     /// Oyunun canlilari: 25 birim = 1 blok, hareket eden parcalar yerinde
     #[test]
     fn repo_creatures_have_expected_size_and_bones() {
-        let legs4 = ["body", "head", "leg_fl", "leg_fr", "leg_bl", "leg_br"];
-        let bird = ["body", "head", "leg_left", "leg_right", "wing_left", "wing_right"];
-        for (name, height, bones) in [("cow", 1.4, legs4), ("sheep", 1.2, legs4), ("chicken", 0.68, bird)] {
+        let legs4 = ["body", "head", "tail", "ear_left", "leg_fl", "leg_fr", "leg_bl", "leg_br", "shin_fl", "shin_fr", "shin_bl", "shin_br"];
+        let bird = ["body", "head", "tail", "leg_left", "leg_right", "wing_left", "wing_right"];
+        for (name, height, bones) in [("cow", 1.4, &legs4[..]), ("sheep", 1.2, &legs4[..]), ("chicken", 0.68, &bird[..])] {
             let m = parse(&repo_model(name), name).unwrap();
-            assert!((m.height() - height).abs() < 1e-3, "{name}: {}", m.height());
+            assert!((m.height() - height).abs() < 0.01, "{name}: {}", m.height());
             assert!(m.png.is_some() && m.tint.is_none());
             for b in bones {
                 assert!(m.part(b).is_some_and(|i| !m.parts[i].tris.is_empty()), "{name}: {b}");

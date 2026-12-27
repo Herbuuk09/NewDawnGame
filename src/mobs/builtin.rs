@@ -562,7 +562,8 @@ mod tests {
     #[test]
     fn player_model_keeps_animation_pivots() {
         let m = parse(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/models/player.bbmodel")).unwrap(), "player").unwrap();
-        for (name, pivot) in flat(&player_groups()) {
+        // hand_right artik avucun ortasi (bkz. character.rs testleri)
+        for (name, pivot) in flat(&player_groups()).into_iter().filter(|(n, _)| *n != "hand_right") {
             let i = m.part(name).unwrap_or_else(|| panic!("{name} yok"));
             let at = m.anchor().transform_point3(m.parts[i].pivot);
             assert!((at - pivot).length() < 0.03, "{name}: {at:?} != {pivot:?}");

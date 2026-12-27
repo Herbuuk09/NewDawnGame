@@ -240,6 +240,8 @@ fn draw_character_preview(
         body_yaw,
         head_yaw,
         head_pitch,
+        time: get_time() as f32,
+        held,
         ..Default::default()
     };
 
@@ -249,7 +251,7 @@ fn draw_character_preview(
     clear_background(Color::new(0.0, 0.0, 0.0, 0.0));
     let hand = draw_character(Vec3::ZERO, &pose, &Look::local(), 1.0);
     if let Some(id) = held {
-        draw_held_item(hand, id, textures, 0.7);
+        draw_held_item(hand, id, textures);
     }
     // 2B arayuze geri don (derinlik testi ve hedef burada kapanir)
     set_default_camera();

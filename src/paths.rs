@@ -85,6 +85,9 @@ pub enum BenchShot {
     Settings,
     /// Acik sandik (ornek esyalarla)
     Chest,
+    /// Poz sayfasi: butun durus, tutus ve hayvan hareketleri gokyuzunde yan
+    /// yana; birinci sahis elinde bu esya (`poses` ya da `poses:111`)
+    Poses(u8),
     /// Acik calisma masasi (izgarada kazma tarifi)
     Table,
 }
@@ -94,7 +97,11 @@ pub const FX_ALL: u32 = 2 + 4 + 8 + 16 + 32 + 64 + 128;
 
 impl BenchShot {
     pub fn parse(s: &str) -> Option<BenchShot> {
-        match s.trim().to_ascii_lowercase().as_str() {
+        let s = s.trim().to_ascii_lowercase();
+        if let Some(rest) = s.strip_prefix("poses") {
+            return rest.strip_prefix(':').map_or(Some(0), |id| id.parse().ok()).map(BenchShot::Poses);
+        }
+        match s.as_str() {
             "world" => Some(BenchShot::World),
             "inventory" => Some(BenchShot::Inventory),
             "back" => Some(BenchShot::Back),
@@ -336,6 +343,8 @@ mod tests {
         assert_eq!(BenchShot::parse(" front "), Some(BenchShot::Front));
         assert_eq!(BenchShot::parse("Settings"), Some(BenchShot::Settings));
         assert_eq!(BenchShot::parse("side"), None);
+        assert_eq!(BenchShot::parse("poses:111"), Some(BenchShot::Poses(111)));
+        assert_eq!(BenchShot::parse("poses"), Some(BenchShot::Poses(0)));
         assert_eq!(BenchShot::default(), BenchShot::World);
     }
 

@@ -13,7 +13,7 @@ use std::collections::HashMap;
 pub mod ai;
 pub mod builtin;
 pub mod models;
-mod render;
+pub mod render;
 mod save;
 mod spawn;
 mod store;

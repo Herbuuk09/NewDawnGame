@@ -1,9 +1,49 @@
 //! 3B dunyanin cizimi ve ustune binen ekran efektleri.
 use super::*;
 use crate::character::head_yaw_for;
+use std::f32::consts::PI;
 
 /// Birinci sahis elin cizildigi sabit gorus acisi (el bu aciya gore tasarlandi)
 const HAND_FOV: f32 = 45.0;
+
+/// `--bench-shot poses`: duruslar kameranin (+X'e bakar) onunde uc sira
+fn draw_pose_sheet(eye: Vec3, textures: &std::collections::HashMap<(u8, u8), Texture2D>) {
+    use crate::blocks::*;
+    use crate::mobs::{models, render::draw_posed, MobKind};
+    crate::character::clear_light_tint();
+    let base = Pose { body_yaw: PI + 0.6, time: 1.0, ..Default::default() };
+    let side = Pose { body_yaw: PI * 0.5 + 0.25, ..base };
+    let hold = |id: u8| Pose { held: Some(id), ..base };
+    let walk = |phase: f32| Pose { walk_phase: phase, walk_amount: 1.0, ..side };
+    let chop = |swing: f32| Pose { swing, held: Some(IRON_PICKAXE), ..side };
+    let top = [base, hold(IRON_PICKAXE), hold(STONE_AXE), hold(IRON_SHOVEL), hold(TORCH), hold(STONE), hold(RAW_MEAT), hold(IRON_INGOT)];
+    let mid = [
+        walk(0.0),
+        walk(0.8),
+        Pose { held: Some(IRON_AXE), ..walk(2.4) },
+        chop(0.3),
+        chop(0.5),
+        chop(0.65),
+        Pose { crouch: true, held: Some(TORCH), ..side },
+        Pose { air: 1.0, ..side },
+    ];
+    let at = |i: usize, y: f32| eye + vec3(10.0, y, (i as f32 - 3.5) * 1.75);
+    for (row, y) in [(top, 1.6), (mid, -0.8)] {
+        for (i, pose) in row.iter().enumerate() {
+            let hand = draw_character(at(i, y), pose, &Look::local(), 1.0);
+            if let Some(id) = pose.held {
+                draw_held_item(hand, id, textures);
+            }
+        }
+    }
+    let bird = models::find("chicken").map(MobKind::Custom);
+    let kinds = [Some(MobKind::Cow), Some(MobKind::Sheep), bird];
+    for (i, kind) in kinds.into_iter().enumerate() {
+        let Some(kind) = kind else { continue };
+        draw_posed(kind, at(i * 5 / 2, -2.7) + vec3(0.0, 0.0, 0.2), PI * 0.5 + 0.3, 2.6, 1.0, 0.0);
+        draw_posed(kind, at(i * 5 / 2 + 1, -2.7) + vec3(0.0, 0.0, 0.7), PI * 0.5 + 0.3, 0.0, 0.0, 1.0);
+    }
+}
 /// Ucuncu sahis (F5) kamerasinin oyuncudan uzakligi: omuz ustu, yakin plan
 const THIRD_PERSON_DISTANCE: f32 = 2.3;
 /// Kameranin oyuncunun sagina kaymasi: oyuncu ortada degil, yanda durur
@@ -216,6 +256,9 @@ impl App {
             walk_amount: g.player_anim.amount,
             swing: g.player_anim.swing_progress(),
             crouch: g.player.crouching,
+            air: g.player_anim.air,
+            time: g.player_anim.time,
+            held: f.held,
             ..Default::default()
         };
         if let (Some(frame), Some(pass)) = (map, gfx.shadow_map.pass()) {
@@ -335,7 +378,7 @@ impl App {
             crate::character::set_light_tint(sky::tint_at(&g.world, &scene_light, g.player.pos + vec3(0.0, 1.2, 0.0)));
             let hand = draw_character(g.player.render_pos(), &pose, &Look::local(), 1.0);
             if let Some(id) = f.held {
-                draw_held_item(hand, id, &gfx.textures.blocks, 0.7);
+                draw_held_item(hand, id, &gfx.textures.blocks);
             }
         }
         // Ag oyunculari: yumusak hareket + yurume animasyonu, kafa bakis yonune,
@@ -346,10 +389,13 @@ impl App {
             crate::character::set_light_tint(sky::tint_at(&g.world, &scene_light, r.avatar.pos + vec3(0.0, 1.2, 0.0)));
             let hand = draw_character(r.avatar.pos, &r.avatar.pose(), &r.look, 1.0);
             if let Some(id) = r.avatar.held() {
-                draw_held_item(hand, id, &gfx.textures.blocks, 0.7);
+                draw_held_item(hand, id, &gfx.textures.blocks);
             }
         }
 
+        if self.bench.as_ref().is_some_and(|b| matches!(b.shot(), bench::BenchShot::Poses(_))) {
+            draw_pose_sheet(f.eye, &gfx.textures.blocks);
+        }
         // Hayvanlar (inek, koyun): tek model tamponu, uzaktakiler cizilmez
         let tint = |p: Vec3| sky::tint_at(&g.world, &scene_light, p);
         g.mobs.draw(camera_position, &tint);
