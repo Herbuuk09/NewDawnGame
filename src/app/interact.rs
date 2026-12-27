@@ -172,7 +172,12 @@ impl App {
         f.camera = super::draw::camera_setup(g.camera_view, g.camera_eye, f.front, solid);
         if !f.camera.draw_model {
             // Duvara sikisti: birinci sahis, gecikmesiz
-            f.camera = CameraSetup::first_person(f.eye, f.front);
+            // Nefes: goz ~1 cm iner kalkar, bakis belli belirsiz oynar. Nisan (f.eye,
+            // f.front) sabit kalir: secilen blok nefesle degismez
+            let breath = if g.health.dead { 0.0 } else { g.player_anim.breath(0.0) };
+            let up = f.front.cross(Vec3::Y).cross(f.front).normalize_or_zero();
+            let front = (f.front + up * (breath * 0.0022)).normalize_or_zero();
+            f.camera = CameraSetup::first_person(f.eye + Vec3::Y * (breath * 0.011), front);
         }
         f.camera = super::draw::zoom_out(f.camera, &mut g.camera_zoom, g.camera_view, f.eye, f.front, f.dt);
         f.target = if self.state == State::Playing {

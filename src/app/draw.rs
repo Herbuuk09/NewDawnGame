@@ -635,7 +635,6 @@ impl App {
                 f.held,
                 &gfx.textures.blocks,
                 1.0,
-                get_time() as f32,
                 || scene_target.bind(),
             );
             crate::character::clear_light_tint();

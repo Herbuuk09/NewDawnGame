@@ -142,7 +142,18 @@ pub struct Animator {
 /// Yere yatma / kalkma suresi (sn)
 const CRAWL_SECS: f32 = 0.6;
 
+/// Bir nefesin suresi (sn): 3600'u tam boler, saat basa donunce sicramaz
+const BREATH_SECS: f32 = 4.0;
+
 impl Animator {
+    /// Birinci sahista nefes: -1 verilmis, 1 alinmis. `delay` sn geriden gelir;
+    /// yuruyunce ve havada kaybolur (yurume sallantisina karismaz).
+    pub fn breath(&self, delay: f32) -> f32 {
+        let p = (self.time - delay) / BREATH_SECS * TAU;
+        // Almak vermekten biraz kisa surer
+        (p + 0.3 * p.cos()).sin() * (1.0 - self.amount.min(1.0))
+    }
+
     /// Her karede bir kez. `grounded` havadayken bacak sallanmasin diye.
     pub fn update(&mut self, pos: Vec3, grounded: bool, dt: f32) {
         let dt = dt.max(1e-4);
@@ -1314,7 +1325,6 @@ pub fn draw_first_person_hand(
     held: Option<u8>,
     textures: &HashMap<(u8, u8), Texture2D>,
     brightness: f32,
-    time: f32,
     rebind: impl Fn(),
 ) {
     // Derinligi [-1, -0.9] araligina sikistir (z' = 0.05 z - 0.95 w)
@@ -1343,15 +1353,16 @@ pub fn draw_first_person_hand(
     let a = anim.amount.min(1.2);
     let bob_x = anim.phase.sin() * 0.035 * a;
     let bob_y = -(anim.phase.cos()).abs() * 0.03 * a + 0.012 * a;
-    // Dururken hafif nefes alma
-    let breathe = (time * 1.6).sin() * 0.006;
+    // Dururken hafif nefes alma: kol goguse gore biraz gec kalir
+    let breath = anim.breath(0.25);
+    let breathe = breath * 0.011;
     let s = anim.swing_progress();
     let hit = (s * PI).sin();
     let hit2 = (s.sqrt() * PI).sin();
 
     if let Some(id) = held {
         let view = Mat4::from_cols(right.extend(0.0), up.extend(0.0), (-front).extend(0.0), eye.extend(1.0));
-        let bob = Mat4::from_translation(vec3(bob_x, bob_y + breathe, 0.0));
+        let bob = Mat4::from_translation(vec3(bob_x, bob_y + breathe, 0.0)) * Mat4::from_rotation_x(breath * 0.008);
         draw_item(view * bob * held_in_view(id, s), id, textures);
         return;
     }
@@ -1365,7 +1376,7 @@ pub fn draw_first_person_hand(
         * Mat4::from_translation(vec3(tx, ty, tz))
         * Mat4::from_scale(Vec3::splat(0.58))
         * Mat4::from_rotation_y(-0.12 - hit * 0.45)
-        * Mat4::from_rotation_x(-1.85 - hit * 0.30)
+        * Mat4::from_rotation_x(-1.85 - hit * 0.30 + breath * 0.02)
         * Mat4::from_rotation_z(0.10 + hit * 0.2);
 
     // Sag kol (ve alt gruplari) oyuncu modelinden: omuz = `arm` orijini
@@ -1395,6 +1406,23 @@ mod tests {
             body = follow_body_yaw(body, look, None, 0.016);
         }
         body
+    }
+
+    #[test]
+    fn breath_is_gentle_and_fades_when_walking() {
+        let mut a = Animator::default();
+        let (mut low, mut high, mut last) = (0.0f32, 0.0f32, a.breath(0.0));
+        for i in 0..=480 {
+            a.time = i as f32 / 60.0;
+            let b = a.breath(0.0);
+            assert!((b - last).abs() < 0.4 || i == 0, "sicrama");
+            (low, high, last) = (low.min(b), high.max(b), b);
+        }
+        assert!(low < -0.95 && high > 0.95 && high <= 1.0);
+        let end = |time: f32| Animator { time, ..Default::default() }.breath(0.0);
+        assert!((end(3600.0) - end(0.0)).abs() < 0.01, "saat basa donunce");
+        a.amount = 1.0;
+        assert_eq!(a.breath(0.0).abs(), 0.0);
     }
 
     /// Yururken basan ayak dunyada kaymaz, hizi ne olursa olsun; durunca ayaklar toplanir
