@@ -174,7 +174,9 @@ impl App {
 
     /// Dunya simulasyonu bu karede isliyor mu? (oyunda ya da cok oyunculu menude)
     pub(super) fn world_ticking(&self, f: &Frame) -> bool {
-        self.game.in_game && (self.state == State::Playing || f.mp_menu_open)
+        // Acilis yazilari surerken dunya bekler, uyaninca isler
+        let awake = self.state == State::Intro && self.game.intro.as_ref().is_some_and(|i| i.wake_time().is_some());
+        self.game.in_game && (self.state == State::Playing || awake || f.mp_menu_open)
     }
 
     /// Bakis, hareket, fizik, can, olum, hizli erisim secimi
@@ -190,7 +192,7 @@ impl App {
             || g.admin_open
             || g.health.dead
             || self.state != State::Playing;
-        if !(g.in_game && (self.state == State::Playing || f.mp_menu_open)) {
+        if !(g.in_game && (matches!(self.state, State::Playing | State::Intro) || f.mp_menu_open)) {
             return;
         }
         // Bakis

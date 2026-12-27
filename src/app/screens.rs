@@ -35,6 +35,8 @@ impl App {
                     false,
                 );
             }
+            // Yazilar ve goz kapaklari dunyayla cizilir (draw_world)
+            State::Intro => {}
             State::Playing => self.draw_hud(f),
             State::Pause => return self.draw_pause_menu(f),
             State::Settings => {

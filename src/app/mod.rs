@@ -76,6 +76,10 @@ pub struct CameraSetup {
     pub draw_model: bool,
     /// Birinci sahis el cizilsin mi
     pub draw_hand: bool,
+    /// El bu kadar asagida (uyanirken yerine cikar)
+    pub hand_drop: f32,
+    /// Kameranin tepesi (uyanirken bas yana yatik)
+    pub up: Vec3,
     /// Nisangah gosterilsin mi (onden gorunumde gizli)
     pub show_crosshair: bool,
 }
@@ -87,6 +91,8 @@ impl CameraSetup {
             target: eye + front,
             draw_model: false,
             draw_hand: true,
+            hand_drop: 0.0,
+            up: Vec3::Y,
             show_crosshair: true,
         }
     }
@@ -178,6 +184,8 @@ pub struct Game {
     pub pending_load: Option<PendingLoad>,
     pub area_loader: Option<AreaLoader>,
     pub loading_new: bool,
+    /// Yeni dunyanin acilisi (State::Intro)
+    pub intro: Option<crate::intro::Intro>,
 }
 
 impl Game {
@@ -232,6 +240,7 @@ impl Game {
             pending_load: None,
             area_loader: None,
             loading_new: true,
+            intro: None,
         }
     }
 
@@ -644,6 +653,7 @@ impl App {
         self.toggle_mouse_free();
         self.handle_escape(&f);
         self.step_loading();
+        self.step_intro(&f);
         self.tick_network(&f);
         self.tick_voice();
         self.handle_world_name_typing(&f);
@@ -681,7 +691,7 @@ impl App {
         let g = &self.game;
         g.in_game
             && !self.mouse_free
-            && self.state == State::Playing
+            && matches!(self.state, State::Playing | State::Intro)
             && !self.chat.open
             && !g.inventory_open
             && !g.map_open

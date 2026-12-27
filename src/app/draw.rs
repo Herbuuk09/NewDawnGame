@@ -178,9 +178,23 @@ pub(super) fn camera_setup(
         target: eye - dir * THIRD_PERSON_FOCUS,
         draw_model: true,
         draw_hand: false,
+        hand_drop: 0.0,
+        up: Vec3::Y,
         // F5 (ucuncu sahis) gorunumlerinde nisangah yok
         show_crosshair: false,
     }
+}
+
+/// Yerde uyanan oyuncunun gozu: yatarken basi ayaklarinin gerisinde
+pub(super) fn waking_camera(w: &crate::intro::Waking, player: &Player, solid: impl Fn(Cell) -> bool) -> CameraSetup {
+    let (yaw, pitch) = (player.yaw + w.yaw, player.pitch + w.pitch);
+    let front = vec3(yaw.cos() * pitch.cos(), pitch.sin(), yaw.sin() * pitch.cos());
+    let feet = player.render_pos() + Vec3::Y * w.height;
+    // Arkasi yamacsa kamera bloga girmez
+    let behind = vec3(-player.yaw.cos(), 0.0, -player.yaw.sin());
+    let eye = feet + behind * (free_distance(feet, behind, w.back + 0.2, &solid) - 0.2).clamp(0.0, w.back);
+    let up = Quat::from_axis_angle(front, w.roll) * Vec3::Y;
+    CameraSetup { draw_hand: w.hand_visible(), hand_drop: w.hand_drop, up, show_crosshair: false, ..CameraSetup::first_person(eye, front) }
 }
 
 /// Birinci sahistan arkadan gorunume gecisin suresi (sn)
@@ -213,7 +227,7 @@ impl App {
     /// diger oyuncularin isimleri. Menulerde gun batimi arka plani.
     pub(super) fn draw_world(&mut self, f: &mut Frame) {
         f.show_world = self.game.in_game
-            && (self.state == State::Playing
+            && (matches!(self.state, State::Playing | State::Intro)
                 || self.state == State::Pause
                 || (self.state == State::Settings && self.settings_from == State::Pause));
 
@@ -237,6 +251,20 @@ impl App {
         // Sahne ekrana: MSAA indirme / FXAA (Dev-A, render/target.rs)
         if let Some(frame) = self.gfx.post_frame.take() {
             self.gfx.scene_target.present(&frame);
+        }
+        if self.state == State::Intro {
+            if let Some(intro) = &self.game.intro {
+                match intro.wake_time() {
+                    Some(t) => {
+                        let w = crate::intro::waking(t, 0.0);
+                        self.gfx.scene_target.blur(w.blur);
+                        sky::draw_vignette(self.settings.vignette);
+                        w.draw_eyelids();
+                    }
+                    None => intro.draw_story(),
+                }
+            }
+            return;
         }
         let full_screen = |color: Color| {
             draw_rectangle(0.0, 0.0, screen_width(), screen_height(), color);
@@ -311,7 +339,7 @@ impl App {
         let camera = Camera3D {
             position: camera_position,
             target: view.target,
-            up: Vec3::Y,
+            up: view.up,
             fovy: g.player.fov.to_radians(),
             aspect: Some(target_w.max(1) as f32 / target_h.max(1) as f32),
             z_near: CAMERA_NEAR,
@@ -627,7 +655,7 @@ impl App {
             let scene_target = &gfx.scene_target;
             crate::character::set_light_tint(sky::tint_at(&g.world, &gfx.scene_light, f.eye));
             draw_first_person_hand(
-                hand_camera.matrix(),
+                hand_camera.matrix() * Mat4::from_translation(Vec3::NEG_Y * view.hand_drop),
                 f.eye - rel,
                 f.front,
                 &g.player_anim,

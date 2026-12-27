@@ -13,6 +13,7 @@ pub mod display;
 pub mod editor;
 pub mod embed_clip;
 pub mod engine_link;
+pub mod intro;
 pub mod map;
 pub mod mobs;
 pub mod mods;
@@ -35,6 +36,7 @@ pub mod character;
 mod held_shapes;
 pub mod chat;
 pub mod daytime;
+pub mod sound;
 pub mod survival;
 pub mod theme;
 pub mod transport;
@@ -113,6 +115,8 @@ pub enum State {
     WorldSelect,
     WorldCreate,
     Loading,
+    /// Yeni dunyanin acilisi: yazilar ve uyanma (bkz. intro.rs)
+    Intro,
     Playing,
     Pause,
     Settings,

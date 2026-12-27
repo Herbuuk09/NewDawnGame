@@ -180,6 +180,9 @@ impl App {
             f.camera = CameraSetup::first_person(f.eye + Vec3::Y * (breath * 0.011), front);
         }
         f.camera = super::draw::zoom_out(f.camera, &mut g.camera_zoom, g.camera_view, f.eye, f.front, f.dt);
+        if let Some(t) = g.intro.as_ref().filter(|_| self.state == State::Intro).and_then(|i| i.wake_time()) {
+            f.camera = super::draw::waking_camera(&crate::intro::waking(t, f.eye.y - g.player.render_pos().y), &g.player, solid);
+        }
         f.target = if self.state == State::Playing {
             raycast(&g.world, f.eye, f.front)
         } else {

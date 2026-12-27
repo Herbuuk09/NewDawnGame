@@ -335,6 +335,27 @@ impl SceneTarget {
         }
     }
 
+    /// Ekrandaki sahneyi bulaniklastirir (`present`ten sonra). `amount`: yaricap,
+    /// ekran yuksekligine oranla
+    pub fn blur(&self, amount: f32) {
+        const TAPS: usize = 20;
+        let Some(texture) = self.texture().filter(|_| amount > 0.0005) else {
+            return;
+        };
+        for i in 0..TAPS {
+            // Altin aci sarmali; her kopya oncekilerle esit agirlikta karisir
+            let r = ((i as f32 + 0.5) / TAPS as f32).sqrt() * amount * screen_height();
+            let at = Vec2::from_angle(i as f32 * 2.399963) * r;
+            draw_texture_ex(
+                texture,
+                at.x,
+                at.y,
+                Color::new(1.0, 1.0, 1.0, 1.0 / (i as f32 + 2.0)),
+                DrawTextureParams { dest_size: Some(vec2(screen_width(), screen_height())), flip_y: true, ..Default::default() },
+            );
+        }
+    }
+
     /// Sahneyi ekrana (varsayilan kamera ile tum ekrana) cizer: once MSAA
     /// indirme, sonra son islem (AO, volumetrik isik, ACES), FXAA seciliyse filtreli cizim. Sahnenin dokusu yoksa bir sey yapmaz.
     pub fn present(&mut self, frame: &PostFrame) {

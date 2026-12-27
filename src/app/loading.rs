@@ -90,10 +90,33 @@ impl App {
                 g.save_timer = 0.0;
                 g.in_game = true;
                 self.state = State::Playing;
+                if g.loading_new && self.bench.is_none() {
+                    g.intro = Some(crate::intro::Intro::new());
+                    g.camera_view = CameraView::FirstPerson;
+                    self.state = State::Intro;
+                }
                 self.grab_mouse();
             }
         } else {
             self.state = State::WorldSelect;
+        }
+    }
+
+    /// Yeni dunyanin acilisi: bitince oyun baslar. Bosluk / Enter / Esc gecer.
+    pub(super) fn step_intro(&mut self, f: &Frame) {
+        if self.state != State::Intro {
+            return;
+        }
+        let going = self.game.intro.as_mut().is_some_and(|i| {
+            if [KeyCode::Space, KeyCode::Enter, KeyCode::Escape].into_iter().any(is_key_pressed) {
+                i.skip();
+            }
+            i.update(f.dt)
+        });
+        if !going {
+            self.game.intro = None;
+            self.state = State::Playing;
+            self.skip_look = true;
         }
     }
 

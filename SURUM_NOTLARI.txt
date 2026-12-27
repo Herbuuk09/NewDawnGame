@@ -5,6 +5,13 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.25.0 ===
+
+Yeni
+- Yeni dunya acilisi: karanlikta soldan saga beliren yazilar ve sesi.
+- Yazilardan sonra yerde uyanirsin: gozlerini kirpar, dogrulur ve ayaga kalkarsin.
+- Bosluk, Enter ya da Esc acilisi gecer.
+
 === Pre-Alpha v0.24.0 ===
 
 Yeni
