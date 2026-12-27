@@ -169,12 +169,15 @@ vec3 cone_trace(vec3 p, vec3 n, float noise) {
         float left = 1.0;
         float t = 0.55 + noise * 0.6;
         for (int k = 0; k < 9; k++) {
-            vec3 at = p + n * 0.55 + d * t;
-            vec3 cell = floor(at + 0.5);
-            if (left < 0.05 || !vox_inside(cell)) break;
             float width = t * 0.8;
             float level = width < 1.4 ? 0.0 : (width < 3.2 ? 1.0 : 2.0);
             float size = level < 0.5 ? 1.0 : (level < 1.5 ? 2.0 : 4.0);
+            // Okuma yeri hucre icinde dagitilir: 4x4 bulaniklastirinca hucreler
+            // arasi yumusak gecer, yuzeyde hucre siniri gorunmez
+            vec3 spread = fract(vec3(0.8192, 0.6711, 0.5497) * (noise * 16.0) + float(k) * 0.37 + float(i) * 0.71) - 0.5;
+            vec3 at = p + n * 0.55 + d * t + spread * size;
+            vec3 cell = floor(at + 0.5);
+            if (left < 0.05 || !vox_inside(cell)) break;
             float fill = texture2D(VoxColor, vox_uv(cell, level)).a;
             if (fill > 0.02) {
                 sum += radiance(at, at - d * size, level) * (fill * left * weight);
@@ -243,9 +246,18 @@ void main() {
     // Yuzeyin kendi isigi: bolununce geriye yuzeyin rengiyle carpilacak oran kalir
     vec3 cell = floor(at + n * 0.5 + 0.5);
     vec2 own = vox_inside(cell) ? texture2D(VoxLight, vox_uv(cell, 0.0)).rg : vec2(1.0, 0.0);
-    light /= lit_level(own, at + n * 0.1, max(dot(n, Sun.xyz), 0.0)) + 0.02;
+    // Golge burada hesaba katilmaz: haritadan sert okunan golge, cizilen yumusak
+    // golgeyle ust uste gelmez ve kenarinda parlak bir cerceve birakirdi
+    light /= lit_open(own, max(dot(n, Sun.xyz), 0.0) * 0.5) + 0.02;
     float shade = 1.0;
-    if (Mode.z > 0.5 && sunny(at + n * 0.1) > 0.5) shade = contact(p, n, z, noise);
+    if (Mode.z > 0.5) {
+        // Golgenin kenarinda birden kesilmesin
+        vec3 a = normalize(abs(n.y) < 0.9 ? cross(n, vec3(0.0, 1.0, 0.0)) : vec3(1.0, 0.0, 0.0)) * 0.14;
+        vec3 b = cross(n, a);
+        vec3 q = at + n * 0.03;
+        float sun = (sunny(q + a + b) + sunny(q + a - b) + sunny(q - a + b) + sunny(q - a - b)) * 0.25;
+        if (sun > 0.0) shade = mix(1.0, contact(p, n, z, noise), sun);
+    }
     gl_FragColor = vec4(min(light, vec3(1.6)), shade);
 }"#;
 
@@ -350,6 +362,16 @@ float sunny(vec3 p) {
     vec2 e = abs(s.xy - 0.5);
     if (max(e.x, e.y) > 0.495) return 0.0;
     return step(s.z - 0.0006, texture2D(ShadowMap, vec2(s.x * 0.5, s.y)).r);
+}
+// Golge yokmus gibi: yuzeye dusen isik
+vec3 lit_open(vec2 l, float facing) {
+    float sky = l.x * Level.x;
+    float blk = l.y * Level.w;
+    float bright = Level.y + (1.0 - Level.y) * pow(max(sky, blk), Level.z);
+    float share = sky / max(sky + blk, 0.001);
+    vec3 warm = mix(vec3(1.0), Torch.rgb, clamp((blk - sky) * 2.0, 0.0, 1.0));
+    return pow(bright * mix(1.0, 0.62, Sun.w * share), 2.2) * warm
+        + SunLight.rgb * (pow(bright, 2.2) * 1.4 * facing * share * Sun.w);
 }
 // Bir yere dusen isik (dogrusal). Ayni egri: chunk shader'inda cell_light + sunlight
 vec3 lit_level(vec2 l, vec3 p, float facing) {

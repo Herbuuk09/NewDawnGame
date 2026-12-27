@@ -48,6 +48,8 @@ pub struct Pose {
     /// Yurume dongusu (radyan) ve siddeti (0 = duruyor, 1 = yuruyor)
     pub walk_phase: f32,
     pub walk_amount: f32,
+    /// Kosu durusu 0..1: govde ve kafa one egilir
+    pub run: f32,
     /// Sag kol vurusu (0..1, 0 = vurmuyor)
     pub swing: f32,
     pub crouch: bool,
@@ -128,6 +130,8 @@ pub struct Animator {
     /// ve ayaklarin son karedeki govde konumu
     rise: f32,
     lead: f32,
+    /// Kosu durusu (yumusatilmis; kosarak ziplarken de surer)
+    pub run: f32,
     /// Son karede yerde miydi: her ziplayista onde olan bacak degisir
     grounded: bool,
     stood: Vec2,
@@ -154,6 +158,8 @@ impl Animator {
         self.speed += (speed - self.speed) * (dt * 12.0).min(1.0);
         let target = if grounded { (self.speed / 4.5).min(1.25) } else { 0.15 };
         self.amount += (target - self.amount) * (dt * 10.0).min(1.0);
+        let run = ((self.speed - 4.6) / 0.7).clamp(0.0, 1.0);
+        self.run += (run - self.run) * (dt * 7.0).min(1.0);
         self.air += (if grounded { 0.0 } else { 1.0 } - self.air) * (dt * 9.0).min(1.0);
         self.time = (self.time + dt) % 3600.0;
         if grounded {
@@ -467,6 +473,7 @@ impl RemoteAvatar {
             head_pitch,
             walk_phase: self.anim.phase,
             walk_amount: self.anim.amount,
+            run: self.anim.run,
             swing: self.anim.swing_progress(),
             crouch: self.crouch,
             hurt: (self.hurt / HURT_FLASH_SECS).clamp(0.0, 1.0),
@@ -609,7 +616,8 @@ fn player_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
     let air = pose.air.clamp(0.0, 1.0);
     let ground = 1.0 - air;
     // Hizlandikca govde hafif one egilir
-    let lean = 0.45 * crouch + 0.07 * (amount - 0.6).max(0.0) + 0.16 * pose.jump.z * air;
+    let run_lean = pose.run * (1.0 - crouch);
+    let lean = 0.45 * crouch + 0.07 * (amount - 0.6).max(0.0) + 0.20 * run_lean + 0.16 * pose.jump.z * air;
     let (sin, cos) = pose.walk_phase.sin_cos();
     let swing = sin * 0.75 * amount;
     // Her adimda govde hafifce yukari kalkar, omuzlar adima karsi doner
@@ -664,7 +672,7 @@ fn player_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
             Some(Mat4::from_rotation_x(-(bend + walk + breath * 0.03 + extra).clamp(0.0, 2.2)))
         }
         // Kafa govdenin donusunu izlemez, bakis yonunde kalir
-        "head" => Some(Mat4::from_rotation_y(-twist) * head_rotation(pose, lean)),
+        "head" => Some(Mat4::from_rotation_y(-twist) * head_rotation(pose, lean - 0.12 * run_lean)),
         _ => None,
     }
 }
@@ -1500,6 +1508,26 @@ mod tests {
             }
             assert!(front.windows(2).all(|w| w[0] != w[1]), "hiz {speed}: {front:?}");
         }
+    }
+
+    /// Kosarken govde ve kafa one egilir, yururken dik kalir
+    #[test]
+    fn running_leans_forward() {
+        let lean = |speed: f32| {
+            let mut a = Animator::default();
+            let mut pos = Vec3::ZERO;
+            for _ in 0..90 {
+                pos.x += speed / 60.0;
+                a.update(pos, true, 1.0 / 60.0);
+            }
+            let pose = Pose { run: a.run, walk_amount: a.amount, ..Default::default() };
+            let tilt = |m: Mat4| m.transform_vector3(Vec3::Y).z;
+            let body = player_part_pose("body", &pose).unwrap();
+            (tilt(body), tilt(body * player_part_pose("head", &pose).unwrap()))
+        };
+        let (walk, run) = (lean(4.3), lean(5.6));
+        assert!(walk.0 < 0.05 && walk.1.abs() < 0.02, "yururken {walk:?}");
+        assert!(run.0 > 0.18 && run.0 < 0.32 && run.1 > 0.08, "kosarken {run:?}");
     }
 
     /// Yere yatarken hicbir parca bir anda sicramaz, govde yere girmez

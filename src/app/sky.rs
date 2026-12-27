@@ -176,15 +176,19 @@ pub fn sky_tones(hour: f32, scattering: bool) -> crate::render::SkyTones {
     crate::render::SkyTones { sun: at(side + Vec3::Y * 0.06), far: at(-side + Vec3::Y * 0.06), top: at(Vec3::Y) }
 }
 
+/// Sisin cikabildigi en yuksek yer: daglarin tepesi
+const FOG_TOP: f32 = 66.0;
+
 /// Gunun saatine gore sis: safakta en yogun, oglen belli belirsiz
-pub fn fog(hour: f32, time: f32) -> crate::render::FogFrame {
+/// `eye`: kameranin yuksekligi; sis dagda da oyuncunun cevresinde kalir
+pub fn fog(hour: f32, time: f32, eye: f32) -> crate::render::FogFrame {
     let near = |at: f32, width: f32| {
         let d = (hour - at).rem_euclid(daytime::HOURS_PER_DAY);
         let d = d.min(daytime::HOURS_PER_DAY - d) / width;
         (-d * d).exp()
     };
     let density = 0.0009 + 0.0075 * near(0.4, 1.4) + 0.003 * near(10.0, 1.2) + 0.0012 * (1.0 - daytime::daylight(hour));
-    crate::render::FogFrame { density, base: crate::blocks::SEA as f32 + 3.0, time: time % 3600.0 }
+    crate::render::FogFrame { density, base: (eye - 2.0).clamp(crate::blocks::SEA as f32 + 3.0, FOG_TOP), time: time % 3600.0 }
 }
 
 /// Yildiz sayisi

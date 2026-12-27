@@ -22,7 +22,7 @@ fn draw_pose_sheet(eye: Vec3, textures: &std::collections::HashMap<(u8, u8), Tex
             anim.update(vec3(yaw.cos(), 0.0, yaw.sin()) * (speed * dt * i as f32), true, dt);
             anim.step_feet(yaw, true, dt);
         }
-        Pose { walk_phase: anim.phase, walk_amount: anim.amount, feet: anim.feet(yaw), hips: anim.hips, ..side }
+        Pose { walk_phase: anim.phase, walk_amount: anim.amount, run: anim.run, feet: anim.feet(yaw), hips: anim.hips, ..side }
     };
     let chop = |swing: f32| Pose { swing, held: Some(IRON_PICKAXE), ..side };
     let top = [base, hold(IRON_PICKAXE), hold(STONE_AXE), hold(IRON_SHOVEL), hold(TORCH), hold(STONE), hold(RAW_BEEF), hold(IRON_INGOT)];
@@ -429,7 +429,7 @@ impl App {
             voxels,
             tones,
             sunlit: map.is_some(),
-            fog: sky::fog(g.world.time_of_day, get_time() as f32),
+            fog: sky::fog(g.world.time_of_day, get_time() as f32, camera_position.y),
             dt: f.dt,
             flames: if s.glow {
                 sky::visible_flames(&g.world, &mut gfx.flame_fade, camera_position, f.front, rel, get_time() as f32, f.dt)
