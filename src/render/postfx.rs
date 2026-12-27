@@ -673,6 +673,8 @@ pub struct PostFrame {
     pub sky: SkyLight,
     /// Kameranin gokyuzunu gormesi 0..1: kapali yerde huzme yok
     pub open: f32,
+    /// Yalnizca kapali yerde azalir (bulut kesmez): uzaktaki pusun isigi
+    pub air: f32,
     /// Otomatik pozlama kapaliyken parlaklik carpani (bkz. `exposure_for`)
     pub exposure: f32,
     /// Gecen sure (sn)
@@ -1186,7 +1188,7 @@ impl PostFx {
                 (drawn[0] && s.contact_shadows) as u8 as f32,
             ),
             haze_sun: frame.tones.sun.powf(2.2).extend(if s.scattering { HAZE } else { 0.0 }),
-            haze_far: frame.tones.far.powf(2.2).extend(frame.open),
+            haze_far: frame.tones.far.powf(2.2).extend(frame.air),
             view: {
                 let tan = (cam.fovy * 0.5).tan();
                 vec4(tan * cam.aspect.unwrap_or(1.0), tan, 0.0, 0.0)

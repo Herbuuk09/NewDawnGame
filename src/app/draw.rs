@@ -423,6 +423,7 @@ impl App {
             shadow,
             sky,
             // Bulut Gunes'i kapatinca huzmeler de soner
+            air: gfx.sky_open,
             open: gfx.sky_open * (1.0 - clouds.strength * sky::cloud_cover(camera_position, sky.dir, hours)),
             exposure: 1.0,
             light: Default::default(),

@@ -257,9 +257,9 @@ fn draw_stars(batch: &mut CubeBatch, camera: Vec3, hour: f32, time: f32) {
 /// Bulut hucresinin eni, kalinligi, tabaninin yuksekligi (blok)
 const CLOUD_CELL: f32 = 12.0;
 const CLOUD_THICK: f32 = 5.0;
-const CLOUD_BASE: f32 = 128.0;
+const CLOUD_BASE: f32 = 192.0;
 /// Bulutlar bu uzaklikta tamamen soner; ruzgarin hizi (blok / gercek sn)
-const CLOUD_REACH: f32 = 420.0;
+const CLOUD_REACH: f32 = 600.0;
 const CLOUD_WIND: f32 = 0.9;
 
 /// Bulut deseninin (x, z) hucresi dolu mu
@@ -323,6 +323,9 @@ impl CloudMap {
     pub fn update(&mut self, camera: Vec3, light: &SkyLight, hours: f64) -> crate::render::CloudShade {
         let (shift, slide) = cloud_drift(hours);
         let snap = |v: i32| v.div_euclid(8) * 8 - CLOUD_MAP / 2;
+        // Egik isikta golge uzaktaki buluttan gelir: harita Gunes'e dogru kayar
+        let toward = light.dir * ((CLOUD_MIDDLE - camera.y).max(0.0) / light.dir.y.max(0.2) * 0.5);
+        let camera = camera + vec3(toward.x, 0.0, toward.z);
         let corner = (
             snap(((camera.x - slide) / CLOUD_CELL).floor() as i32 - shift),
             snap((camera.z / CLOUD_CELL).floor() as i32),
@@ -674,7 +677,7 @@ mod tests {
         for (x, z) in (-20..20).flat_map(|x| (-20..20).map(move |z| (x, z))) {
             let mid = vec3((x as f32 + 0.5) * CLOUD_CELL + slide, 60.0, (z as f32 + 0.5) * CLOUD_CELL);
             assert_eq!(cloud_cover(mid, Vec3::Y, hours), cloudy(x - shift, z) as u8 as f32);
-            assert_eq!(cloud_cover(mid.with_y(200.0), Vec3::Y, hours), 0.0);
+            assert_eq!(cloud_cover(mid.with_y(CLOUD_MIDDLE + 10.0), Vec3::Y, hours), 0.0);
             // Egik isikta golge, bulutun altindan isigin tersine kayar
             let dir = vec3(0.6, 0.8, 0.0);
             let under = mid.with_y(CLOUD_MIDDLE) - dir * 50.0;
