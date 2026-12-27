@@ -59,8 +59,8 @@ pub struct Pose {
     pub time: f32,
     /// Sag eldeki esya: kolun durusu ona gore degisir
     pub held: Option<u8>,
-    /// Surunuyor: yuzustu, one uzanmis
-    pub crawl: bool,
+    /// Surunme: 0 ayakta, 1 yuzustu one uzanmis; arasi dize inip uzanma
+    pub crawl: f32,
     /// Olu: yere serilme (0 ayakta, 1 yatiyor)
     pub lying: f32,
     /// Ayaklarin durustaki yerine gore kaymasi (sol, sag; x: sola, y: yukari,
@@ -129,7 +129,12 @@ pub struct Animator {
     rise: f32,
     lead: f32,
     stood: Vec2,
+    /// Yere yatma ilerlemesi (0 ayakta, 1 surunuyor; bkz. `crawl_to`)
+    crawl: f32,
 }
+
+/// Yere yatma / kalkma suresi (sn)
+const CRAWL_SECS: f32 = 0.6;
 
 impl Animator {
     /// Her karede bir kez. `grounded` havadayken bacak sallanmasin diye.
@@ -190,9 +195,9 @@ impl Animator {
                 let front = (i == 0) == (self.lead > 0.0);
                 let sway = (self.time * 5.0 + i as f32 * PI).sin() * 0.03;
                 let (along, high) = if front {
-                    (0.34 + 0.10 * up + sway, 0.20 + 0.16 * tuck + 0.10 * up.max(0.0) - 0.08 * (-up).max(0.0))
+                    (0.34 + 0.10 * up + sway, 0.16 + 0.10 * tuck + 0.08 * up.max(0.0) - 0.08 * (-up).max(0.0))
                 } else {
-                    (-0.36 * (0.75 + 0.45 * up) + sway, 0.10 + 0.18 * tuck - 0.04 * up.max(0.0))
+                    (-0.36 * (0.75 + 0.45 * up) + sway, 0.08 + 0.11 * tuck - 0.03 * up.max(0.0))
                 };
                 // Gecen kareki yeri govdeyle birlikte tasinir, sonra yumusakca yenisine gider
                 let k = 1.0 - (-dt * 13.0).exp();
@@ -207,7 +212,7 @@ impl Animator {
         }
         if self.air > 0.6 && self.rise < -2.0 {
             // Yere degdi: dizler inisi karsilar, hemen toparlanir
-            self.hips = self.hips.min((self.rise * 0.016).max(-0.16));
+            self.hips = self.hips.min((self.rise * 0.026).max(-0.24));
         }
         let walking = speed > if self.walking { 0.35 } else { 0.55 };
         if walking != self.walking {
@@ -267,7 +272,18 @@ impl Animator {
         let run = ((0.5 - share) / 0.1).clamp(0.0, 1.0);
         let beat = (2.0 * (self.phase - FRAC_PI_2 - share * PI)).cos();
         let want = if walking { -0.15 * reach + beat * (0.015 - 0.045 * run) } else { 0.0 };
-        self.hips += (want - self.hips) * (1.0 - (-dt * if self.air > 0.05 { 9.0 } else { 18.0 }).exp());
+        self.hips += (want - self.hips) * (1.0 - (-dt * if self.air > 0.05 { 7.0 } else { 18.0 }).exp());
+    }
+
+    /// Yere yatar ya da kalkar; her karede bir kez
+    pub fn crawl_to(&mut self, down: bool, dt: f32) {
+        let step = dt / CRAWL_SECS;
+        self.crawl = (self.crawl + if down { step } else { -step }).clamp(0.0, 1.0);
+    }
+
+    /// `Pose::crawl`
+    pub fn crawl(&self) -> f32 {
+        self.crawl
     }
 
     /// `Pose::jump` ve `Pose::lead`
@@ -406,6 +422,7 @@ impl RemoteAvatar {
         let grounded = (self.pos.y - self.last_y).abs() < 0.05;
         self.last_y = self.pos.y;
         self.anim.update(self.pos, grounded, dt);
+        self.anim.crawl_to(self.crawl, dt);
 
         // Bir kez bakis geldiyse (paket kaybinda bile) son bilinen bakis kullanilir
         match (look.or(self.look), self.look) {
@@ -452,7 +469,7 @@ impl RemoteAvatar {
             air: self.anim.air,
             time: self.anim.time,
             held: self.held(),
-            crawl: self.crawl,
+            crawl: self.anim.crawl(),
             lying: 0.0,
             feet: self.anim.feet(self.yaw),
             hips: self.anim.hips,
@@ -582,9 +599,6 @@ fn player_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
     if pose.lying > 0.0 {
         return lying_part_pose(name, pose.lying);
     }
-    if pose.crawl {
-        return crawl_part_pose(name, pose);
-    }
     let amount = pose.walk_amount.min(1.2);
     let crouch = if pose.crouch { 1.0 } else { 0.0 };
     let crouch_drop = 0.18 * crouch;
@@ -691,6 +705,36 @@ fn crawl_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
     }
 }
 
+/// Yatmaya gecerken: diz cokmus, eller yerde. Donusler surunme pozuyla
+/// birlesince parcalar yer duzleminde kalir (govde one, kalca geriye acilir).
+fn kneel_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
+    let x = |a: f32| Some(Mat4::from_rotation_x(a));
+    match name {
+        "body" => x(KNEEL_LEAN),
+        "arm_left" | "arm_right" => x(-KNEEL_LEAN - 0.35),
+        "forearm_left" | "forearm_right" => x(-0.55),
+        "leg_left" => x(-0.12),
+        "leg_right" => x(0.12),
+        "shin_left" | "shin_right" => x(FRAC_PI_2),
+        "head" => Some(head_rotation(pose, KNEEL_LEAN)),
+        _ => None,
+    }
+}
+
+const KNEEL_LEAN: f32 = 1.15;
+
+/// Iki donusumun arasi (donus ve kayma ayri ayri)
+fn blend(a: Mat4, b: Mat4, k: f32) -> Mat4 {
+    let ((_, ra, ta), (_, rb, tb)) = (a.to_scale_rotation_translation(), b.to_scale_rotation_translation());
+    Mat4::from_rotation_translation(ra.slerp(rb, k), ta.lerp(tb, k))
+}
+
+/// `crawl` ilerlemesinde ayakta -> diz cokmus -> yerde gecisi; iki parca ust
+/// uste biner ki hareket ortada durmasin
+fn lie_down(crawl: f32, stand: Mat4, kneel: Mat4, down: Mat4) -> Mat4 {
+    blend(blend(stand, kneel, smooth((crawl / 0.62).min(1.0))), down, smooth(((crawl - 0.36) / 0.64).max(0.0)))
+}
+
 /// Modelin ayak ortasindan kafa tepesine yaklasik yarisi (blok)
 const BODY_MID: f32 = 0.95;
 
@@ -703,9 +747,11 @@ fn body_root(feet: Vec3, pose: &Pose) -> Mat4 {
         let k = pose.lying;
         return place * Mat4::from_translation(vec3(0.0, 0.20 * k, -BODY_MID * k)) * Mat4::from_rotation_x(FRAC_PI_2 * k);
     }
-    if pose.crawl {
+    if pose.crawl > 0.0 {
         // Kafa carpisma kutusunun onunden tasmasin: bacaklar geride kalir
-        return place * Mat4::from_translation(vec3(0.0, 0.22, -1.40)) * Mat4::from_rotation_x(FRAC_PI_2);
+        let down = Mat4::from_translation(vec3(0.0, 0.22, -1.40)) * Mat4::from_rotation_x(FRAC_PI_2);
+        let kneel = Mat4::from_translation(vec3(0.0, -0.22, -0.30));
+        return place * lie_down(pose.crawl, Mat4::IDENTITY, kneel, down);
     }
     place
 }
@@ -723,14 +769,22 @@ fn player_mats(def: &ModelDef, feet: Vec3, pose: &Pose) -> Vec<Mat4> {
             "shin_right" => right.map(|l| l.1),
             _ => None,
         };
-        planted.or_else(|| player_part_pose(n, pose))
+        let stand = || planted.or_else(|| player_part_pose(n, pose));
+        match pose.crawl {
+            k if k <= 0.0 || pose.lying > 0.0 => stand(),
+            k if k >= 1.0 => crawl_part_pose(n, pose),
+            k => {
+                let of = |m: Option<Mat4>| m.unwrap_or_default();
+                Some(lie_down(k, of(stand()), of(kneel_part_pose(n, pose)), of(crawl_part_pose(n, pose))))
+            }
+        }
     })
 }
 
 /// Ayagi `Pose::feet`teki yerine getiren kalca ve diz donusumu (iki kemikli
 /// ters kinematik; diz one bukulur).
 fn planted_leg(def: &ModelDef, i: usize, pose: &Pose) -> Option<(Mat4, Mat4)> {
-    if pose.crawl || pose.lying > 0.0 {
+    if pose.crawl >= 1.0 || pose.lying > 0.0 {
         return None;
     }
     let foot = pose.feet?[i];
@@ -767,12 +821,13 @@ fn hand_matrix(def: &ModelDef, mats: &[Mat4]) -> Mat4 {
 
 thread_local! {
     /// Gorunum renkleriyle boyanmis dokular (gorunum ve model yuklemesi basina bir kez)
-    static LOOK_TEXTURES: std::cell::RefCell<HashMap<([u8; 18], u32), Texture2D>> = std::cell::RefCell::new(HashMap::new());
+    static LOOK_TEXTURES: std::cell::RefCell<HashMap<([u8; 18], u32, bool), Texture2D>> = std::cell::RefCell::new(HashMap::new());
 }
 
 /// Oyuncu dokusu (onbellekten): dosyada renk maskesi varsa (ya da eski
-/// paletli modelse) oyuncunun renkleriyle boyanir; yoksa dosyanin dokusu (None)
-fn player_texture(def: &ModelDef, look: &Look) -> Option<Texture2D> {
+/// paletli modelse) oyuncunun renkleriyle boyanir; yoksa dosyanin dokusu (None).
+/// `closed`: gozleri kapali
+fn player_texture(def: &ModelDef, look: &Look, closed: bool) -> Option<Texture2D> {
     if def.tint.is_none() && !def.old_palette {
         return None;
     }
@@ -780,7 +835,7 @@ fn player_texture(def: &ModelDef, look: &Look) -> Option<Texture2D> {
     for (k, c) in [look.skin, look.hair, look.shirt, look.pants, look.shoes, look.eyes].iter().enumerate() {
         key[k * 3..k * 3 + 3].copy_from_slice(&[c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
     }
-    let key = (key, models::generation());
+    let key = (key, models::generation(), closed);
     Some(LOOK_TEXTURES.with(|t| {
         let mut t = t.borrow_mut();
         if let Some(tex) = t.get(&key) {
@@ -790,7 +845,7 @@ fn player_texture(def: &ModelDef, look: &Look) -> Option<Texture2D> {
             t.clear();
         }
         let (w, h, px) = match &def.tint {
-            Some(t) => (t.width, t.height, t.paint(look)),
+            Some(t) => (t.width, t.height, if closed { t.paint_closed(look) } else { t.paint(look) }),
             None => {
                 let side = builtin::PALETTE_SIDE as u16;
                 (side, side, builtin::palette_rgba(&builtin::player_palette(look)))
@@ -803,6 +858,15 @@ fn player_texture(def: &ModelDef, look: &Look) -> Option<Texture2D> {
     }))
 }
 
+/// Goz kirpma: birkac saniyede bir, duzensiz aralikla kisa bir an; bazen iki kez
+fn blinking(time: f32) -> bool {
+    const EVERY: f32 = 3.8;
+    let turn = (time / EVERY).floor();
+    let random = |salt: f32| ((turn + salt) * 12.9898).sin().abs() * 437.585 % 1.0;
+    let t = time - turn * EVERY - 0.3 - 2.8 * random(0.0);
+    (0.0..0.13).contains(&t) || random(0.5) < 0.25 && (0.27..0.39).contains(&t)
+}
+
 /// Bloklu insan karakteri (player.bbmodel). `feet` ayaklarin ortasi.
 /// Sag elde tutulan esyanin donusumunu dondurur (esya cizimi icin).
 pub fn draw_character(feet: Vec3, pose: &Pose, look: &Look, brightness: f32) -> Mat4 {
@@ -813,7 +877,7 @@ pub fn draw_character(feet: Vec3, pose: &Pose, look: &Look, brightness: f32) -> 
     };
     let def = &reg[pi as usize];
     let mats = player_mats(def, feet, pose);
-    let texture = player_texture(def, look);
+    let texture = player_texture(def, look, pose.lying > 0.0 || blinking(pose.time));
     let all: Vec<Option<Mat4>> = mats.iter().copied().map(Some).collect();
     let mut batch = CubeBatch::new();
     models::add_parts(&mut batch, pi, &all, pose.hurt, brightness, texture.as_ref());
@@ -823,7 +887,8 @@ pub fn draw_character(feet: Vec3, pose: &Pose, look: &Look, brightness: f32) -> 
 
 /// Olen oyuncunun cesedi: yuzustu serilir; iskelete donunce ayni yerde, ayni
 /// yone ayni durusla kemikler (skeleton.bbmodel) kalir. `fallen`: 0 ayakta, 1 yatiyor.
-pub fn draw_corpse(pos: Vec3, yaw: f32, fallen: f32, skeleton: bool, look: &Look) {
+/// `crumble`: kemiklerin tozlasmasi (0 saglam, 1 yok).
+pub fn draw_corpse(pos: Vec3, yaw: f32, fallen: f32, skeleton: bool, crumble: f32, look: &Look) {
     let pose = Pose { body_yaw: yaw, lying: fallen.max(0.001), ..Default::default() };
     if !skeleton {
         draw_character(pos, &pose, look, 1.0);
@@ -835,9 +900,17 @@ pub fn draw_corpse(pos: Vec3, yaw: f32, fallen: f32, skeleton: bool, look: &Look
     };
     let def = &reg[i as usize];
     // Kemikler etten ince: kafatasi yere gomulmesin diye biraz yuksekte
-    let root = body_root(pos + vec3(0.0, 0.06, 0.0), &pose) * def.anchor();
+    let root = body_root(pos + vec3(0.0, 0.06 - 0.10 * crumble, 0.0), &pose) * def.anchor();
+    // Tozlasirken kemikler farkli anlarda ufalanir
+    let left = |n: &str| {
+        let turn = n.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 100;
+        1.0 - smooth(((crumble - turn as f32 * 0.004) / 0.6).clamp(0.0, 1.0))
+    };
     let mut batch = CubeBatch::new();
-    models::add_model_posed(&mut batch, i, &root, |n| lying_part_pose(n, pose.lying), 0.0, 1.0, None);
+    models::add_model_posed(&mut batch, i, &root, |n| {
+        let m = lying_part_pose(n, pose.lying);
+        if crumble > 0.0 { Some(m.unwrap_or_default() * Mat4::from_scale(Vec3::splat(left(n).max(0.01)))) } else { m }
+    }, 0.0, 1.0, None);
     batch.flush();
 }
 
@@ -1288,7 +1361,7 @@ pub fn draw_first_person_hand(
     if let Some((pi, def, i)) = pi.and_then(|pi| reg.get(pi as usize).and_then(|d| Some((pi, d, d.part("arm_right")?)))) {
         let place = arm * Mat4::from_translation(-def.parts[i].pivot);
         let mats = models::subtree(def, i, place);
-        let texture = player_texture(def, look);
+        let texture = player_texture(def, look, false);
         let mut batch = CubeBatch::new();
         models::add_parts(&mut batch, pi, &mats, 0.0, brightness, texture.as_ref());
         batch.flush();
@@ -1395,6 +1468,34 @@ mod tests {
             }
             assert!(a.walking && a.feet.iter().any(|f| f.swing.is_some() || f.y < 0.02));
         }
+    }
+
+    /// Yere yatarken hicbir parca bir anda sicramaz, govde yere girmez
+    #[test]
+    fn lying_down_is_smooth() {
+        let def = player_def();
+        let mut a = Animator::default();
+        a.update(Vec3::ZERO, true, 0.016);
+        a.step_feet(0.0, true, 0.016);
+        let mats = |c: f32| player_mats(&def, Vec3::ZERO, &Pose { crawl: c, feet: a.feet(0.0), ..Default::default() });
+        let at = |m: &[Mat4]| -> Vec<Vec3> { m.iter().zip(&def.parts).map(|(m, p)| m.transform_point3(p.pivot)).collect() };
+        let mut last = at(&mats(0.0));
+        for i in 1..=60 {
+            let now = at(&mats(i as f32 / 60.0));
+            for ((p, q), part) in now.iter().zip(&last).zip(&def.parts) {
+                assert!((*p - *q).length() < 0.10, "{} {i}: {}", part.name, (*p - *q).length());
+                assert!(part.name.is_empty() || p.y > -0.05, "{} {i} yerde: {}", part.name, p.y);
+            }
+            last = now;
+        }
+    }
+
+    #[test]
+    fn blinks_briefly_every_few_seconds() {
+        let shut: Vec<bool> = (0..6000).map(|i| blinking(i as f32 * 0.01)).collect();
+        let blinks = shut.windows(2).filter(|w| !w[0] && w[1]).count();
+        assert!((13..30).contains(&blinks), "{blinks}");
+        assert!(shut.iter().filter(|s| **s).count() < 400 && !blinking(0.0));
     }
 
     #[test]

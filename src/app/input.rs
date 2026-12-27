@@ -25,11 +25,24 @@ impl App {
             s.request_save();
         }
         let playing = self.state == State::Playing;
+        // F12: yonetici paneli
+        if playing
+            && !self.game.health.dead
+            && !self.chat.open
+            && !self.game.inventory_open
+            && !self.game.map_open
+            && is_key_pressed(KeyCode::F12)
+        {
+            let open = !self.game.admin_open;
+            self.set_admin_open(open);
+        }
+        let admin_open = self.game.admin_open;
         // M: harita (envanter / sohbet acikken ya da olu iken acilmaz)
         if playing
             && !self.game.health.dead
             && !self.chat.open
             && !self.game.inventory_open
+            && !admin_open
             && is_key_pressed(KeyCode::M)
         {
             let open = !self.game.map_open;
@@ -42,7 +55,7 @@ impl App {
         if close_with_e {
             self.game.interact_lock = true;
         }
-        if playing && !map_open && !self.game.health.dead && !self.chat.open && (is_key_pressed(KeyCode::Tab) || close_with_e) {
+        if playing && !map_open && !admin_open && !self.game.health.dead && !self.chat.open && (is_key_pressed(KeyCode::Tab) || close_with_e) {
             self.game.inventory_open = !self.game.inventory_open;
             self.game.close_containers(self.net.session.as_mut());
             if !self.game.inventory_open {
@@ -96,7 +109,7 @@ impl App {
         let radius = view_eff + if s.lod_enabled { lod_eff } else { 0 };
 
         if playing && !self.chat.open && !self.game.inventory_open {
-            if is_key_pressed(KeyCode::T) && !self.game.health.dead && !map_open {
+            if is_key_pressed(KeyCode::T) && !self.game.health.dead && !map_open && !admin_open {
                 self.chat.open();
                 grab_cursor(false);
                 show_mouse(true);
@@ -178,13 +191,11 @@ impl App {
         }
         match submitted {
             Some(Submitted::Command(Command::GodMode)) => {
-                self.game.god_mode = true;
-                self.game.player.stop_flying();
+                self.set_god_mode(true);
                 self.chat.push("[Sistem] God modu açıldı.");
             }
             Some(Submitted::Command(Command::Survival)) => {
-                self.game.god_mode = false;
-                self.game.player.stop_flying();
+                self.set_god_mode(false);
                 self.chat.push("[Sistem] Survival moduna dönüldü.");
             }
             Some(Submitted::Command(Command::SetTime(Some(_))))
@@ -194,8 +205,7 @@ impl App {
             }
             Some(Submitted::Command(Command::Teleport(target))) => self.teleport(target),
             Some(Submitted::Command(Command::SetTime(Some(hour)))) => {
-                self.game.world.time_of_day = hour;
-                self.game.world.unsaved_changes = true;
+                self.set_hour(hour);
                 self.chat.push(format!(
                     "[Sistem] Şafak Saati {} ({}) olarak ayarlandı.",
                     daytime::clock_text(hour),
@@ -268,6 +278,45 @@ impl App {
         }
     }
 
+    fn set_god_mode(&mut self, on: bool) {
+        self.game.god_mode = on;
+        self.game.player.stop_flying();
+        self.game.world.unsaved_changes = true;
+    }
+
+    fn set_hour(&mut self, hour: f32) {
+        self.game.world.time_of_day = hour;
+        self.game.world.unsaved_changes = true;
+    }
+
+    /// Oyuncunun onunde canli dogurur
+    fn summon(&mut self, kind: crate::mobs::MobKind) {
+        let g = &mut self.game;
+        let f = g.player.front();
+        let dir = vec3(f.x, 0.0, f.z).normalize_or_zero();
+        let mut pos = g.player.pos + dir * 2.5 + vec3(0.0, 0.5, 0.0);
+        // Yamacta blogun icine dogmasin: bos yere kadar yukari
+        if let Some(up) = (0..=8).map(|i| pos.y.floor() + i as f32 + 0.05).find(|y| {
+            *y >= pos.y - 0.5 && !crate::mobs::ai::collides(&g.world, vec3(pos.x, *y, pos.z), kind)
+        }) {
+            pos.y = up;
+        }
+        let yaw = (-dir.z).atan2(-dir.x);
+        g.mobs.spawn(kind, pos, yaw);
+    }
+
+    /// Yonetici panelindeki dugme
+    pub(super) fn apply_admin(&mut self, action: crate::screens::admin::AdminAction) {
+        use crate::screens::admin::AdminAction;
+        match action {
+            AdminAction::None => {}
+            AdminAction::Close => self.set_admin_open(false),
+            AdminAction::GodMode(on) => self.set_god_mode(on),
+            AdminAction::SetTime(hour) => self.set_hour(hour),
+            AdminAction::Spawn(kind) => self.summon(kind),
+        }
+    }
+
     fn handle_unknown_command(&mut self, message: &str) {
         let name = message.split_whitespace().next().unwrap_or("").to_lowercase();
         if name == "/reload" || name == "/yenile" {
@@ -295,18 +344,7 @@ impl App {
             match kind {
                 _ if is_client => self.chat.push("[Sistem] Canlıları sadece sunucuyu açan kişi çağırabilir."),
                 Some(kind) => {
-                    let g = &mut self.game;
-                    let f = g.player.front();
-                    let dir = vec3(f.x, 0.0, f.z).normalize_or_zero();
-                    let mut pos = g.player.pos + dir * 2.5 + vec3(0.0, 0.5, 0.0);
-                    // Yamacta blogun icine dogmasin: bos yere kadar yukari
-                    if let Some(up) = (0..=8).map(|i| pos.y.floor() + i as f32 + 0.05).find(|y| {
-                        *y >= pos.y - 0.5 && !crate::mobs::ai::collides(&g.world, vec3(pos.x, *y, pos.z), kind)
-                    }) {
-                        pos.y = up;
-                    }
-                    let yaw = (-dir.z).atan2(-dir.x);
-                    g.mobs.spawn(kind, pos, yaw);
+                    self.summon(kind);
                     self.chat.push(format!("[Sistem] Çağrıldı: {}", arg.unwrap_or_default()));
                 }
                 None => {
@@ -357,7 +395,9 @@ impl App {
         }
         match self.state {
             State::Playing => {
-                if self.game.map_open {
+                if self.game.admin_open {
+                    self.set_admin_open(false);
+                } else if self.game.map_open {
                     self.set_map_open(false);
                 } else if self.game.inventory_open {
                     self.game.inventory_open = false;

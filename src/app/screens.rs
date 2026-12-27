@@ -235,7 +235,7 @@ impl App {
                 let t = "Fare serbest";
                 let w = theme::text_width(t, 20.0);
                 theme::shadow_text(t, (screen_width() - w) / 2.0, 92.0, 20.0, theme::CREAM);
-            } else if f.camera.show_crosshair {
+            } else if f.camera.show_crosshair && !g.admin_open {
                 draw_crosshair();
             }
             if let Some((_, p, _)) = g.breaking {
@@ -287,6 +287,12 @@ impl App {
         // Sesli sohbet: mikrofon acikken simge (konusurken parlar)
         if self.voice.mic_on() && !self.game.inventory_open && !self.game.map_open {
             draw_mic_indicator(self.voice.transmitting());
+        }
+        if self.game.admin_open {
+            let g = &self.game;
+            let host = self.net.session.as_ref().map_or(true, |s| s.is_host());
+            let action = self.menus.admin.draw(g.god_mode, g.world.time_of_day, host, f.mouse, f.clicked);
+            self.apply_admin(action);
         }
         self.chat.draw();
         if self.gfx.f3_open {

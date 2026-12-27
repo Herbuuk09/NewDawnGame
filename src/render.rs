@@ -76,9 +76,13 @@ uniform highp vec4 Shadow;
 uniform highp vec4 Near;
 // Isiga dogru yon; w: golge gucu
 uniform highp vec4 Sun;
-// Isigin rengi; w: isik gecirgenligi (subsurface scattering) gucu
+// Isigin rengi; w: isik gecirgenligi (subsurface scattering, kar) gucu
 uniform highp vec4 SunColor;
+// w: bulutlarin yuksekligi
 uniform highp vec4 Eye;
+// Bulut haritasi (hucre basina bir piksel); xy: baslangici, z: 1 / hucre eni, w: golgenin gucu
+uniform sampler2D Clouds;
+uniform highp vec4 Cloud;
 
 // Hucrenin isigi: rgb = renk * parlaklik, a = isigin gokyuzunden gelen payi.
 // Ayni formul: SceneLight::tint. `n` = yuzun yonu (bilinmiyorsa 0)
@@ -166,6 +170,16 @@ vec3 soft_shadow(vec3 n, float ndl) {
     return vec3(mix(close, wide, leave), edge);
 }
 
+// Bulutun altinda kalan yere gelen dogrudan isik (1 = bulut yok).
+// Ayni formul: app/sky.rs cloud_cover
+float cloud_light() {
+    if (Cloud.w <= 0.0 || wpos.y >= Eye.w) return 1.0;
+    highp vec2 t = (wpos.xz + Sun.xz * ((Eye.w - wpos.y) / max(Sun.y, 0.05)) - Cloud.xy) * Cloud.z - 0.5;
+    highp vec2 i = floor(t);
+    vec2 f = smoothstep(0.15, 0.85, t - i);
+    return 1.0 - Cloud.w * texture2D(Clouds, (i + f + 0.5) / 128.0).r;
+}
+
 vec3 face_normal() {
     vec3 n = normalize(cross(dFdx(wpos), dFdy(wpos)));
     return dot(n, Eye.xyz - wpos) < 0.0 ? -n : n;
@@ -173,32 +187,19 @@ vec3 face_normal() {
 
 vec3 sunlight(vec3 albedo) {
     vec3 n = face_normal();
-    vec3 view = normalize(Eye.xyz - wpos);
     vec4 around = cell_light(n);
     albedo *= around.rgb;
     float ndl = dot(n, Sun.xyz);
-    float leaf = lit.w > 0.5 && lit.w < 1.5 ? 1.0 : 0.0;
     float snow = lit.w > 1.5 ? 1.0 : 0.0;
-    float sss = SunColor.w * max(leaf, snow);
     vec3 sh = vec3(1.0, 0.0, 1.0);
-    if (ndl > 0.0 || sss > 0.0) sh = soft_shadow(n, ndl);
+    if (ndl > 0.0 || snow * SunColor.w > 0.0) sh = soft_shadow(n, ndl);
     // Harita disinda (uzak): acik gokyuzu goren yer aydinlik
-    float vis = mix(sh.x, smoothstep(0.8, 1.0, lit.y), sh.z) * smoothstep(0.0, 0.25, lit.y);
+    float vis = mix(sh.x, smoothstep(0.8, 1.0, lit.y), sh.z) * smoothstep(0.0, 0.25, lit.y) * cloud_light();
     // Kar: isik yuzeyin altinda dagilir, yuz donerken yumusak kararir
     float wrap = 0.45 * snow * SunColor.w;
     float direct = max((ndl + wrap) / (1.0 + wrap), 0.0);
     vec3 light = mix(vec3(lit.x), lit.x * AMBIENT + SunColor.rgb * (DIRECT * vis * direct), Sun.w * around.a);
-    vec3 c = albedo * light;
-    if (leaf * sss > 0.0) {
-        // Yaprak: isik arkadan girer, kalinlikla azalir, doygunlasarak cikar;
-        // isiga dogru bakinca parlar
-        float through = exp(-sh.y * 0.55) * (1.0 - sh.z) * smoothstep(0.0, 0.25, lit.y);
-        float back = smoothstep(0.25, -0.35, ndl);
-        float glow = pow(clamp(dot(view, -normalize(Sun.xyz + n * 0.3)), 0.0, 1.0), 4.0);
-        vec3 inner = albedo * vec3(1.7, 1.55, 0.6);
-        c += inner * SunColor.rgb * (sss * around.a * through * back * (0.6 + 1.8 * glow));
-    }
-    return c;
+    return albedo * light;
 }
 #endif
 
@@ -278,6 +279,7 @@ struct ChunkUniforms {
     eye: Vec4,
     near: Vec4,
     held: Mat4,
+    cloud: Vec4,
 }
 
 /// Sahnenin isik ayarlari (her kare; bkz. app/draw.rs)
@@ -297,10 +299,27 @@ pub struct SceneLight {
     pub sky: SkyLight,
     /// Golge gucu 0..1 (0: golge yok, isik her yone esit)
     pub shadow: f32,
-    /// Isik gecirgenligi (yaprak, kar) gucu 0..1
+    /// Karin isigi iceri almasi (subsurface scattering) 0..1
     pub subsurface: f32,
     /// Oyuncularin elindeki mesaleler: dunya konumu, w: isik 0..1 (0 = yok)
     pub held: [Vec4; MAX_HELD],
+    pub clouds: CloudShade,
+}
+
+/// Bulutlarin yere dusurdugu golge (bkz. app/sky.rs `CloudMap`)
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CloudShade {
+    /// Bulut deseni; None: golge yok
+    pub texture: Option<miniquad::TextureId>,
+    /// Haritanin dunyadaki baslangici (x, z)
+    pub start: Vec2,
+    pub cell: f32,
+    /// Bulutun ortasinin yuksekligi
+    pub height: f32,
+    /// Golgenin gucu 0..1
+    pub strength: f32,
+    /// Dunyanin basindan beri gecen oyun saati (ruzgar)
+    pub hours: f64,
 }
 
 /// Cevresini aydinlatan elde mesale sayisi (shader'da mat4)
@@ -358,6 +377,7 @@ impl Default for SceneLight {
             shadow: 0.0,
             subsurface: 0.0,
             held: [Vec4::ZERO; MAX_HELD],
+            clouds: CloudShade::default(),
         }
     }
 }
@@ -384,7 +404,7 @@ impl ChunkRenderer {
         // MIPMAP (Dev-A): GLSL surumune gore aday shader'lar (atlas.rs);
         // hicbiri turev desteklemezse mipmap kapali kalir (mip_ok = false).
         let (shader, mip_ok) = new_chunk_shader(ctx, CHUNK_VERTEX, CHUNK_FRAGMENT, || ShaderMeta {
-            images: vec!["Texture".to_string(), "ShadowMap".to_string()],
+            images: vec!["Texture".to_string(), "ShadowMap".to_string(), "Clouds".to_string()],
             uniforms: UniformBlockLayout {
                 uniforms: vec![
                     UniformDesc::new("Projection", UniformType::Mat4),
@@ -399,6 +419,7 @@ impl ChunkRenderer {
                     UniformDesc::new("Eye", UniformType::Float4),
                     UniformDesc::new("Near", UniformType::Float4),
                     UniformDesc::new("Held", UniformType::Mat4),
+                    UniformDesc::new("Cloud", UniformType::Float4),
                 ],
             },
         })
@@ -553,11 +574,18 @@ impl ChunkRenderer {
             shadow: shadow.params,
             sun: light.sky.dir.extend(light.shadow),
             sun_color: light.sky.color.extend(light.subsurface),
-            eye: eye.extend(0.0),
+            eye: eye.extend(light.clouds.height),
             near: shadow.near,
             held: Mat4::from_cols_array_2d(&light.held.map(|h| (h - rel.extend(0.0)).to_array())),
+            cloud: vec4(
+                light.clouds.start.x - rel.x,
+                light.clouds.start.y - rel.z,
+                1.0 / light.clouds.cell.max(1.0),
+                if light.clouds.texture.is_some() { light.clouds.strength } else { 0.0 },
+            ),
         };
         let tex = atlas.texture.raw_miniquad_id();
+        let clouds = light.clouds.texture.unwrap_or(shadow.texture);
         let is_gl = matches!(ctx.info().backend, miniquad::Backend::OpenGl);
         for (is_water, pipeline, items) in
             [(false, &self.opaque, opaque), (true, &self.water, water)]
@@ -586,7 +614,7 @@ impl ChunkRenderer {
                 let Some(buffers) = first.mesh.buffers else {
                     continue;
                 };
-                ctx.apply_bindings_from_slice(&[buffers.0], buffers.1, &[tex, shadow.texture]);
+                ctx.apply_bindings_from_slice(&[buffers.0], buffers.1, &[tex, shadow.texture, clouds]);
                 // [World-RAM] vertex konumlari mesh kokune gore
                 // Kokler tam sayi (16'nin katlari), `rel` de tam sayi: fark kayipsiz
                 let o = [first.mesh.origin[0] - rel.x, first.mesh.origin[1] - rel.y, first.mesh.origin[2] - rel.z];

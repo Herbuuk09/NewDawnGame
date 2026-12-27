@@ -2,6 +2,7 @@
 //! isi bir eylem (Action) olarak bildirir.
 use crate::ui::TextInput;
 
+pub mod admin;
 pub mod main_menu;
 pub mod map;
 pub mod mods;

@@ -1,12 +1,14 @@
 //! Olen oyuncunun cesedi: esyalari icinde kalir, bir oyun gunu sonra iskelete
-//! doner. Sandik gibi acilir (E); bosalsa da yerinde durur.
+//! doner. Sandik gibi acilir (E). Iskelet bir gun sonra icindekilerle tozlasir.
 use super::{Chest, Stack};
-use crate::protocol::{corpse_to_evict, new_corpse_id, CorpseData, SkinData, CORPSE_SKELETON_SECS, CORPSE_SLOT_COUNT};
+use crate::protocol::{corpse_to_evict, new_corpse_id, CorpseData, SkinData, CORPSE_GONE_SECS, CORPSE_SKELETON_SECS, CORPSE_SLOT_COUNT};
 use crate::world::{cell_of, is_solid, World, REACH};
 use macroquad::prelude::*;
 
 /// Ayakta durumdan yere serilme suresi (sn)
 const FALL_OVER_SECS: f32 = 0.6;
+/// Kemiklerin tozlasip dagilma suresi (sn)
+const CRUMBLE_SECS: f32 = 6.0;
 /// Yatan govdenin ortasindan uclarina ve kalinliginin yarisi (blok)
 const HALF_LEN: f32 = 0.75;
 const RADIUS: f32 = 0.38;
@@ -64,6 +66,21 @@ impl Corpse {
         self.age >= CORPSE_SKELETON_SECS
     }
 
+    /// Tozlasma (0 saglam, 1 dagildi)
+    pub fn crumble(&self) -> f32 {
+        ((self.age - CORPSE_GONE_SECS) / CRUMBLE_SECS + 1.0).clamp(0.0, 1.0)
+    }
+
+    pub fn is_gone(&self) -> bool {
+        self.age >= CORPSE_GONE_SECS
+    }
+
+    /// Govdenin uzerinde bir nokta (`along`: -1 ayak, 1 bas; `side`: -1..1)
+    pub fn body_point(&self, along: f32, side: f32) -> Vec3 {
+        let (sin, cos) = self.yaw.sin_cos();
+        self.pos + vec3(cos, 0.0, sin) * (along * HALF_LEN) + vec3(-sin, 0.12, cos) * vec3(side * 0.25, 1.0, side * 0.25)
+    }
+
     /// Yere serilme (0 ayakta, 1 yatiyor)
     pub fn fallen(&self) -> f32 {
         let t = (self.age / FALL_OVER_SECS).clamp(0.0, 1.0);
@@ -73,7 +90,7 @@ impl Corpse {
     /// Yaslanma ve dusme (altindaki blok kazilirsa iner; ustune blok konursa
     /// blogun ustune cikar). Yuklenmemis chunk'ta yerinde bekler.
     pub fn tick(&mut self, world: &World, dt: f32) {
-        self.age = (self.age + dt).min(CORPSE_SKELETON_SECS);
+        self.age = (self.age + dt).min(CORPSE_GONE_SECS);
         let c = cell_of(self.pos);
         if !world.chunks.contains_key(&(c.0.div_euclid(16), c.2.div_euclid(16))) {
             return;
@@ -173,7 +190,12 @@ mod tests {
         assert_eq!(c.pos.y, 19.5, "altindaki kazilinca iner");
         assert!(!c.is_skeleton() && c.fallen() == 1.0);
         c.tick(&world, CORPSE_SKELETON_SECS);
-        assert!(c.is_skeleton());
+        assert!(c.is_skeleton() && !c.is_gone() && c.crumble() == 0.0);
+        // Bir gun daha: once tozlasir, sonra yok olur
+        c.age = crate::protocol::CORPSE_GONE_SECS - 1.0;
+        assert!((0.5..1.0).contains(&c.crumble()) && !c.is_gone());
+        c.tick(&world, 2.0);
+        assert!(c.is_gone() && c.crumble() == 1.0);
         // Yuklenmemis chunk'ta dusmez
         let (mut far, _) = Corpse::new(vec3(900.0, 50.0, 900.0), 0.0, "Ali", SkinData::default(), vec![]);
         run(&mut far, &world);

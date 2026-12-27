@@ -91,6 +91,8 @@ pub enum BenchShot {
     /// Poz sayfasi: butun durus, tutus ve hayvan hareketleri gokyuzunde yan
     /// yana; birinci sahis elinde bu esya (`poses` ya da `poses:111`)
     Poses(u8),
+    /// Yonetici paneli acik (F12)
+    Admin,
     /// Acik calisma masasi (izgarada kazma tarifi)
     Table,
 }
@@ -112,6 +114,7 @@ impl BenchShot {
             "settings" => Some(BenchShot::Settings),
             "chest" => Some(BenchShot::Chest),
             "corpse" => Some(BenchShot::Corpse),
+            "admin" => Some(BenchShot::Admin),
             "table" => Some(BenchShot::Table),
             _ => None,
         }

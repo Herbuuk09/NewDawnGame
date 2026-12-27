@@ -148,6 +148,8 @@ pub struct Game {
     pub inventory_open: bool,
     /// Harita (M) acik mi
     pub map_open: bool,
+    /// Yonetici paneli (F12) acik: fare serbest, oyun girdisi kapali
+    pub admin_open: bool,
     /// Envanterde elde yiginla basili tutulan tik: (sag tus mu, gezilen yuvalar)
     pub inv_drag: Option<(bool, Vec<usize>)>,
     /// Son yigin alma (cift tikla toplama icin): (yuva, zaman)
@@ -213,6 +215,7 @@ impl Game {
             inventory: Inventory::new(),
             inventory_open: false,
             map_open: false,
+            admin_open: false,
             inv_drag: None,
             last_pickup: None,
             open_furnace: None,
@@ -421,6 +424,7 @@ pub struct Gfx {
     pub flame_fade: super::app::sky::FlameFade,
     /// Kameranin gokyuzunu gormesi 0..1 (yumusatilmis): kapali yerde huzme yok
     pub sky_open: f32,
+    pub clouds: super::app::sky::CloudMap,
     pub view_proj: Mat4,
     pub render_stats: RenderStats,
     pub diagnostics: Diagnostics,
@@ -439,6 +443,8 @@ pub struct Menus {
     pub main_menu: MainMenu,
     /// Oyun ici harita (M)
     pub map: MapScreen,
+    /// Yonetici paneli (F12)
+    pub admin: crate::screens::admin::AdminPanel,
     pub mods_screen: ModsScreen,
     pub settings_screen: SettingsScreen,
     pub world_list: WorldList,
@@ -547,6 +553,7 @@ impl App {
             exposure: 0.0,
             flame_fade: Default::default(),
             sky_open: 0.0,
+            clouds: Default::default(),
             view_proj: Mat4::IDENTITY,
             render_stats: RenderStats::default(),
             diagnostics: Diagnostics::new(),
@@ -583,6 +590,7 @@ impl App {
             menus: Menus {
                 main_menu: MainMenu::default(),
                 map: MapScreen::default(),
+                admin: Default::default(),
                 mods_screen: ModsScreen::default(),
                 settings_screen: SettingsScreen::default(),
                 world_list: WorldList::default(),
@@ -674,6 +682,7 @@ impl App {
             && !self.chat.open
             && !g.inventory_open
             && !g.map_open
+            && !g.admin_open
             && !g.health.dead
     }
 
@@ -752,6 +761,7 @@ impl App {
         g.xp = 0;
         g.selected = 0;
         g.map_open = false;
+        g.admin_open = false;
         g.drop_repeat = None;
         g.attack_cooldown = 0.0;
         self.menus.map.close();
@@ -782,6 +792,22 @@ impl App {
         }
     }
 
+    /// Yonetici panelini ac / kapat
+    pub fn set_admin_open(&mut self, open: bool) {
+        if self.game.admin_open == open {
+            return;
+        }
+        self.game.admin_open = open;
+        if open {
+            self.game.breaking = None;
+            grab_cursor(false);
+            show_mouse(true);
+        } else {
+            self.menus.admin.close();
+            self.grab_mouse();
+        }
+    }
+
     /// Oyuna (dunyaya) gec: fareyi yakala
     /// Ctrl+F: fareyi serbest birak / oyuna geri al. Serbestken imlec
     /// her kare serbest tutulur (envanter kapanmasi vb. yakalamasin).
@@ -789,7 +815,7 @@ impl App {
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         if ctrl && is_key_pressed(KeyCode::F) && !self.chat.open && self.game.in_game {
             self.mouse_free = !self.mouse_free;
-            if !self.mouse_free && self.state == State::Playing && !self.game.inventory_open && !self.game.map_open {
+            if !self.mouse_free && self.state == State::Playing && !self.game.inventory_open && !self.game.map_open && !self.game.admin_open {
                 self.grab_mouse();
             }
         }

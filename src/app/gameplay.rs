@@ -145,6 +145,8 @@ impl App {
             g.map_open = false;
             self.menus.map.close();
         }
+        g.admin_open = false;
+        self.menus.admin.close();
         self.chat.close();
         grab_cursor(false);
         show_mouse(true);
@@ -185,6 +187,7 @@ impl App {
             || self.chat.open
             || g.inventory_open
             || g.map_open
+            || g.admin_open
             || g.health.dead
             || self.state != State::Playing;
         if !(g.in_game && (self.state == State::Playing || f.mp_menu_open)) {
@@ -245,6 +248,7 @@ impl App {
                 // Durum Playing kalir (olcum ve ekran goruntusu Playing'de
                 // isler); Ayarlar ekrani HUD yerine cizilir (bkz. draw_hud)
                 bench::BenchShot::Settings => {}
+                bench::BenchShot::Admin => g.admin_open = true,
                 bench::BenchShot::Corpse => {
                     if g.world.corpses.is_empty() {
                         let stacks = (0..38).map(|i| Stack::new([COBBLESTONE, IRON_INGOT, TORCH, COOKED_MUTTON, STONE_PICKAXE][i % 5], 1)).collect();
@@ -284,6 +288,7 @@ impl App {
         }
         // Cizilen konumla: tikler (20 Hz) arasinda da ayaklar yere sabit kalsin
         g.player_anim.update(g.player.render_pos(), g.player.on_ground, f.dt);
+        g.player_anim.crawl_to(g.player.crawling, f.dt);
         // Govde yonu: birinci sahiste bakisa kilitli (F5'e basinca hizali baslar),
         // ucuncu sahiste kafa 45 dereceye kadar govdeden bagimsiz doner.
         g.body_yaw = if g.camera_view.is_third_person() {
@@ -713,12 +718,17 @@ impl App {
                 active |= fur.is_lit();
             }
         }
-        // Cesetler duser ve yaslanir (iskelet olana kadar yasi kaydedilir)
+        // Cesetler duser ve yaslanir (yasi kaydedilir)
         let mut corpses = std::mem::take(&mut world.corpses);
         for c in &mut corpses {
-            active |= !c.is_skeleton();
+            active = true;
             c.tick(world, f.dt);
+            if c.crumble() > 0.0 {
+                self.game.particles.dust(f.dt, |along, side| c.body_point(along, side));
+            }
         }
+        // Kemikler icinde kalan esyalarla birlikte tozlasip yok olur
+        corpses.retain(|c| !c.is_gone());
         world.corpses = corpses;
         if active {
             world.unsaved_changes = true;

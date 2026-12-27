@@ -95,6 +95,41 @@ impl TintMap {
         }
         px
     }
+
+    /// `paint`in gozleri kapali hali: goz bebegi ve yanindaki ak, yanlarindaki
+    /// tenin rengini alir; en alt sirasi kirpik cizgisidir
+    pub fn paint_closed(&self, look: &Look) -> Vec<u8> {
+        let mut px = self.paint(look);
+        let (w, h) = (self.width as usize, self.height as usize);
+        let mut eye: Vec<bool> = self.region.iter().map(|r| *r == 6).collect();
+        for y in 0..h {
+            let white = |i: usize| self.region[i] == 0 && self.px[i * 4 + 3] > 127 && self.px[i * 4..i * 4 + 3].iter().all(|c| *c > 170);
+            for x in 1..w {
+                eye[y * w + x] |= eye[y * w + x - 1] && white(y * w + x);
+            }
+            for x in (0..w - 1).rev() {
+                eye[y * w + x] |= eye[y * w + x + 1] && white(y * w + x);
+            }
+        }
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                if !eye[i] {
+                    continue;
+                }
+                let row = y * w..(y + 1) * w;
+                let left = (row.start..i).rev().find(|&k| !eye[k]).filter(|&k| self.region[k] == 1);
+                let Some(skin) = left.or_else(|| (i..row.end).find(|&k| !eye[k])) else {
+                    continue;
+                };
+                let lash = y + 1 >= h || !eye[i + w];
+                for k in 0..3 {
+                    px[i * 4 + k] = (px[skin * 4 + k] as f32 * if lash { 0.45 } else { 0.94 }) as u8;
+                }
+            }
+        }
+        px
+    }
 }
 
 /// 0.20.0 ve oncesinin varsayilan gorunumu: o surumlerin player.bbmodel
@@ -544,6 +579,9 @@ mod tests {
         let m = parse(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/models/player.bbmodel")).unwrap(), "player").unwrap();
         let t = m.tint.as_ref().expect("renk maskesi");
         assert!(t.paint(&Look::local()) == t.px, "varsayilan renkler dosyadaki doku");
+        // Goz kapaninca yalniz iki goz (3 satir, 2 sutun) degisir
+        let shut = t.paint_closed(&Look::local());
+        assert_eq!(shut.chunks(4).zip(t.px.chunks(4)).filter(|(a, b)| a != b).count(), 12);
         for r in 1..=6u8 {
             let mut look = Look::local();
             let c = [&mut look.skin, &mut look.hair, &mut look.shirt, &mut look.pants, &mut look.shoes, &mut look.eyes];

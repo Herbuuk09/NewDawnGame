@@ -538,10 +538,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         advance_clock(&mut hour, &mut day, dt.as_secs_f32());
-        for c in corpses.iter_mut().filter(|c| c.age < CORPSE_SKELETON_SECS) {
+        for c in &mut corpses {
             c.age += dt.as_secs_f32();
             dirty = true;
         }
+        // Kemikler tozlasti (oyuncular kendi dunyalarinda ayni surede kaldirir)
+        corpses.retain(|c| c.age < CORPSE_GONE_SECS);
         if last_time_sync.elapsed() >= Duration::from_millis(TIME_SYNC_INTERVAL_MS) {
             last_time_sync = Instant::now();
             server.broadcast_message(DefaultChannel::Unreliable, encode(&Msg::Time { hour, day }));

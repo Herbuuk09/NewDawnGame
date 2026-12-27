@@ -305,6 +305,9 @@ pub fn validate_death_drop(
 pub const CORPSE_SLOT_COUNT: usize = 40;
 /// Ceset bu kadar sn sonra iskelet olur (bir oyun gunu, dunya acikken)
 pub const CORPSE_SKELETON_SECS: f32 = 2400.0;
+/// Iskelet bu yasta tozlasip yok olur, icinde kalan esyalar da (iskelet
+/// oldugundan bir oyun gunu sonra)
+pub const CORPSE_GONE_SECS: f32 = CORPSE_SKELETON_SECS * 2.0;
 /// Dunyada en fazla ceset; asilinca once bosaltilmis en eski kaldirilir
 pub const MAX_CORPSES: usize = 256;
 

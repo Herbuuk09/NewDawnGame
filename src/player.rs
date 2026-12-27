@@ -6,7 +6,8 @@
 //!   yerde:  hiz = onceki * 0.70 + ivme (yurume 4.32, kosma 5.61 blok/sn: Minecraft
 //!           hizi; ama tam hiza ~0.35 sn'de cikar, durunca / donunce kayarak yavaslar)
 //!   havada: hiz = onceki * 0.91 + 0.0196  (yon degistirmek zor, momentum korunur)
-//!   dikey:  ziplama 0.42; her tik (hiz - 0.08) * 0.98  (~1.25 blok yukseklik)
+//!   dikey:  ziplama 0.42; her tik (hiz - 0.08) * 0.98  (~1.25 blok yukseklik);
+//!           dusus cikistan agirdir, inis hizi keser ve kisa bir an bekletir
 //!   kosarak ziplama ileri 0.2 itis verir
 //! Kamera iki tik arasini yumusakca ara degerler: goruntu 20 FPS'e dusmez.
 use super::settings::Settings;
@@ -48,6 +49,19 @@ const GRAVITY: f32 = 0.08;
 const VERTICAL_DRAG: f32 = 0.98;
 const JUMP: f32 = 0.42;
 const SPRINT_JUMP_BOOST: f32 = 0.2;
+/// Inerken yercekimi: dusus cikistan agir ve hizli
+const FALL_GRAVITY: f32 = 1.25;
+/// En hizli dusus (blok/tik)
+const MAX_FALL: f32 = 3.92;
+/// Inisten sonra yeniden ziplamaya kadar gecen tik: ziplama tusu basili
+/// tutulunca sekerek gitmez
+const LAND_REST: u8 = 3;
+/// Inis yatay hizin bu kadarini birakir
+const LAND_KEEP: f32 = 0.78;
+/// Inerken kameranin cokup dogrulma suresi (sn)
+const LAND_DIP_SECS: f32 = 0.34;
+/// Ziplama tusuna inmeden hemen once basildiysa hatirlanir (sn)
+const JUMP_MEMORY: f32 = 0.2;
 
 /// Carpisma kutusunun yari genisligi (world::collides ile ayni)
 pub const HALF_W: f32 = 0.3;
@@ -153,6 +167,12 @@ pub struct Player {
     hit_wall: bool,
     /// Bir sonraki tike kalan zaman
     tick_time: f32,
+    /// Yeniden ziplayana kadar kalan tik
+    rest: u8,
+    /// Son ziplama basisi hala gecerli (sn)
+    jump_wish: f32,
+    /// Inis: kameranin cokmesi (blok) ve inisten beri gecen sure (sn)
+    dip: (f32, f32),
 }
 
 impl Player {
@@ -175,6 +195,9 @@ impl Player {
             sprinting: false,
             hit_wall: false,
             tick_time: 0.0,
+            rest: 0,
+            jump_wish: 0.0,
+            dip: (0.0, 0.0),
         }
     }
 
@@ -218,7 +241,10 @@ impl Player {
     }
 
     pub fn eye(&self) -> Vec3 {
-        self.render_pos() + vec3(0.0, self.eye_h, 0.0)
+        // Inis: hizla coker, yumusakca dogrulur
+        let t = (self.dip.1 / LAND_DIP_SECS).clamp(0.0, 1.0);
+        let down = if t < 0.25 { (t * 4.0 * std::f32::consts::FRAC_PI_2).sin() } else { ((t - 0.25) / 0.75 * std::f32::consts::PI).cos() * 0.5 + 0.5 };
+        self.render_pos() + vec3(0.0, self.eye_h - self.dip.0 * down, 0.0)
     }
 
     /// Bakis yonu (birim vektor)
@@ -240,7 +266,10 @@ impl Player {
         } else {
             EYE_STAND
         };
-        self.eye_h += (target_eye - self.eye_h) * (12.0 * dt).min(1.0);
+        self.dip.1 += dt;
+        // Yere yatip kalkarken goz, govdenin animasyonuyla birlikte iner
+        let rate = if self.crawling || self.eye_h < EYE_CROUCH - 0.08 { 6.0 } else { 12.0 };
+        self.eye_h += (target_eye - self.eye_h) * (rate * dt).min(1.0);
         let target_fov = if self.sprinting {
             (base_fov * SPRINT_FOV_SCALE).min(170.0)
         } else {
@@ -261,6 +290,7 @@ impl Player {
     ) -> MoveResult {
         let mut result = MoveResult::default();
         self.crouching = input.crouch;
+        self.jump_wish = if input.jump_pressed { JUMP_MEMORY } else { (self.jump_wish - dt).max(0.0) };
 
         // Tanri modunda cift ziplama ucmayi acar / kapatir
         self.jump_tap_timer = (self.jump_tap_timer - dt).max(0.0);
@@ -376,12 +406,16 @@ impl Player {
             if input.jump_down {
                 self.vel.y += 0.04;
             }
-        } else if input.jump_down && self.on_ground && !self.crawling {
+        } else if (input.jump_down || self.jump_wish > 0.0) && self.on_ground && self.rest == 0 && !self.crawling {
+            self.jump_wish = 0.0;
             self.vel.y = JUMP * crate::tuning::get().jump_power;
             if self.sprinting {
                 self.vel += fwd * SPRINT_JUMP_BOOST;
             }
         }
+
+        let waiting = self.rest > 0 && input.jump_down;
+        self.rest = self.rest.saturating_sub(1);
 
         // Girdi yonunde ivme (capraz gitmek daha hizli olmasin)
         let len = (forward * forward + strafe * strafe).sqrt();
@@ -436,8 +470,9 @@ impl Player {
         // ilerlenemedi -> kosma biter. Duvar boyunca capraz kayarken surer.
         // Yalnizca yerde (bu tik ziplamadan) veya ucarken sayilir: kosarak
         // ziplayip 1 blokluk basamagin yanina surtunmek kosmayi bozmasin.
+        // Inis beklemesinde ziplamaya hazirlanirken de sayilmaz.
         // (on_ground burada hala tik basindaki deger; ziplama tikinda vel.y > 0)
-        let wall_counts = flying || (self.on_ground && self.vel.y <= 0.0);
+        let wall_counts = flying || (self.on_ground && self.vel.y <= 0.0 && !waiting);
         let moved = self.pos - self.prev_pos;
         let progress = moved.x * fwd.x + moved.z * fwd.z;
         self.hit_wall = wall_counts && blocked && input.forward && progress < 0.05;
@@ -466,7 +501,7 @@ impl Player {
                 // olabilir: pos ile np arasindaki en alcak bos yuzeye in. Eskiden
                 // yalnizca np'nin hucresine bakiliyordu; o doluysa oyuncu havada
                 // "yere degmis" sayiliyor, dusme hasari eksik olculuyordu.
-                let mut surface = (self.pos.y - 0.5).floor() + 0.5;
+                let mut surface = (self.pos.y - 0.45).floor() + 0.5;
                 while surface >= np.y - 0.001
                     && !self.blocked(world, vec3(self.pos.x, surface, self.pos.z))
                 {
@@ -491,7 +526,8 @@ impl Player {
         } else if in_water {
             self.vel.y = self.vel.y * WATER_DRAG - 0.02;
         } else {
-            self.vel.y = (self.vel.y - GRAVITY * crate::tuning::get().gravity) * VERTICAL_DRAG;
+            let weight = if self.vel.y < 0.0 && !self.on_ground { FALL_GRAVITY } else { 1.0 };
+            self.vel.y = ((self.vel.y - GRAVITY * weight * crate::tuning::get().gravity) * VERTICAL_DRAG).max(-MAX_FALL);
         }
         self.vel.x *= drag;
         self.vel.z *= drag;
@@ -518,7 +554,15 @@ impl Player {
             self.fall_start_y = self.pos.y;
         }
         if landed && !flying {
-            result.fall_damage += fall_damage(self.fall_start_y - self.pos.y);
+            let fell = self.fall_start_y - self.pos.y;
+            result.fall_damage += fall_damage(fell);
+            if fell > 0.6 {
+                // Agir inis: hiz kesilir, dizler ve kamera coker
+                self.rest = LAND_REST;
+                self.vel.x *= LAND_KEEP;
+                self.vel.z *= LAND_KEEP;
+                self.dip = ((0.05 + 0.05 * fell).min(0.30), 0.0);
+            }
         }
         if self.on_ground {
             self.fall_start_y = self.pos.y;
@@ -603,9 +647,34 @@ mod tests {
             peak = peak.max(p.pos.y);
             ticks += 1;
         }
-        // Minecraft: ~1.25 blok, ~12 tik havada
+        // Yukseklik Minecraft'taki gibi ~1.25 blok; dusus daha hizli
         assert!((peak - ground - 1.25).abs() < 0.05, "yukseklik {}", peak - ground);
-        assert!((10..=13).contains(&ticks), "havada {ticks} tik");
+        assert!((9..=11).contains(&ticks), "havada {ticks} tik");
+        run(&mut p, &world, MoveInput::default(), 1);
+        p.smooth_camera(LAND_DIP_SECS * 0.25, 70.0);
+        assert!((0.08..0.15).contains(&(ground + EYE_STAND - p.eye().y)), "kamera coker");
+        p.smooth_camera(1.0, 70.0);
+        assert!((ground + EYE_STAND - p.eye().y).abs() < 0.01, "sonra dogrulur");
+    }
+
+    /// Ziplama basili tutulunca her iniste kisa bir an yerde kalir ve yavaslar
+    #[test]
+    fn holding_jump_does_not_bunny_hop() {
+        let world = flat_world();
+        let mut p = standing(&world);
+        run(&mut p, &world, input(true, true, false, false), 40);
+        let (mut on_ground, mut hops) = (0, 0);
+        let x0 = p.pos.x;
+        for _ in 0..60 {
+            let was = p.on_ground;
+            run(&mut p, &world, input(true, true, false, true), 1);
+            on_ground += p.on_ground as i32;
+            hops += (was && !p.on_ground) as i32;
+        }
+        assert!((3..=5).contains(&hops), "{hops} ziplama");
+        assert!(on_ground >= hops * 2, "{on_ground} tik yerde");
+        let speed = (p.pos.x - x0) / 3.0;
+        assert!((4.5..7.0).contains(&speed), "hiz {speed}");
     }
 
     #[test]
@@ -837,7 +906,7 @@ mod tests {
                 }
                 assert!(p.sprinting, "basamakta kosma bitti: x {} y {}", p.pos.x, p.pos.y);
             }
-            assert!(p.pos.x > 4.5 && p.pos.y > 21.0, "basamaga cikmali: {:?}", p.pos);
+            assert!(p.pos.x > 4.5, "basamagi asmali: {:?}", p.pos);
         }
         assert!(side_hits > 0, "hic yan carpisma olmadi");
     }

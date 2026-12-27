@@ -126,7 +126,7 @@ pub mod tips {
         Yüksek: daha keskin ayrıntı ve daha uzak gölge, ekran kartına daha ağır.";
     pub const AMBIENT_OCCLUSION: &str = "Ambient occlusion: köşeleri ve blokların birleştiği yerleri hafifçe karartır, derinlik hissi verir.";
     pub const VOLUMETRIC: &str = "Volumetrik ışık: ağaçların ve dağların arasından süzülen ışık huzmeleri. Güneş'e doğru bakınca belirginleşir.";
-    pub const SUBSURFACE: &str = "Subsurface scattering: güneş ışığı yaprakların içinden geçer, arkadan aydınlanan ağaçlar parlar; kar yumuşak aydınlanır.";
+    pub const SUBSURFACE: &str = "Subsurface scattering: güneş ışığı karın içinde dağılır, kar yumuşak aydınlanır.";
     pub const ACES: &str = "ACES Filmic Tone Mapping: parlak yerler patlamaz, renkler film gibi yumuşak geçişli ve kontrastlı görünür.";
     pub const BLOOM: &str = "Bloom: meşale alevinin parlaklığı çevresine taşar, kamera gözünden görünür gibi.";
     pub const GLOW: &str = "Glow: meşalelerin çevresindeki havada sıcak bir ışık halesi oluşur.";

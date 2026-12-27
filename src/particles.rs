@@ -65,6 +65,18 @@ impl Particles {
         }
     }
 
+    /// Dagilan kemiklerin tozu: `at` govdede bir nokta (uzunlugu ve eni -1..1)
+    pub fn dust(&mut self, dt: f32, at: impl Fn(f32, f32) -> Vec3) {
+        if self.rand() > dt * 45.0 || self.items.len() >= MAX_PARTICLES {
+            return;
+        }
+        let pos = at(self.rand() * 2.0 - 1.0, self.rand() * 2.0 - 1.0);
+        let vel = vec3((self.rand() - 0.5) * 0.9, 1.2 + self.rand() * 1.6, (self.rand() - 0.5) * 0.9);
+        let shade = 0.62 + self.rand() * 0.25;
+        let age = 0.15 + self.rand() * 0.35;
+        self.items.push(Particle { pos, vel, color: Color::new(shade, shade * 0.96, shade * 0.86, 1.0), age });
+    }
+
     pub fn update(&mut self, world: &World, dt: f32) {
         for p in &mut self.items {
             p.age += dt;

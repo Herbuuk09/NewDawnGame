@@ -44,6 +44,7 @@ impl App {
         let want = can_eat
             && !g.inventory_open
             && !g.map_open
+            && !g.admin_open
             && !at_furnace
             && is_mouse_button_down(MouseButton::Right);
         if g.hunger.tick_eating(&mut g.inventory, g.selected, want, f.dt) {

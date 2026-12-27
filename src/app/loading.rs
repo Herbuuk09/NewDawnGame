@@ -172,6 +172,7 @@ impl App {
         g.breaking = None;
         g.open_furnace = None;
         g.map_open = false;
+        g.admin_open = false;
         g.dropped.clear();
         if let Some(b) = saved_items {
             g.dropped.load_saved(&b);

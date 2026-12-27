@@ -189,6 +189,7 @@ impl App {
             && !self.chat.open
             && !self.game.inventory_open
             && !self.game.map_open
+            && !self.game.admin_open
             && !self.game.health.dead;
         let g = &mut self.game;
         g.break_cooldown = (g.break_cooldown - f.dt).max(0.0);

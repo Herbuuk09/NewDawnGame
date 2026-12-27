@@ -56,11 +56,10 @@ pub struct ChunkVertex {
     pub light: [u8; 4],
 }
 
-/// Isigi iceri geciren malzeme (subsurface scattering): 0 yok, 1 yaprak, 2 kar.
+/// Isigi iceri geciren malzeme (subsurface scattering): 0 yok, 2 kar.
 /// Sira CHUNK_FRAGMENT'taki `lit.w` ile ayni.
 pub fn translucency(block: u8) -> u8 {
     match block {
-        crate::blocks::LEAVES => 1,
         crate::blocks::SNOW => 2,
         _ => 0,
     }

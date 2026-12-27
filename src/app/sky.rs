@@ -230,16 +230,84 @@ fn cloudy(x: i32, z: i32) -> bool {
     noise(7.0, 11) * 0.62 + noise(2.6, 57) * 0.38 > 0.57
 }
 
+/// Bulutun ortasinin yuksekligi: Gunes isini burada kesilir
+const CLOUD_MIDDLE: f32 = CLOUD_BASE + CLOUD_THICK * 0.5;
+/// Bulut haritasinin kenari (hucre); chunk shader'indaki 128 ile ayni
+const CLOUD_MAP: i32 = 128;
+/// Bulut golgesi dogrudan isigin bu kadarini keser
+const CLOUD_SHADE: f32 = 0.85;
+
+/// Ruzgarin deseni kaydirdigi tam hucre ve kalan blok. Bir oyun saati 120 sn;
+/// desen uzun oyunlarda da hassas kalsin diye f64
+fn cloud_drift(hours: f64) -> (i32, f32) {
+    let drift = hours * 120.0 * CLOUD_WIND as f64;
+    let shift = (drift / CLOUD_CELL as f64).floor();
+    (shift as i64 as i32, (drift - shift * CLOUD_CELL as f64) as f32)
+}
+
+/// `p`den `dir` yonundeki isigin onunde bulut var mi (0..1, kenari yumusak).
+/// Ayni formul: chunk shader'inda `cloud_light`
+pub fn cloud_cover(p: Vec3, dir: Vec3, hours: f64) -> f32 {
+    if p.y >= CLOUD_MIDDLE || dir.y <= 0.0 {
+        return 0.0;
+    }
+    let (shift, slide) = cloud_drift(hours);
+    let k = (CLOUD_MIDDLE - p.y) / dir.y.max(0.05);
+    let (tx, tz) = ((p.x + dir.x * k - slide) / CLOUD_CELL - 0.5, (p.z + dir.z * k) / CLOUD_CELL - 0.5);
+    let soft = |t: f32| {
+        let t = ((t - t.floor() - 0.15) / 0.7).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let (ix, iz) = (tx.floor() as i32 - shift, tz.floor() as i32);
+    let at = |dx: i32, dz: i32| cloudy(ix + dx, iz + dz) as u8 as f32;
+    let (fx, fz) = (soft(tx), soft(tz));
+    (at(0, 0) * (1.0 - fx) + at(1, 0) * fx) * (1.0 - fz) + (at(0, 1) * (1.0 - fx) + at(1, 1) * fx) * fz
+}
+
+/// Bulut deseninin kameranin cevresindeki parcasi: chunk shader'i yere dusen
+/// golgeyi buradan okur. Oyuncu ya da ruzgar 8 hucre ilerleyince yenilenir.
+#[derive(Default)]
+pub struct CloudMap {
+    texture: Option<Texture2D>,
+    corner: (i32, i32),
+}
+
+impl CloudMap {
+    pub fn update(&mut self, camera: Vec3, light: &SkyLight, hours: f64) -> crate::render::CloudShade {
+        let (shift, slide) = cloud_drift(hours);
+        let snap = |v: i32| v.div_euclid(8) * 8 - CLOUD_MAP / 2;
+        let corner = (
+            snap(((camera.x - slide) / CLOUD_CELL).floor() as i32 - shift),
+            snap((camera.z / CLOUD_CELL).floor() as i32),
+        );
+        if self.texture.is_none() || self.corner != corner {
+            let px: Vec<u8> = (0..CLOUD_MAP * CLOUD_MAP)
+                .flat_map(|i| [if cloudy(corner.0 + i % CLOUD_MAP, corner.1 + i / CLOUD_MAP) { 255 } else { 0 }; 4])
+                .collect();
+            let t = Texture2D::from_rgba8(CLOUD_MAP as u16, CLOUD_MAP as u16, &px);
+            t.set_filter(FilterMode::Linear);
+            self.texture = Some(t);
+            self.corner = corner;
+        }
+        // Isik ufka yakinken bulutun altindan gelir: golge soner
+        let t = ((light.dir.y - 0.12) / 0.25).clamp(0.0, 1.0);
+        crate::render::CloudShade {
+            texture: self.texture.as_ref().map(|t| t.raw_miniquad_id()),
+            start: vec2((corner.0 + shift) as f32 * CLOUD_CELL + slide, corner.1 as f32 * CLOUD_CELL),
+            cell: CLOUD_CELL,
+            height: CLOUD_MIDDLE,
+            strength: CLOUD_SHADE * t * t * (3.0 - 2.0 * t),
+            hours,
+        }
+    }
+}
+
 /// Bloklu bulutlar: ruzgarla yavasca kayar, uzakta soner. Arazinin ve
 /// oyuncularin ardindan cizilir (derinlige gore daglarin arkasinda kalir).
 /// `hours`: dunyanin basindan beri gecen oyun saati.
 pub fn draw_clouds(camera: Vec3, hour: f32, hours: f64) {
     clear_light_tint();
-    // Bir oyun saati 120 sn; desen uzun oyunlarda da hassas kalsin diye f64
-    let drift = hours * 120.0 * CLOUD_WIND as f64;
-    let shift = (drift / CLOUD_CELL as f64).floor();
-    let slide = (drift - shift * CLOUD_CELL as f64) as f32;
-    let shift = shift as i64 as i32;
+    let (shift, slide) = cloud_drift(hours);
     let sun = sun_direction(hour);
     let day = daytime::daylight(hour);
     let dusk = 1.0 - (sun.y.abs() / 0.4).clamp(0.0, 1.0);
@@ -251,7 +319,8 @@ pub fn draw_clouds(camera: Vec3, hour: f32, hours: f64) {
         // Aksam Gunes'e bakan taraf turuncu, karsisi mor
         let side = to.normalize_or_zero().dot(vec2(sun.x, sun.z).normalize_or_zero()) * 0.5 + 0.5;
         let c = base.lerp(vec3(0.42, 0.36, 0.52).lerp(vec3(1.0, 0.62, 0.40), side), dusk * 0.75) * shade;
-        let a = 0.82 * (1.0 - ((far - 0.55) / 0.45).clamp(0.0, 1.0));
+        // Gunes bulutun arkasindan ancak belli belirsiz secilir
+        let a = 0.965 * (1.0 - ((far - 0.65) / 0.35).clamp(0.0, 1.0));
         macroquad::models::Vertex::new2(p, vec2(0.0, 0.0), Color::new(c.x, c.y, c.z, a))
     };
     let reach = (CLOUD_REACH / CLOUD_CELL).ceil() as i32;
@@ -379,7 +448,11 @@ pub fn held_torch(feet: Vec3, eye_height: f32, yaw: f32, time: f32) -> Vec4 {
 /// Hucrenin isik rengi (dunya cizimleri icin)
 pub fn tint_at(world: &World, light: &SceneLight, p: Vec3) -> Color {
     let (sky, blk) = smooth_light(world, p);
-    let visible = if light.shadow > 0.0 && sky > 0.0 { light_visible(world, light.sky.dir, p) } else { 0.0 };
+    let visible = if light.shadow > 0.0 && sky > 0.0 {
+        light_visible(world, light.sky.dir, p) * (1.0 - light.clouds.strength * cloud_cover(p, light.sky.dir, light.clouds.hours))
+    } else {
+        0.0
+    };
     light.shaded(sky, blk.max(light.held_at(p)), visible)
 }
 
@@ -548,6 +621,18 @@ mod tests {
         let n = (-60..60).flat_map(|x| (-60..60).map(move |z| (x, z))).filter(|&(x, z)| cloudy(x, z)).count();
         let share = n as f32 / 14400.0;
         assert!((0.12..0.45).contains(&share), "bulut orani {share}");
+        // Golge: bulutun tam altinda var, ustunde yok; ruzgarla birlikte kayar
+        let hours = 3.7;
+        let (shift, slide) = cloud_drift(hours);
+        for (x, z) in (-20..20).flat_map(|x| (-20..20).map(move |z| (x, z))) {
+            let mid = vec3((x as f32 + 0.5) * CLOUD_CELL + slide, 60.0, (z as f32 + 0.5) * CLOUD_CELL);
+            assert_eq!(cloud_cover(mid, Vec3::Y, hours), cloudy(x - shift, z) as u8 as f32);
+            assert_eq!(cloud_cover(mid.with_y(200.0), Vec3::Y, hours), 0.0);
+            // Egik isikta golge, bulutun altindan isigin tersine kayar
+            let dir = vec3(0.6, 0.8, 0.0);
+            let under = mid.with_y(CLOUD_MIDDLE) - dir * 50.0;
+            assert!((cloud_cover(under, dir, hours) - cloud_cover(mid, Vec3::Y, hours)).abs() < 0.01);
+        }
     }
 
     #[test]

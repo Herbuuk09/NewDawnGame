@@ -69,14 +69,14 @@ fn shadow_size(world: &World, feet: Vec3) -> f32 {
 fn draw_corpses(corpses: &[Corpse], camera: Vec3, tint: &dyn Fn(Vec3) -> Color) {
     for c in corpses.iter().filter(|c| (c.pos - camera).length() < 96.0) {
         crate::character::set_light_tint(tint(c.pos + vec3(0.0, 0.5, 0.0)));
-        crate::character::draw_corpse(c.pos, c.yaw, c.fallen(), c.is_skeleton(), &look_from_skin(&c.skin));
+        crate::character::draw_corpse(c.pos, c.yaw, c.fallen(), c.is_skeleton(), c.crumble(), &look_from_skin(&c.skin));
     }
 }
 
 /// `--bench-shot poses:255`: surunme (dort an), ceset ve iskelet
 fn draw_lying_sheet(eye: Vec3, textures: &std::collections::HashMap<(u8, u8), Texture2D>) {
     crate::character::clear_light_tint();
-    let base = Pose { crawl: true, walk_amount: 0.3, body_yaw: PI * 0.5 + 0.3, ..Default::default() };
+    let base = Pose { crawl: 1.0, walk_amount: 0.3, body_yaw: PI * 0.5 + 0.3, ..Default::default() };
     let at = |x: f32, y: f32, z: f32| eye + vec3(x, y, z);
     for (i, held) in [None, None, Some(crate::blocks::TORCH), Some(IRON_PICKAXE)].into_iter().enumerate() {
         let pose = Pose { walk_phase: i as f32 * 1.57, held, ..base };
@@ -86,9 +86,15 @@ fn draw_lying_sheet(eye: Vec3, textures: &std::collections::HashMap<(u8, u8), Te
         }
     }
     let look = Look::local();
-    crate::character::draw_corpse(at(5.0, -1.4, -1.9), PI * 0.5, 1.0, false, &look);
-    crate::character::draw_corpse(at(5.0, -1.4, 0.6), PI * 0.5, 0.4, false, &look);
-    crate::character::draw_corpse(at(5.0, -1.4, 2.6), PI * 0.5, 1.0, true, &look);
+    crate::character::draw_corpse(at(5.0, -1.4, -1.9), PI * 0.5, 1.0, false, 0.0, &look);
+    crate::character::draw_corpse(at(5.0, -1.4, 0.6), PI * 0.5, 0.4, false, 0.0, &look);
+    crate::character::draw_corpse(at(5.0, -1.4, 2.6), PI * 0.5, 1.0, true, 0.0, &look);
+    crate::character::draw_corpse(at(5.0, -1.4, 4.8), PI * 0.5, 1.0, true, 0.5, &look);
+    // Yere yatma (soldan saga)
+    for i in 0..6 {
+        let pose = Pose { crawl: i as f32 * 0.2, body_yaw: PI * 0.5 + 0.2, feet: Some([Vec3::ZERO; 2]), ..Default::default() };
+        draw_character(at(9.0, 1.8, i as f32 * 1.9 - 4.6), &pose, &look, 1.0);
+    }
 }
 
 /// Ucuncu sahis (F5) kamerasinin oyuncudan uzakligi: omuz ustu, yakin plan
@@ -332,6 +338,8 @@ impl App {
         // Gokyuzu isigi ve golge haritasi (sahneden once, kendi hedefine)
         let s = &self.settings;
         let sky = sky::sky_light(g.world.time_of_day);
+        let hours = g.world.day as f64 * daytime::HOURS_PER_DAY as f64 + g.world.time_of_day as f64;
+        let clouds = gfx.clouds.update(camera_position, &sky, hours);
         let sun_ok = gfx.chunk_renderer.sunlight_ok();
         let needs_map = sun_ok && sky.strength > 0.0 && (s.shadows > 0 || s.volumetric || s.subsurface);
         // Yeni gelen mesh'ler GPU'ya bir kez yuklenir, sonra her karede sadece cizilir
@@ -354,7 +362,7 @@ impl App {
             walk_amount: g.player_anim.amount,
             swing: g.player_anim.swing_progress(),
             crouch: g.player.crouching,
-            crawl: g.player.crawling,
+            crawl: g.player_anim.crawl(),
             air: g.player_anim.air,
             time: g.player_anim.time,
             held: f.held,
@@ -404,7 +412,8 @@ impl App {
             camera: Camera3D { render_target: None, ..render_camera },
             shadow,
             sky,
-            open: gfx.sky_open,
+            // Bulut Gunes'i kapatinca huzmeler de soner
+            open: gfx.sky_open * (1.0 - clouds.strength * sky::cloud_cover(camera_position, sky.dir, hours)),
             exposure: 1.0,
             dt: f.dt,
             flames: if s.glow {
@@ -438,7 +447,7 @@ impl App {
             .filter(|r| r.visible() && r.avatar.held() == Some(TORCH))
             .map(|r| {
                 let pose = r.avatar.pose();
-                sky::held_torch(r.avatar.pos, if pose.crawl { 0.6 } else { 1.6 }, pose.body_yaw, time)
+                sky::held_torch(r.avatar.pos, 1.6 - pose.crawl, pose.body_yaw, time)
             })
             .collect();
         others.sort_by(|a, b| (a.truncate() - camera_position).length_squared().total_cmp(&(b.truncate() - camera_position).length_squared()));
@@ -447,6 +456,7 @@ impl App {
         }
         let scene_light = crate::render::SceneLight {
             held,
+            clouds,
             daylight: t.light_moon + (1.0 - t.light_moon) * day,
             min: t.light_min,
             curve: t.light_curve,
@@ -541,7 +551,6 @@ impl App {
         draw_corpses(&g.world.corpses, camera_position, &tint);
         g.mobs.draw(camera_position, &tint);
         g.dropped.draw(&gfx.textures.blocks, get_time() as f32, &tint);
-        let hours = g.world.day as f64 * daytime::HOURS_PER_DAY as f64 + g.world.time_of_day as f64;
         sky::draw_clouds(camera_position, g.world.time_of_day, hours);
         crate::character::clear_light_tint();
         g.particles.draw();
