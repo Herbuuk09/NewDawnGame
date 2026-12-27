@@ -3,8 +3,8 @@ use crate::survival::Stack;
 use crate::theme;
 use crate::world::face_color;
 use crate::{
-    BED, CHEST, COAL, COAL_BLOCK, COAL_ORE, COBBLESTONE, COOKED_MEAT, CRAFTING_TABLE, DOOR, FURNACE, GLASS, IRON_INGOT,
-    IRON_ORE, RAW_MEAT, STICK, TORCH, WOODEN_AXE, WOODEN_PICKAXE, WOODEN_SHOVEL,
+    BED, CHEST, COAL, COAL_BLOCK, COAL_ORE, COBBLESTONE, COOKED_BEEF, COOKED_MUTTON, CRAFTING_TABLE, DOOR, FURNACE, GLASS, IRON_INGOT,
+    IRON_ORE, RAW_BEEF, RAW_MUTTON, STICK, TORCH, WOODEN_AXE, WOODEN_PICKAXE, WOODEN_SHOVEL,
 };
 use macroquad::prelude::*;
 
@@ -120,8 +120,8 @@ pub fn item_icon_name(id: u8) -> Option<String> {
         WOODEN_PICKAXE => return Some("wooden_pickaxe".into()),
         WOODEN_AXE => return Some("wooden_axe".into()),
         WOODEN_SHOVEL => return Some("wooden_shovel".into()),
-        RAW_MEAT => return Some("raw_meat".into()),
-        COOKED_MEAT => return Some("cooked_meat".into()),
+        RAW_BEEF => return Some("raw_meat".into()),
+        COOKED_BEEF => return Some("cooked_meat".into()),
         // Diger oyun esyalari: VANILLA_NAMES'teki adlari (iron_ingot, stone_axe...)
         100..=crate::protocol::ITEM_LAST => {
             return crate::mods::VANILLA_NAMES.iter().find(|(_, v)| *v == id).map(|(n, _)| n.to_string());
@@ -245,8 +245,8 @@ pub fn draw_item_glyph(id: u8, x: f32, y: f32, size: f32) {
             cell(2.5, 1.0, 3.0, 2.0, Color::new(0.75, 0.88, 0.95, 1.0));
             cell(4.7, 4.6, 0.6, 0.6, Color::new(0.20, 0.20, 0.22, 1.0));
         }
-        RAW_MEAT | COOKED_MEAT => {
-            let (meat, light) = meat_colors(id == COOKED_MEAT);
+        RAW_BEEF | COOKED_BEEF | RAW_MUTTON | COOKED_MUTTON => {
+            let (meat, light) = meat_colors(id);
             let bone = Color::new(0.93, 0.90, 0.82, 1.0);
             for (cx, cy, w, h, c) in meat_cells(meat, light, bone) {
                 cell(cx, cy, w, h, c);
@@ -332,11 +332,12 @@ pub fn tool_head_colors(id: u8) -> (Color, Color) {
 }
 
 /// Et simgesinin renkleri: (et, parlak kenar)
-pub fn meat_colors(cooked: bool) -> (Color, Color) {
-    if cooked {
-        (Color::new(0.55, 0.32, 0.18, 1.0), Color::new(0.74, 0.48, 0.26, 1.0))
-    } else {
-        (Color::new(0.80, 0.27, 0.30, 1.0), Color::new(0.95, 0.55, 0.55, 1.0))
+pub fn meat_colors(id: u8) -> (Color, Color) {
+    match id {
+        COOKED_BEEF => (Color::new(0.55, 0.32, 0.18, 1.0), Color::new(0.74, 0.48, 0.26, 1.0)),
+        COOKED_MUTTON => (Color::new(0.70, 0.46, 0.26, 1.0), Color::new(0.88, 0.66, 0.40, 1.0)),
+        RAW_MUTTON => (Color::new(0.91, 0.50, 0.50, 1.0), Color::new(1.0, 0.80, 0.77, 1.0)),
+        _ => (Color::new(0.80, 0.27, 0.30, 1.0), Color::new(0.95, 0.55, 0.55, 1.0)),
     }
 }
 
@@ -374,7 +375,7 @@ pub fn draw_hunger_icon(x: f32, y: f32, size: f32, fill: u8) {
     if fill == 0 {
         return;
     }
-    let (meat, light) = meat_colors(true);
+    let (meat, light) = meat_colors(COOKED_BEEF);
     let full = meat_cells(meat, light, Color::new(0.93, 0.90, 0.82, 1.0));
     // Yarim: sadece izgaranin sol yarisi (x < 4)
     let max_x = if fill >= 2 { 8.0 } else { 4.0 };
@@ -413,33 +414,4 @@ pub fn draw_stack_count(stack: Option<Stack>, x: f32, y: f32, size: f32) {
         theme::text(&count, tx + 1.5, ty + 1.5, fs, BLACK);
         theme::text(&count, tx, ty, fs, WHITE);
     }
-}
-
-/// Kalbin varsayilan boyu (piksel, kare)
-pub const HEART_SIZE: f32 = 18.0;
-
-/// `size` x `size` kutuya olcekli kalp
-pub fn draw_heart_sized(x: f32, y: f32, size: f32, color: Color, half: bool) {
-    let k = size / HEART_SIZE;
-    // Sol yari
-    draw_circle(x + 5.0 * k, y + 5.0 * k, 5.0 * k, color);
-    draw_triangle(
-        vec2(x, y + 6.5 * k),
-        vec2(x + 9.0 * k, y + 6.5 * k),
-        vec2(x + 9.0 * k, y + 18.0 * k),
-        color,
-    );
-    draw_rectangle(x + 5.0 * k, y + 3.0 * k, 4.0 * k, 4.0 * k, color);
-    if half {
-        return;
-    }
-    // Sag yari
-    draw_circle(x + 13.0 * k, y + 5.0 * k, 5.0 * k, color);
-    draw_triangle(
-        vec2(x + 9.0 * k, y + 6.5 * k),
-        vec2(x + 18.0 * k, y + 6.5 * k),
-        vec2(x + 9.0 * k, y + 18.0 * k),
-        color,
-    );
-    draw_rectangle(x + 9.0 * k, y + 3.0 * k, 4.0 * k, 4.0 * k, color);
 }

@@ -16,7 +16,7 @@ fn draw_pose_sheet(eye: Vec3, textures: &std::collections::HashMap<(u8, u8), Tex
     let hold = |id: u8| Pose { held: Some(id), ..base };
     let walk = |phase: f32| Pose { walk_phase: phase, walk_amount: 1.0, ..side };
     let chop = |swing: f32| Pose { swing, held: Some(IRON_PICKAXE), ..side };
-    let top = [base, hold(IRON_PICKAXE), hold(STONE_AXE), hold(IRON_SHOVEL), hold(TORCH), hold(STONE), hold(RAW_MEAT), hold(IRON_INGOT)];
+    let top = [base, hold(IRON_PICKAXE), hold(STONE_AXE), hold(IRON_SHOVEL), hold(TORCH), hold(STONE), hold(RAW_BEEF), hold(IRON_INGOT)];
     let mid = [
         walk(0.0),
         walk(0.8),
@@ -44,6 +44,32 @@ fn draw_pose_sheet(eye: Vec3, textures: &std::collections::HashMap<(u8, u8), Tex
         draw_posed(kind, at(i * 5 / 2 + 1, -2.7) + vec3(0.0, 0.0, 0.7), PI * 0.5 + 0.3, 0.0, 0.0, 1.0);
     }
 }
+/// Cesetler ve iskeletler (uzaktakiler cizilmez)
+fn draw_corpses(corpses: &[Corpse], camera: Vec3, tint: &dyn Fn(Vec3) -> Color) {
+    for c in corpses.iter().filter(|c| (c.pos - camera).length() < 96.0) {
+        crate::character::set_light_tint(tint(c.pos + vec3(0.0, 0.5, 0.0)));
+        crate::character::draw_corpse(c.pos, c.yaw, c.fallen(), c.is_skeleton(), &look_from_skin(&c.skin));
+    }
+}
+
+/// `--bench-shot poses:255`: surunme (dort an), ceset ve iskelet
+fn draw_lying_sheet(eye: Vec3, textures: &std::collections::HashMap<(u8, u8), Texture2D>) {
+    crate::character::clear_light_tint();
+    let base = Pose { crawl: true, walk_amount: 0.3, body_yaw: PI * 0.5 + 0.3, ..Default::default() };
+    let at = |x: f32, y: f32, z: f32| eye + vec3(x, y, z);
+    for (i, held) in [None, None, Some(crate::blocks::TORCH), Some(IRON_PICKAXE)].into_iter().enumerate() {
+        let pose = Pose { walk_phase: i as f32 * 1.57, held, ..base };
+        let hand = draw_character(at(6.0, 0.7, i as f32 * 2.4 - 2.6), &pose, &Look::local(), 1.0);
+        if let Some(id) = held {
+            draw_held_item(hand, id, textures);
+        }
+    }
+    let look = Look::local();
+    crate::character::draw_corpse(at(5.0, -1.4, -1.9), PI * 0.5, 1.0, false, &look);
+    crate::character::draw_corpse(at(5.0, -1.4, 0.6), PI * 0.5, 0.4, false, &look);
+    crate::character::draw_corpse(at(5.0, -1.4, 2.6), PI * 0.5, 1.0, true, &look);
+}
+
 /// Ucuncu sahis (F5) kamerasinin oyuncudan uzakligi: omuz ustu, yakin plan
 const THIRD_PERSON_DISTANCE: f32 = 2.3;
 /// Kameranin oyuncunun sagina kaymasi: oyuncu ortada degil, yanda durur
@@ -256,6 +282,7 @@ impl App {
             walk_amount: g.player_anim.amount,
             swing: g.player_anim.swing_progress(),
             crouch: g.player.crouching,
+            crawl: g.player.crawling,
             air: g.player_anim.air,
             time: g.player_anim.time,
             held: f.held,
@@ -278,6 +305,7 @@ impl App {
             for r in self.net.remotes.values().filter(|r| r.visible()) {
                 draw_character(r.avatar.pos, &r.avatar.pose(), &r.look, 1.0);
             }
+            draw_corpses(&g.world.corpses, camera_position, &|_| WHITE);
             g.mobs.draw(camera_position, &|_| WHITE);
             g.dropped.draw(&gfx.textures.blocks, get_time() as f32, &|_| WHITE);
             unsafe {
@@ -374,7 +402,7 @@ impl App {
         }
         // Oyuncu modelleri ve yerdeki esyalar macroquad ile, ayni derinlik
         // tamponuna (chunk'lardan sonra) cizilir.
-        if view.draw_model {
+        if view.draw_model && !g.health.dead {
             crate::character::set_light_tint(sky::tint_at(&g.world, &scene_light, g.player.pos + vec3(0.0, 1.2, 0.0)));
             let hand = draw_character(g.player.render_pos(), &pose, &Look::local(), 1.0);
             if let Some(id) = f.held {
@@ -393,11 +421,14 @@ impl App {
             }
         }
 
-        if self.bench.as_ref().is_some_and(|b| matches!(b.shot(), bench::BenchShot::Poses(_))) {
-            draw_pose_sheet(f.eye, &gfx.textures.blocks);
+        match self.bench.as_ref().map(|b| b.shot()) {
+            Some(bench::BenchShot::Poses(255)) => draw_lying_sheet(f.eye, &gfx.textures.blocks),
+            Some(bench::BenchShot::Poses(_)) => draw_pose_sheet(f.eye, &gfx.textures.blocks),
+            _ => {}
         }
         // Hayvanlar (inek, koyun): tek model tamponu, uzaktakiler cizilmez
         let tint = |p: Vec3| sky::tint_at(&g.world, &scene_light, p);
+        draw_corpses(&g.world.corpses, camera_position, &tint);
         g.mobs.draw(camera_position, &tint);
         g.dropped.draw(&gfx.textures.blocks, get_time() as f32, &tint);
         crate::character::clear_light_tint();

@@ -46,7 +46,7 @@ impl App {
         while let Some(c) = g.mobs.pop_corpse() {
             let count = g.mobs.roll_meat(c.kind);
             let at = c.pos + vec3(0.0, 0.6, 0.0);
-            spawn_drop(&mut g.dropped, self.net.session.as_mut(), at, RAW_MEAT, count, 2.0, 0.4);
+            spawn_drop(&mut g.dropped, self.net.session.as_mut(), at, c.kind.meat(), count, 2.0, 0.4);
             if c.killed_by_local {
                 g.xp += 1;
             }

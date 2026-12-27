@@ -119,6 +119,9 @@ impl App {
         for (pos, id, count) in self.game.dropped.take_local() {
             session.spawn_item(id, count, pos.to_array(), [0.0; 3], 0.0);
         }
+        for c in &self.game.world.corpses {
+            session.register_corpse(c.id, c.pos.to_array());
+        }
         // Dunyanin PvP ayari (kayitli; yeni gelenler Welcome ile ogrenir)
         session.set_pvp(self.game.pvp, false);
         self.net.session = Some(session);
@@ -195,6 +198,7 @@ impl App {
             pitch: g.player.pitch,
             crouch: g.player.crouching,
             flying: g.player.flying,
+            crawl: g.player.crawling,
             held: g.inventory.selected_block(g.selected).unwrap_or(0),
             swing_seq: g.swing_seq,
             dead: g.health.dead,
@@ -342,6 +346,9 @@ impl App {
                     for (pos, chest) in &self.game.world.chests {
                         session.send_chest_to(id, *pos, chest.to_net());
                     }
+                    for c in &self.game.world.corpses {
+                        session.send_corpse_to(id, c.to_data());
+                    }
                 }
                 self.net.remote_mut(id).name = name;
             }
@@ -349,6 +356,16 @@ impl App {
             NetEvent::Chest { pos, slots } => {
                 self.game.world.chests.insert(pos, crate::survival::Chest::from_net(&slots));
                 self.game.world.unsaved_changes = true;
+            }
+            NetEvent::Corpse(data) => {
+                push_corpse(&mut self.game.world.corpses, Corpse::from_data(data));
+                self.game.world.unsaved_changes = true;
+            }
+            NetEvent::CorpseSlots { id, slots } => {
+                if let Some(c) = self.game.world.corpses.iter_mut().find(|c| c.id == id) {
+                    c.chest = Chest::from_net_sized(&slots, protocol::CORPSE_SLOT_COUNT);
+                    self.game.world.unsaved_changes = true;
+                }
             }
             NetEvent::PlayerSkin { id, skin } => self.net.remote_mut(id).look = look_from_skin(&skin),
             NetEvent::PlayerState { id, state } => self.net.remote_mut(id).apply_state(state, get_time()),

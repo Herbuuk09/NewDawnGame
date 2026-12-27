@@ -288,10 +288,45 @@ def chicken():
     m.cube(H, "ibik", (-1, 0), (15, 15), (2, 5), "red"); m.cube(H, "ibik_1", (-1, 0), (16, 16), (3, 3), "red"); m.cube(H, "ibik_2", (-1, 0), (16, 16), (5, 5), "red")
     return m
 
+def skeleton():
+    # Oyuncuyla ayni gruplar ve pivotlar: ceset pozlari ikisinde de calisir
+    m = Model("skeleton", {"bone": (h2("d9d2ba"), SOFT), "shade": (h2("a89f86"), SOFT), "joint": (h2("c4bba0"), SOFT), "hole": (h2("2b2620"), FLAT), "tooth": (h2("efe9d6"), FLAT)}, 11)
+    m.key = {"h": "hole", "t": "tooth"}
+    LL, LR = m.bone("leg_left", (2.86, 18, 0)), m.bone("leg_right", (-2.86, 18, 0))
+    shins = m.bone("shin_left", (3.5, 9, 0), LL), m.bone("shin_right", (-3.5, 9, 0), LR)
+    B = m.bone("body", (0, 18, 0))
+    AL, AR = m.bone("arm_left", (8.125, 33.5, 0), B), m.bone("arm_right", (-8.125, 33.5, 0), B)
+    fores = m.bone("forearm_left", (8, 25, 0), AL), m.bone("forearm_right", (-8, 25, 0), AR)
+    H = m.bone("head", (0, 34.5, 0), B)
+    legs, arms = (LL, LR), (AL, AR)
+    m.pair(legs, "uyluk", (3, 4), (10, 18), (-1, 0), "bone")
+    m.pair(legs, "diz", (2, 4), (8, 9), (-1, 1), "joint")
+    m.pair(shins, "kaval", (3, 4), (1, 7), (-1, 0), "bone")
+    m.pair(shins, "ayak", (2, 4), (0, 0), (-2, 4), "joint")
+    m.pair(arms, "ust_kol", (8, 9), (26, 32), (-1, 0), "bone")
+    m.pair(arms, "omuz", (6, 9), (33, 34), (-1, 1), "joint")
+    m.pair(fores, "dirsek", (8, 9), (25, 25), (-1, 1), "joint")
+    m.pair(fores, "on_kol", (8, 9), (19, 24), (-1, 0), "bone")
+    m.pair(fores, "el", (7, 9), (16, 18), (-1, 0), "joint")
+    m.cube(B, "lecen", (-5, 4), (18, 20), (-2, 1), "bone", on=[(2, 1, 2, 1, "hole"), (6, 1, 2, 1, "hole")])
+    m.cube(B, "omurga", (-1, 0), (21, 35), (-2, -1), "shade")
+    # Kaburgalar: her sira arkadan one kivrilir, onde gogus kemigi
+    for i, y in enumerate((24, 26, 28, 30)):
+        w = 5 if i else 4
+        m.cube(B, f"kaburga_arka_{i}", (-w - 1, w), (y, y), (-3, -3), "bone")
+        m.pair((B, B), f"kaburga_yan_{i}", (w, w), (y, y), (-2, 2), "bone")
+        m.cube(B, f"kaburga_on_{i}", (-w - 1, w), (y, y), (3, 3), "bone")
+    m.cube(B, "gogus", (-1, 0), (24, 31), (4, 4), "joint")
+    m.cube(B, "koprucuk", (-6, 5), (32, 32), (-2, 2), "bone")
+    m.cube(H, "kafatasi", (-6, 5), (38, 46), (-6, 5), "bone", on=[
+        "............", "............", "............", "..hhh..hhh..", "..hhh..hhh..", "..hhh..hhh..", ".....hh.....", ".....hh.....", "............"])
+    m.cube(H, "cene", (-5, 4), (35, 37), (-2, 4), "shade", on=["t.t.tt.t.t", "..........", ".........."])
+    return m
+
 if __name__ == "__main__":
-    all_ = {"player": player, "cow": cow, "sheep": sheep, "chicken": chicken}
+    all_ = {"player": player, "cow": cow, "sheep": sheep, "chicken": chicken, "skeleton": skeleton}
     names = [a for a in sys.argv[1:] if a in all_]
-    if not names: raise SystemExit("Kullanim: modeller.py player|cow|sheep|chicken ... [--uzerine-yaz]")
+    if not names: raise SystemExit("Kullanim: modeller.py player|cow|sheep|chicken|skeleton ... [--uzerine-yaz]")
     for n in names:
         path = os.path.normpath(os.path.join(OUT, n + ".bbmodel"))
         if os.path.exists(path) and "--uzerine-yaz" not in sys.argv: print(n, "zaten var (silmek icin --uzerine-yaz)"); continue

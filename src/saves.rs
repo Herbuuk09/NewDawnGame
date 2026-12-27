@@ -86,12 +86,11 @@ pub struct SaveInfo {
     pub client_of: Option<u32>,
 }
 
-/// meta.json surumu. 3: can kalp cinsinden (1 can = 1 kalp, 0..5) ve oyuncu
-/// verisi oyuncu ADINA gore `players` haritasinda. Daha eski kayit okunurken
-/// (read_meta -> normalize_meta) BIR KEZ cevrilir: can ceil(eski / 2), kok
-/// alanlardaki tek oyuncu verisi `unclaimed`'e tasinir. Cevrilen kayit
-/// META_VERSION ile yazilir; ikinci okumada bir daha cevrilmez.
-const META_VERSION: u32 = 3;
+/// meta.json surumu. 4: can 0..10 puan. 3: can kalp cinsindendi (0..5) ve
+/// oyuncu verisi oyuncu ADINA gore `players` haritasina tasindi; ondan
+/// eskilerde can yine 0..10. Eski kayit okunurken (read_meta ->
+/// normalize_meta) BIR KEZ cevrilir ve META_VERSION ile yazilir.
+const META_VERSION: u32 = 4;
 
 fn default_true() -> bool {
     true
@@ -108,9 +107,9 @@ pub fn player_key(name: &str) -> String {
     }
 }
 
-/// Eski (v2) kayittaki can (0..10, 2 puan = 1 kalp) -> kalp (0..5)
-fn legacy_hp_to_hearts(hp: i32) -> i32 {
-    (hp.max(0) + 1) / 2
+/// Surumu 3 olan kayittaki can kalp cinsindendir (0..5): 1 kalp = 2 puan
+fn hearts_to_points(p: &mut PlayerSave) {
+    p.health = p.health.map(|h| h.saturating_mul(2));
 }
 
 /// Bir oyuncunun dunyadaki kaydi (meta.json `players` icinde, ada gore)
@@ -123,7 +122,7 @@ struct PlayerSave {
     yaw: f32,
     #[serde(default)]
     pitch: f32,
-    /// Can (kalp); yoksa tam
+    /// Can puani; yoksa tam
     #[serde(default)]
     health: Option<i32>,
     /// Envanter (yuva, id, adet); eldeki yigin yuva INVENTORY_SLOTS
@@ -175,7 +174,7 @@ struct SaveMeta {
     // < 3 kayitta OKUNUR (normalize_meta bunlari `unclaimed`'e kopyalar).
     // Yine de YAZILIR: ayni saves klasorunu kullanan eski surum (launcher
     // eski surumleri tutar) dunyayi acinca son kaydeden oyuncuyu gorsun ve
-    // envanteri bos sanmasin. Can burada ESKI olcekte (0..10 = kalp x 2).
+    // envanteri bos sanmasin. Can burada da 0..10.
     #[serde(default)]
     player: Option<[f32; 3]>,
     #[serde(default)]
@@ -198,6 +197,9 @@ struct SaveMeta {
     /// Sandiklarin icerigi (konum, sandik)
     #[serde(default)]
     chests: Vec<([i32; 3], crate::survival::Chest)>,
+    /// Cesetler ve iskeletler, eskiden yeniye
+    #[serde(default)]
+    corpses: Vec<crate::protocol::CorpseData>,
     /// Eski (24 saatlik) oyun saati; sadece okunur ve Safak Saati'ne cevrilir
     #[serde(default, skip_serializing)]
     time_of_day: Option<f32>,
@@ -216,7 +218,7 @@ pub struct PlayerState {
     pub pos: Option<Vec3>,
     pub yaw: f32,
     pub pitch: f32,
-    /// Can (kalp, 1..MAX_HEALTH)
+    /// Can (1..MAX_HEALTH)
     pub health: i32,
     pub inventory: Vec<(usize, u8, u32)>,
     pub inventory_layout: u32,
@@ -244,7 +246,10 @@ pub struct LoadedWorld {
 /// Eski kaydi bir kez yeni bicime cevirir (bkz. META_VERSION)
 fn normalize_meta(meta: &mut SaveMeta) {
     if meta.meta_version < META_VERSION {
-        let has_legacy = meta.player.is_some() || !meta.inventory.is_empty() || meta.xp > 0;
+        if meta.meta_version == 3 {
+            meta.players.values_mut().chain(meta.unclaimed.iter_mut()).for_each(hearts_to_points);
+        }
+        let has_legacy = meta.meta_version < 3 && (meta.player.is_some() || !meta.inventory.is_empty() || meta.xp > 0);
         if has_legacy && meta.unclaimed.is_none() && meta.players.is_empty() {
             meta.unclaimed = Some(PlayerSave {
                 pos: meta.player,
@@ -258,10 +263,6 @@ fn normalize_meta(meta: &mut SaveMeta) {
                 selected: 0,
                 hunger: None,
             });
-        }
-        // Can: 0..10 puan -> 0..5 kalp (yukari yuvarla: kimse olmesin)
-        for p in meta.unclaimed.iter_mut().chain(meta.players.values_mut()) {
-            p.health = p.health.map(legacy_hp_to_hearts);
         }
         meta.meta_version = META_VERSION;
     }
@@ -286,7 +287,7 @@ fn claim_player(dir: &Path, meta: &mut SaveMeta, key: &str) -> Option<PlayerSave
     Some(legacy)
 }
 
-/// Kayittan oyuncu durumu (can kalp cinsinden, kirpilmis). Bozuk / anlamsiz
+/// Kayittan oyuncu durumu (can kirpilmis). Bozuk / anlamsiz
 /// konum: None (dogus noktasinda baslar) ama envanter korunur.
 fn player_from_save(p: &PlayerSave, god_mode: bool) -> PlayerState {
     PlayerState {
@@ -302,7 +303,8 @@ fn player_from_save(p: &PlayerSave, god_mode: bool) -> PlayerState {
         xp: p.xp,
         // Ucma sadece god modunda anlamli
         flying: god_mode && p.flying,
-        selected: p.selected.min(crate::survival::HOTBAR_SLOTS - 1),
+        // Duzen 2: sag grup 8. yuvadan basliyordu (bkz. Inventory::from_saved)
+        selected: (p.selected + if p.inventory_layout == 2 && p.selected >= 8 { 2 } else { 0 }).min(crate::survival::HOTBAR_SLOTS - 1),
         hunger: p.hunger.unwrap_or(MAX_FOOD).clamp(0, MAX_FOOD),
     }
 }
@@ -343,6 +345,9 @@ pub fn client_players_dir() -> PathBuf {
 #[derive(Serialize, Deserialize, Default)]
 struct ClientRecord {
     seed: u32,
+    /// Kayit surumu (META_VERSION); yoksa can kalp cinsindendir
+    #[serde(default)]
+    version: u32,
     #[serde(default)]
     players: std::collections::BTreeMap<String, PlayerSave>,
     /// Bu sunucuda toplam oynanma suresi (sn)
@@ -358,7 +363,12 @@ fn client_file(dir: &Path, seed: u32) -> PathBuf {
 
 fn read_client_record(dir: &Path, seed: u32) -> Option<ClientRecord> {
     let bytes = std::fs::read(client_file(dir, seed)).ok()?;
-    serde_json::from_slice::<ClientRecord>(&bytes).ok().filter(|r| r.seed == seed)
+    let mut r = serde_json::from_slice::<ClientRecord>(&bytes).ok().filter(|r| r.seed == seed)?;
+    if r.version < META_VERSION {
+        r.players.values_mut().for_each(hearts_to_points);
+        r.version = META_VERSION;
+    }
+    Some(r)
 }
 
 /// Istemci olarak bu sunucuda gecen sure (sn)
@@ -394,6 +404,7 @@ fn save_client_player_in(dir: &Path, seed: u32, player_name: &str, player: &Play
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut record = read_client_record(dir, seed).unwrap_or_default();
     record.seed = seed;
+    record.version = META_VERSION;
     let mut me = save_from_player(player, false);
     me.inventory_layout = INVENTORY_LAYOUT;
     record.players.insert(player_key(player_name), me);
@@ -692,12 +703,12 @@ fn build_meta(
         created: if info.created > 0 { info.created } else { now_secs() },
         last_played: now_secs(),
         play_time: info.play_time,
-        // Eski surumler icin kok alanlar: son kaydeden oyuncu. Can eski
-        // olcekte (kalp x 2); yeni surum bunlari bir daha okumaz.
+        // Eski surumler icin kok alanlar: son kaydeden oyuncu (yeni surum
+        // bunlari bir daha okumaz)
         player: player.pos.map(|v| [v.x, v.y, v.z]),
         yaw: player.yaw,
         pitch: player.pitch,
-        health: Some(player.health.clamp(0, MAX_HEALTH) * 2),
+        health: Some(player.health.clamp(0, MAX_HEALTH)),
         inventory: player.inventory.clone(),
         inventory_layout: INVENTORY_LAYOUT,
         xp: player.xp,
@@ -708,6 +719,7 @@ fn build_meta(
             .map(|(c, f)| ([c.0, c.1, c.2], f.clone()))
             .collect(),
         chests: world.chests.iter().map(|(c, ch)| ([c.0, c.1, c.2], ch.clone())).collect(),
+        corpses: world.corpses.iter().map(|c| c.to_data()).collect(),
         time_of_day: None,
         clock: Some(world.time_of_day),
         day: world.day,
@@ -769,6 +781,7 @@ fn migrate_legacy(dir: &Path) -> Result<SaveMeta, String> {
         inventory: Vec::new(),
         furnaces: Vec::new(),
         chests: Vec::new(),
+        corpses: Vec::new(),
         inventory_layout: 0,
         time_of_day: None,
         clock: None,
@@ -1098,6 +1111,11 @@ pub fn load_world(summary: &SaveSummary, player_name: &str) -> Result<LoadedWorl
     for (p, c) in &meta.chests {
         world.chests.insert((p[0], p[1], p[2]), c.clone().sanitized());
     }
+    let corpses = meta.corpses.iter().cloned();
+    world.corpses = corpses
+        .filter_map(|c| crate::protocol::sanitize_corpse(c, crate::survival::known_item))
+        .map(crate::survival::Corpse::from_data)
+        .collect();
     // Kesif haritasi (eski kayitlarda yok: bos harita)
     if let Ok(bytes) = std::fs::read(dir.join(MAP_FILE)) {
         world.map = crate::map::ExploredMap::decode(&bytes);
@@ -1255,7 +1273,7 @@ mod tests {
     }
 
     /// Eski (v2) kayit: tek oyuncu verisi ilk acan ada BIR KEZ gecer, can
-    /// ceil(eski / 2) kalp olur ve tekrar okununca bir daha cevrilmez.
+    /// (0..10) aynen kalir; kalpli (v3) kayitta bir kez ikiyle carpilir.
     #[test]
     fn legacy_save_migrates_once() {
         let dir = temp_dir("legacy");
@@ -1267,24 +1285,29 @@ mod tests {
         for _ in 0..2 {
             let meta = read_meta(&dir).unwrap();
             assert_eq!(meta.meta_version, META_VERSION);
-            assert_eq!(meta.unclaimed.as_ref().unwrap().health, Some(4), "7 puan -> 4 kalp");
+            assert_eq!(meta.unclaimed.as_ref().unwrap().health, Some(7));
         }
         let mut meta = read_meta(&dir).unwrap();
         let ali = claim_player(&dir, &mut meta, "ali").map(|p| player_from_save(&p, false)).unwrap();
-        assert_eq!(ali.health, 4);
+        assert_eq!(ali.health, 7);
         assert_eq!(ali.pos, Some(Vec3::new(3.0, 40.0, 4.0)));
         assert_eq!(ali.inventory, vec![(11, 1, 20), (35, 2, 3)]);
         assert_eq!(ali.xp, 12);
-        // Diske yazildi: yeniden okununca Ali'nin, can yine 4 (ikinci kez bolunmez)
+        // Diske yazildi: yeniden okununca Ali'nin, can yine 7
         for _ in 0..2 {
             let mut again = read_meta(&dir).unwrap();
             assert!(again.unclaimed.is_none());
-            assert_eq!(claim_player(&dir, &mut again, "ali").unwrap().health, Some(4));
+            assert_eq!(claim_player(&dir, &mut again, "ali").unwrap().health, Some(7));
             assert_eq!(claim_player(&dir, &mut again, "veli"), None, "eski veri ikinci ada gecmez");
         }
-        // Eski can her degerde: 0..10 -> 0..5, yukari yuvarlanir
-        let hearts: Vec<i32> = (0..=10).map(legacy_hp_to_hearts).collect();
-        assert_eq!(hearts, vec![0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5]);
+        // v3 (kalp) kaydi: 3 kalp -> 6 puan, bir kez; secili sag yuva kayar
+        let v3 = br#"{"format":3,"meta_version":3,"name":"Kalp","seed":5,"spawn":[0.0,30.0,0.0],
+            "players":{"ali":{"health":3,"selected":9,"inventory_layout":2}}}"#;
+        let mut kalp: SaveMeta = serde_json::from_slice(v3).unwrap();
+        normalize_meta(&mut kalp);
+        let kalp = reread(&kalp);
+        assert_eq!(kalp.players["ali"].health, Some(6));
+        assert_eq!(player_from_save(&kalp.players["ali"], false).selected, 11);
         // Kaydedilen yeni bicim yeniden okununca can degismez
         let world = World::new(5);
         let info = SaveInfo { name: "Eski".to_string(), ..Default::default() };
@@ -1296,7 +1319,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Eski surume donus: yeni kayit kok alanlari da yazar (can eski olcekte),
+    /// Eski surume donus: yeni kayit kok alanlari da yazar (can dahil),
     /// yeni surum onlari okumaz; eski meta.json ilk yazmada bir kez yedeklenir.
     #[test]
     fn downgrade_keeps_root_fields_and_backs_up_old_meta_once() {
@@ -1319,9 +1342,9 @@ mod tests {
         let bak = dir.join("meta.json.bak");
         assert_eq!(std::fs::read(&bak).unwrap(), legacy.to_vec(), "eski meta.json yedeklendi");
         assert!(!dir.join("meta.json.bak.1").exists(), "yedek bir kez alinir");
-        // Kok alanlar diskte: eski surum son kaydedeni gorur (can kalp x 2)
+        // Kok alanlar diskte: eski surum son kaydedeni gorur
         let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(META_FILE)).unwrap()).unwrap();
-        assert_eq!(raw["health"], 6);
+        assert_eq!(raw["health"], 3);
         assert_eq!(raw["inventory"], serde_json::json!([[3, crate::DIRT, 7]]));
         assert_eq!(raw["player"], serde_json::json!([1.0, 80.0, 2.0]));
         // Yeni surum kok alanlari okumaz: players'taki deger gecerli

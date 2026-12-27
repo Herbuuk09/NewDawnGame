@@ -96,20 +96,28 @@ fn ray_box(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
     Some(t0)
 }
 
+/// Diger oyuncunun vurulabilen boyu (comelince 1.5, surununce bir blok)
+fn body_height(s: &protocol::PlayerStateData) -> f32 {
+    match (s.crawl, s.crouch) {
+        (true, _) => 0.9,
+        (_, true) => CROUCH_HEIGHT,
+        _ => PLAYER_HEIGHT,
+    }
+}
+
 /// Bakilan diger oyuncu: (id, uzaklik). Erim (ATTACK_REACH) icinde ve
 /// bakilan bloktan (`block_dist`) yakin olanlarin en yakini. `players`:
-/// (id, ayak konumu, comeliyor mu); kutu 0.6 x 1.8 (comelince 1.5) x 0.6.
+/// (id, ayak konumu, boy); kutu 0.6 x boy x 0.6.
 fn aimed_player(
     eye: Vec3,
     front: Vec3,
-    players: impl Iterator<Item = (u64, Vec3, bool)>,
+    players: impl Iterator<Item = (u64, Vec3, f32)>,
     block_dist: Option<f32>,
 ) -> Option<(u64, f32)> {
     let dir = front.normalize_or_zero();
     let limit = block_dist.map_or(ATTACK_REACH, |b| b.min(ATTACK_REACH));
     players
-        .filter_map(|(id, feet, crouch)| {
-            let h = if crouch { CROUCH_HEIGHT } else { PLAYER_HEIGHT };
+        .filter_map(|(id, feet, h)| {
             let min = feet - vec3(PLAYER_HALF_W, 0.0, PLAYER_HALF_W);
             let max = feet + vec3(PLAYER_HALF_W, h, PLAYER_HALF_W);
             ray_box(eye, dir, min, max).filter(|t| *t <= limit).map(|t| (id, t))
@@ -191,7 +199,7 @@ impl App {
         });
         let aimed = if can_interact && g.pvp && self.net.session.is_some() {
             let players = self.net.remotes.iter().filter_map(|(id, r)| {
-                r.state.filter(|s| !s.dead && !s.god).map(|s| (*id, vec3(s.p[0], s.p[1], s.p[2]), s.crouch))
+                r.state.filter(|s| !s.dead && !s.god).map(|s| (*id, vec3(s.p[0], s.p[1], s.p[2]), body_height(&s)))
             });
             aimed_player(f.eye, f.front, players, block_dist)
         } else {
@@ -228,6 +236,26 @@ impl App {
         let interact_pressed = is_key_pressed(self.settings.interact) && !std::mem::take(&mut self.game.interact_lock);
         let mut use_cell: Option<Cell> = None;
         let g = &mut self.game;
+        // Yanindaki ceset / iskelet (bakilan bloktan yakinsa) E ile acilir
+        let corpse = g
+            .world
+            .corpses
+            .iter()
+            .filter(|c| c.within_open_range(g.player.pos, 0.0))
+            .filter_map(|c| c.hit(f.eye, f.front).map(|t| (c.id, t, c.chest.is_empty())))
+            .filter(|(_, t, _)| block_dist.map_or(true, |b| *t <= b))
+            // Ust uste cesetlerde once dolu olan
+            .min_by(|a, b| a.2.cmp(&b.2).then(a.1.total_cmp(&b.1)));
+        let open_corpse = corpse.filter(|_| can_interact && interact_pressed);
+        let interact_pressed = interact_pressed && open_corpse.is_none();
+        if let Some((id, ..)) = open_corpse {
+            g.open_corpse = Some(id);
+            g.inventory_open = true;
+            g.breaking = None;
+            grab_cursor(false);
+            show_mouse(true);
+            self.skip_look = true;
+        }
         if let Some((target, _)) = aimed {
             g.breaking = None;
             if is_mouse_button_pressed(MouseButton::Left) && g.attack_cooldown <= 0.0 {
@@ -245,9 +273,20 @@ impl App {
         let mut placed_block: Option<(Cell, u8)> = None;
         let held = g.inventory.selected_block(g.selected);
         f.held = match self.bench.as_ref().map(|b| b.shot()) {
-            Some(crate::bench::BenchShot::Poses(id)) => (id != 0).then_some(id),
+            Some(crate::bench::BenchShot::Poses(id)) => (id != 0 && id != 255).then_some(id),
             _ => held,
         };
+        // Orta tik: bakilan blok cubuktaysa yuvasi secilir, cantadaysa secili yuvaya gelir
+        if can_interact && is_mouse_button_pressed(MouseButton::Middle) {
+            if let Some((c, _)) = f.target {
+                let id = g.world.get(c.0, c.1, c.2);
+                let id = if is_door(id) { DOOR } else { id };
+                if let Some(slot) = g.inventory.pick_block(id, g.selected) {
+                    g.selected = slot;
+                    g.name_timer = 2.0;
+                }
+            }
+        }
         // Tiklayinca / kazarken kol sallanir (birinci ve ucuncu sahis)
         if can_interact
             && (is_mouse_button_pressed(MouseButton::Left)
@@ -340,7 +379,7 @@ impl App {
                             if door {
                                 g.world.set(top.0, top.1, top.2, DOOR_TOP);
                             }
-                            if blocks_other || collides(&g.world, g.player.pos) {
+                            if blocks_other || g.player.collides_now(&g.world) {
                                 g.world.set(prev.0, prev.1, prev.2, old);
                                 if door {
                                     g.world.set(top.0, top.1, top.2, old_top);
@@ -614,7 +653,7 @@ mod tests {
     fn aiming_at_players_respects_reach_blocks_and_crouch() {
         let eye = vec3(0.0, 1.62, 0.0);
         let east = vec3(1.0, 0.0, 0.0);
-        let at = |x: f32, crouch: bool| (7u64, vec3(x, 0.0, 0.0), crouch);
+        let at = |x: f32, crouch: bool| (7u64, vec3(x, 0.0, 0.0), if crouch { CROUCH_HEIGHT } else { PLAYER_HEIGHT });
         // Ayakta, 2 blok ileride: vurulur (kutu yuzeyi 1.7)
         let hit = aimed_player(eye, east, [at(2.0, false)].into_iter(), None).unwrap();
         assert_eq!(hit.0, 7);
@@ -627,7 +666,7 @@ mod tests {
         // Comelen oyuncunun kafasinin ustunden (y 1.6) gecen isin: 1.5 boyda iska
         assert!(aimed_player(eye, east, [at(2.0, true)].into_iter(), None).is_none());
         // En yakin oyuncu secilir
-        let two = [(1u64, vec3(3.0, 0.0, 0.0), false), (2u64, vec3(1.5, 0.0, 0.0), false)];
+        let two = [(1u64, vec3(3.0, 0.0, 0.0), PLAYER_HEIGHT), (2u64, vec3(1.5, 0.0, 0.0), PLAYER_HEIGHT)];
         assert_eq!(aimed_player(eye, east, two.into_iter(), None).unwrap().0, 2);
         // Arkadaki oyuncu vurulmaz
         assert!(aimed_player(eye, east, [at(-2.0, false)].into_iter(), None).is_none());

@@ -153,6 +153,11 @@ impl ClientState {
                 let slots = crate::protocol::sanitize_chest(slots, |id| crate::survival::known_item(id));
                 events.push(NetEvent::Chest { pos, slots });
             }
+            Msg::Corpse(c) => events.extend(sanitize_corpse(c, known_item).map(NetEvent::Corpse)),
+            Msg::CorpseSlots { id, slots } => {
+                let slots = sanitize_slots(slots, CORPSE_SLOT_COUNT, known_item);
+                events.push(NetEvent::CorpseSlots { id, slots });
+            }
             Msg::Time { hour, day } => {
                 if valid_clock(hour) {
                     events.push(NetEvent::Time { hour, day });

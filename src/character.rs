@@ -59,6 +59,10 @@ pub struct Pose {
     pub time: f32,
     /// Sag eldeki esya: kolun durusu ona gore degisir
     pub held: Option<u8>,
+    /// Surunuyor: yuzustu, one uzanmis
+    pub crawl: bool,
+    /// Olu: yere serilme (0 ayakta, 1 yatiyor)
+    pub lying: f32,
 }
 
 /// Hareketten yurume animasyonunu cikarir (yerel ve uzak oyuncular icin)
@@ -147,6 +151,7 @@ pub struct RemoteAvatar {
     target: Vec3,
     net_look: Option<(f32, f32)>,
     crouch: bool,
+    crawl: bool,
     held: u8,
     /// Son gorulen vurus sayaci (None: henuz durum gelmedi; ilk durum vurus oynatmaz)
     last_swing_seq: Option<u8>,
@@ -165,6 +170,7 @@ impl RemoteAvatar {
             target: pos,
             net_look: None,
             crouch: false,
+            crawl: false,
             held: 0,
             last_swing_seq: None,
             hurt: 0.0,
@@ -194,6 +200,7 @@ impl RemoteAvatar {
         self.target = target;
         self.net_look = Some((s.yaw, s.pitch));
         self.crouch = s.crouch;
+        self.crawl = s.crawl;
         self.held = s.held;
     }
 
@@ -263,6 +270,8 @@ impl RemoteAvatar {
             air: self.anim.air,
             time: self.anim.time,
             held: self.held(),
+            crawl: self.crawl,
+            lying: 0.0,
         }
     }
 }
@@ -342,10 +351,10 @@ enum Grip {
 }
 
 fn grip_of(id: u8) -> Grip {
-    use crate::blocks::{COOKED_MEAT, RAW_MEAT, STICK, TORCH};
+    use crate::blocks::{COOKED_BEEF, COOKED_MUTTON, RAW_BEEF, RAW_MUTTON, STICK, TORCH};
     match id {
         TORCH => Grip::Torch,
-        RAW_MEAT | COOKED_MEAT => Grip::Food,
+        RAW_BEEF | COOKED_BEEF | RAW_MUTTON | COOKED_MUTTON => Grip::Food,
         STICK => Grip::Tool,
         _ if crate::survival::tool_info(id).is_some() => Grip::Tool,
         _ if is_tool_or_item(id) => Grip::Small,
@@ -372,6 +381,12 @@ fn chop(s: f32) -> (f32, f32) {
 /// kol vurusu, comelme, ziplama, nefes, kafa bakisi). Eklem acilari: diz ayagi
 /// geri, dirsek eli one buker. Bilinmeyen grup: None (durus).
 fn player_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
+    if pose.lying > 0.0 {
+        return lying_part_pose(name, pose.lying);
+    }
+    if pose.crawl {
+        return crawl_part_pose(name, pose);
+    }
     let amount = pose.walk_amount.min(1.2);
     let crouch = if pose.crouch { 1.0 } else { 0.0 };
     let crouch_drop = 0.18 * crouch;
@@ -431,10 +446,70 @@ fn player_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
     }
 }
 
+/// Ceset: kollar ve bacaklar gelisiguzel, `k` ile durustan yatisa gecer
+fn lying_part_pose(name: &str, k: f32) -> Option<Mat4> {
+    let z = |a: f32| Some(Mat4::from_rotation_z(a * k));
+    match name {
+        "leg_left" => z(0.26),
+        "leg_right" => z(-0.10),
+        "arm_left" => z(0.75),
+        "arm_right" => z(-2.35),
+        "forearm_left" => z(0.35),
+        "forearm_right" => z(0.7),
+        "head" => Some(Mat4::from_rotation_y(0.7 * k)),
+        _ => None,
+    }
+}
+
+/// Surunme: dirsekler onde, kollar ve karsi bacaklar sirayla cekilir
+fn crawl_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
+    // Surunme yavastir: salinim az hizda da tam olsun
+    let k = (pose.walk_amount * 3.5).min(1.0);
+    let s = pose.walk_phase.sin() * k;
+    let hit = (pose.swing * PI).sin().max(0.0);
+    // `side`: sol +1, sag -1
+    let arm = |side: f32| Some(Mat4::from_rotation_z(0.30 * side) * Mat4::from_rotation_x(-2.55 - 0.30 * s * side - if side < 0.0 { hit * 0.4 } else { 0.0 }));
+    let fore = |side: f32| Some(Mat4::from_rotation_x(-0.45 + 0.35 * s * side));
+    let leg = |side: f32| Some(Mat4::from_rotation_z(side * (0.16 + 0.22 * (s * side).max(0.0))));
+    let shin = |side: f32| Some(Mat4::from_rotation_z(-side * 0.35 * (s * side).max(0.0)));
+    match name {
+        "arm_left" => arm(1.0),
+        "arm_right" => arm(-1.0),
+        "forearm_left" => fore(1.0),
+        "forearm_right" => fore(-1.0),
+        "leg_left" => leg(1.0),
+        "leg_right" => leg(-1.0),
+        "shin_left" => shin(1.0),
+        "shin_right" => shin(-1.0),
+        "body" => Some(Mat4::from_rotation_z(0.05 * s)),
+        "head" => Some(head_rotation(pose, FRAC_PI_2 * 0.85)),
+        _ => None,
+    }
+}
+
+/// Modelin ayak ortasindan kafa tepesine yaklasik yarisi (blok)
+const BODY_MID: f32 = 0.95;
+
+/// Butun govdenin yeri: ayakta ayaklarin ortasi `feet`; yatarken (ceset,
+/// surunme) kafa ileride, govde yere paralel
+fn body_root(feet: Vec3, pose: &Pose) -> Mat4 {
+    let place = Mat4::from_translation(feet) * body_rotation(pose.body_yaw);
+    if pose.lying > 0.0 {
+        // Ayaklar uzerinde one devrilir; sonunda govdenin ortasi `feet`te
+        let k = pose.lying;
+        return place * Mat4::from_translation(vec3(0.0, 0.20 * k, -BODY_MID * k)) * Mat4::from_rotation_x(FRAC_PI_2 * k);
+    }
+    if pose.crawl {
+        // Kafa carpisma kutusunun onunden tasmasin: bacaklar geride kalir
+        return place * Mat4::from_translation(vec3(0.0, 0.22, -1.40)) * Mat4::from_rotation_x(FRAC_PI_2);
+    }
+    place
+}
+
 /// Oyuncu modelinin parca donusumleri. `feet` ayaklarin ortasi.
 fn player_mats(def: &ModelDef, feet: Vec3, pose: &Pose) -> Vec<Mat4> {
     // Model +Z'si oyuncunun bakis yonune (cos yaw, sin yaw) donsun
-    let root = Mat4::from_translation(feet) * body_rotation(pose.body_yaw) * def.anchor();
+    let root = body_root(feet, pose) * def.anchor();
     models::pose_parts(def, &root, |n| player_part_pose(n, pose))
 }
 
@@ -505,6 +580,30 @@ pub fn draw_character(feet: Vec3, pose: &Pose, look: &Look, brightness: f32) -> 
     models::add_parts(&mut batch, pi, &all, pose.hurt, brightness, texture.as_ref());
     batch.flush();
     hand_matrix(def, &mats)
+}
+
+/// Olen oyuncunun cesedi: yuzustu serilir; iskelete donunce ayni yerde
+/// kemikler (skeleton.bbmodel, sirtustu). `fallen`: 0 ayakta, 1 yatiyor.
+pub fn draw_corpse(pos: Vec3, yaw: f32, fallen: f32, skeleton: bool, look: &Look) {
+    let pose = Pose { body_yaw: yaw, lying: fallen.max(0.001), ..Default::default() };
+    if !skeleton {
+        draw_character(pos, &pose, look, 1.0);
+        return;
+    }
+    let reg = models::registry();
+    let Some(i) = models::index_in(&reg, models::SKELETON_NAME) else {
+        return;
+    };
+    let def = &reg[i as usize];
+    let root = Mat4::from_translation(pos + vec3(0.0, 0.14, 0.0))
+        * body_rotation(yaw)
+        * Mat4::from_rotation_y(PI)
+        * Mat4::from_translation(vec3(0.0, 0.0, BODY_MID))
+        * Mat4::from_rotation_x(-FRAC_PI_2)
+        * def.anchor();
+    let mut batch = CubeBatch::new();
+    models::add_model_posed(&mut batch, i, &root, |n| lying_part_pose(n, 1.0), 0.0, 1.0, None);
+    batch.flush();
 }
 
 // ======================= DOKULU BLOK KUPU =======================
@@ -732,7 +831,7 @@ fn shaded_box(batch: &mut CubeBatch, m: &Mat4, center: Vec3, size: Vec3, color: 
 
 /// Esyanin kutulari (merkez, boy, renk), `draw_held_item` ekseninde
 fn held_boxes(id: u8) -> Vec<(Vec3, Vec3, Color)> {
-    use crate::blocks::{COOKED_MEAT, RAW_MEAT, STICK, TORCH};
+    use crate::blocks::{COOKED_BEEF, COOKED_MUTTON, RAW_BEEF, RAW_MUTTON, STICK, TORCH};
     use crate::survival::{tool_info, ToolKind};
     let tone = |c: Color, k: f32| Color::new((c.r * k).min(1.0), (c.g * k).min(1.0), (c.b * k).min(1.0), 1.0);
     let wood = Color::new(0.52, 0.36, 0.18, 1.0);
@@ -775,8 +874,8 @@ fn held_boxes(id: u8) -> Vec<(Vec3, Vec3, Color)> {
     match id {
         TORCH => handle(0.33),
         STICK => handle(0.40),
-        RAW_MEAT | COOKED_MEAT => {
-            let (meat, fat) = crate::ui::meat_colors(id == COOKED_MEAT);
+        RAW_BEEF | COOKED_BEEF | RAW_MUTTON | COOKED_MUTTON => {
+            let (meat, fat) = crate::ui::meat_colors(id);
             let bone = Color::new(0.93, 0.89, 0.80, 1.0);
             out.push((vec3(0.0, 0.0, 0.0), vec3(0.05, 0.05, 0.26), bone));
             out.push((vec3(0.0, 0.0, -0.12), vec3(0.08, 0.08, 0.05), bone));

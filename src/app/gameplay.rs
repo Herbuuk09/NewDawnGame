@@ -6,7 +6,7 @@
 use super::*;
 
 /// Hizli erisim yuvalarinin tuslari: ilk uc yuva Z, X, C; sonrakiler 1'den
-/// baslar (4. yuva 1, 5. yuva 2 ... 11. yuva 8)
+/// baslar (4. yuva 1 ... 12. yuva 9, 13. yuva 0)
 pub(super) const HOTBAR_KEYS: [KeyCode; HOTBAR_SLOTS] = [
     KeyCode::Z,
     KeyCode::X,
@@ -19,6 +19,8 @@ pub(super) const HOTBAR_KEYS: [KeyCode; HOTBAR_SLOTS] = [
     KeyCode::Key6,
     KeyCode::Key7,
     KeyCode::Key8,
+    KeyCode::Key9,
+    KeyCode::Key0,
 ];
 
 /// Shift + tik firin acikken: pisirilecek esya girdiye, yakit yakita gider.
@@ -102,30 +104,38 @@ fn drop_key_fires(repeat: &mut Option<f32>, held: bool, dt: f32) -> bool {
     }
 }
 
+/// Acik sandigin ya da cesedin icerigi
+fn open_box(world: &mut World, chest: Option<Cell>, corpse: Option<u64>) -> Option<&mut Chest> {
+    match (chest, corpse) {
+        (Some(cell), _) => world.chests.get_mut(&cell),
+        (None, Some(id)) => world.corpses.iter_mut().find(|c| c.id == id).map(|c| &mut c.chest),
+        _ => None,
+    }
+}
+
 impl App {
     /// Oyuncu oldu: olum basina tam bir kez cagrilir (bkz. Health::take_death).
-    /// Esyalar oldugun yere sacilir, acik ekranlar kapanir, fare serbest kalir
+    /// Esyalar oldugun yere dusen cesette kalir, acik ekranlar kapanir, fare serbest kalir
     /// (Yeniden Dog butonu hemen tiklanabilsin).
     pub(super) fn on_death(&mut self, cause: DeathCause) {
         let g = &mut self.game;
-        // Bosluga dusulduyse esyalar dogus noktasina (bosluktan alinamaz)
+        // Bosluga dusulduyse ceset dogus noktasina (bosluktan alinamaz)
         let in_void = cause == DeathCause::Void || g.player.pos.y < VOID_Y;
-        let drop_at = if in_void { g.spawn } else { g.player.pos } + vec3(0.0, 1.0, 0.0);
-        // Tum esyalar (elde tutulan dahil) yere sacilir. Tek oyunculu: hemen,
-        // yerel olarak. Cok oyunculu: asagidaki TEK olum mesajiyla (host
-        // dogrular, herkese ItemSpawn; esya atma siniri ve paket sirasi esya
-        // kaybettirmez).
-        // Uretim izgarasindakiler de duser (once envantere)
-        for s in g.craft_grid.drain() {
-            g.inventory.add_stack(s);
-        }
-        let drained = g.inventory.drain_all();
-        let stacks: Vec<(u8, u32)> = drained.iter().map(|s| (s.id, s.count)).collect();
+        let at = if in_void { g.spawn } else { g.player.pos };
+        // Tum esyalar (elde tutulan ve uretim izgarasindaki dahil) cesette
+        // kalir. Tek oyunculu: hemen yerel olarak. Cok oyunculu: asagidaki TEK
+        // olum mesajiyla (host dogrular, herkese Corpse gonderir).
+        let mut stacks = g.inventory.drain_all();
+        stacks.extend(g.craft_grid.drain());
+        let (corpse, rest) = Corpse::new(at, g.body_yaw, &self.settings.player_name, super::net::local_skin(), stacks);
+        let (yaw, slots) = (corpse.yaw, corpse.chest.to_net());
         if self.net.session.is_none() {
-            for &s in &drained {
-                let vel = g.dropped.roll_velocity(6.0);
-                items::spawn_stack_with_velocity::<MultiplayerSession>(&mut g.dropped, None, drop_at, vel, s, 2.0);
-            }
+            push_corpse(&mut g.world.corpses, corpse);
+        }
+        // Cesede sigmayan (envanter ve izgara birlikte tikabasa) yere duser
+        for s in rest {
+            let vel = g.dropped.roll_velocity(6.0);
+            items::spawn_stack_with_velocity(&mut g.dropped, self.net.session.as_mut(), at + vec3(0.0, 1.0, 0.0), vel, s, 2.0);
         }
         g.inv_drag = None;
         g.inventory_open = false;
@@ -138,20 +148,20 @@ impl App {
         self.chat.close();
         grab_cursor(false);
         show_mouse(true);
-        // AG: olum mesaji ve olum esyalari. Satiri host yazar ve HERKESE (bize
+        // AG: olum mesaji ve cesedin icerigi. Satiri host yazar ve HERKESE (bize
         // de) System olarak gelir: burada ayrica sohbete yazilmaz. Olu bayragi
         // da hemen gider (model herkeste gizlenir); konum gercek konumdur.
         if self.net.session.is_some() {
             self.send_player_state();
         }
-        // Esyalar dogus noktasina atildiysa sebep bosluk sayilir (host dogus
-        // noktasindaki esyayi sadece bosluk olumunde kabul eder)
+        // Ceset dogus noktasindaysa sebep bosluk sayilir (host dogus
+        // noktasindaki cesedi sadece bosluk olumunde kabul eder)
         let cause = if in_void { DeathCause::Void } else { cause };
         if let Some(session) = self.net.session.as_mut() {
-            session.send_died(cause, drop_at.to_array(), stacks);
+            session.send_died(cause, at.to_array(), yaw, slots);
         }
         // Hemen kaydet: oyun olum ekraninda kapatilsa (ya da engine'den
-        // durdurulsa) da oyuncu tam can / toklukla dogar, esyalar yerde kalir
+        // durdurulsa) da oyuncu tam can / toklukla dogar, esyalar cesette kalir
         if self.bench.is_none() && self.game.in_game {
             self.game.world.unsaved_changes = true;
             if self.game.save_now(&self.settings.player_name, true).is_ok() {
@@ -207,7 +217,7 @@ impl App {
         } else {
             MoveInput::read(&self.settings)
         };
-        // Olcum (--bench-survival): yaratici mod kapali (kalpler cizilsin) ama
+        // Olcum (--bench-survival): yaratici mod kapali (can cubugu cizilsin) ama
         // fizik yaratici moddaki gibi (ucar) ve hasar hic alinmaz
         let bench_survival = self.bench.as_ref().map_or(false, |b| b.survival());
         if bench_survival {
@@ -235,6 +245,17 @@ impl App {
                 // Durum Playing kalir (olcum ve ekran goruntusu Playing'de
                 // isler); Ayarlar ekrani HUD yerine cizilir (bkz. draw_hud)
                 bench::BenchShot::Settings => {}
+                bench::BenchShot::Corpse => {
+                    if g.world.corpses.is_empty() {
+                        let stacks = (0..38).map(|i| Stack::new([COBBLESTONE, IRON_INGOT, TORCH, COOKED_MUTTON, STONE_PICKAXE][i % 5], 1)).collect();
+                        let (mut c, _) = Corpse::new(g.player.pos, 0.0, "Oyuncu", super::net::local_skin(), stacks);
+                        c.age = protocol::CORPSE_SKELETON_SECS;
+                        g.open_corpse = Some(c.id);
+                        g.world.corpses.push(c);
+                    }
+                    g.world.corpses[0].pos = g.player.pos;
+                    g.inventory_open = true;
+                }
                 bench::BenchShot::Chest | bench::BenchShot::Table => {
                     // Oyuncunun altina sandik / masa; ekran acik
                     let c = cell_of(g.player.pos);
@@ -273,7 +294,7 @@ impl App {
         // Olum nedeni: bu karede olduren hasarin kaynagi
         let mut cause = DeathCause::Other;
         if bench_survival {
-            // Olcumde can hep dolu: ekran goruntusunde tam kalpler
+            // Olcumde can hep dolu: ekran goruntusunde dolu cubuk
             g.health.reset();
         } else if !g.god_mode {
             if g.health.damage(moved.fall_damage) {
@@ -292,7 +313,7 @@ impl App {
             g.breath.reset();
         }
 
-        // Hayatta kalma: can yenilenmesi (tokluk yeterliyse; her kalp tokluk yer)
+        // Hayatta kalma: can yenilenmesi (tokluk yeterliyse; her yenilenme tokluk yer)
         if g.god_mode {
             g.health.hurt_flash = 0.0;
             if g.health.hp < MAX_HEALTH {
@@ -316,8 +337,10 @@ impl App {
         // Hizli erisim secimi
         let old_sel = g.selected;
         if !input_blocked {
+            // Egilme + C surunmedir, yuvayi degistirmez
+            let crouch_down = is_key_down(self.settings.crouch);
             for (i, k) in HOTBAR_KEYS.iter().enumerate() {
-                if is_key_pressed(*k) {
+                if is_key_pressed(*k) && !(crouch_down && *k == crate::player::CRAWL_KEY) {
                     g.selected = i;
                 }
             }
@@ -417,7 +440,10 @@ impl App {
                 far || g.world.get(c.0, c.1, c.2) != id
             })
         };
-        if gone(g.open_furnace, FURNACE) || gone(g.open_chest, CHEST) || gone(g.open_table, CRAFTING_TABLE) {
+        let corpse_gone = g.open_corpse.is_some_and(|id| {
+            g.world.corpses.iter().find(|c| c.id == id).map_or(true, |c| !c.within_open_range(g.player.pos, 1.0))
+        });
+        if corpse_gone || gone(g.open_furnace, FURNACE) || gone(g.open_chest, CHEST) || gone(g.open_table, CRAFTING_TABLE) {
             g.close_containers(self.net.session.as_mut());
             if g.inventory_open {
                 g.inventory_open = false;
@@ -430,6 +456,8 @@ impl App {
             InventoryPanel::Furnace
         } else if g.open_chest.is_some() {
             InventoryPanel::Chest
+        } else if g.open_corpse.is_some() {
+            InventoryPanel::Corpse
         } else if g.open_table.is_some() {
             InventoryPanel::Table
         } else if g.god_mode {
@@ -444,7 +472,7 @@ impl App {
         // Envanter ekrani (Minecraft'taki gibi):
         //  sol / sag tik: al, birak, yarisini al, tek birak
         //  Shift + tik: hizli tasi (cubuk <-> canta, firina, firindan)
-        //  fare yuvanin ustundeyken Z, X, C, 1-8: o cubuk yuvasiyla yer degistir
+        //  fare yuvanin ustundeyken Z, X, C, 1-9, 0: o cubuk yuvasiyla yer degistir
         //  elde yiginla surukle: sol esit boler, sag birer birakir
         //  cift tik: ayni esyalari ele topla
         if self.state != State::Playing || !g.inventory_open {
@@ -499,16 +527,17 @@ impl App {
             return;
         }
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-        // Degisen sandik: kaydedilir ve diger oyunculara gider
-        let mut chest_changed: Option<Cell> = None;
+        // Degisen sandik / ceset: kaydedilir ve diger oyunculara gider
+        let mut box_changed = false;
         match target {
             Some(InventoryTarget::Slot(i)) => {
                 if shift && left {
-                    if let Some(cell) = g.open_chest {
-                        // Sandiga tasi
-                        if let (Some(s), Some(chest)) = (g.inventory.slots[i], g.world.chests.get_mut(&cell)) {
+                    if g.open_chest.is_some() || g.open_corpse.is_some() {
+                        // Sandiga / cesede tasi
+                        let open = open_box(&mut g.world, g.open_chest, g.open_corpse);
+                        if let (Some(s), Some(chest)) = (g.inventory.slots[i], open) {
                             g.inventory.slots[i] = chest.insert(s);
-                            chest_changed = Some(cell);
+                            box_changed = true;
                         }
                     } else if !move_to_furnace(g, i) {
                         g.inventory.quick_move(i);
@@ -590,18 +619,16 @@ impl App {
                 }
             }
             Some(InventoryTarget::Chest(k)) => {
-                if let Some(cell) = g.open_chest {
-                    if let Some(chest) = g.world.chests.get_mut(&cell) {
-                        let k = k as usize;
-                        if shift && left {
-                            if let Some(s) = chest.slots[k].take() {
-                                chest.slots[k] = g.inventory.add_stack(s);
-                            }
-                        } else {
-                            click_slot(&mut g.inventory.cursor, &mut chest.slots[k], right);
+                let slot = open_box(&mut g.world, g.open_chest, g.open_corpse).and_then(|c| c.slots.get_mut(k as usize));
+                if let Some(slot) = slot {
+                    if shift && left {
+                        if let Some(s) = slot.take() {
+                            *slot = g.inventory.add_stack(s);
                         }
-                        chest_changed = Some(cell);
+                    } else {
+                        click_slot(&mut g.inventory.cursor, slot, right);
                     }
+                    box_changed = true;
                 }
             }
             Some(InventoryTarget::Furnace(k)) => {
@@ -652,10 +679,16 @@ impl App {
                 }
             }
         }
-        if let Some(cell) = chest_changed {
-            self.game.world.unsaved_changes = true;
-            if let (Some(session), Some(chest)) = (self.net.session.as_mut(), self.game.world.chests.get(&cell)) {
-                session.send_chest(cell, chest.to_net());
+        if box_changed {
+            let g = &mut self.game;
+            g.world.unsaved_changes = true;
+            let slots = open_box(&mut g.world, g.open_chest, g.open_corpse).map(|c| c.to_net());
+            if let (Some(session), Some(slots)) = (self.net.session.as_mut(), slots) {
+                match (g.open_chest, g.open_corpse) {
+                    (Some(cell), _) => session.send_chest(cell, slots),
+                    (None, Some(id)) => session.send_corpse_slots(id, slots),
+                    _ => {}
+                }
             }
         }
     }
@@ -678,6 +711,13 @@ impl App {
                 active |= fur.is_lit();
             }
         }
+        // Cesetler duser ve yaslanir (iskelet olana kadar yasi kaydedilir)
+        let mut corpses = std::mem::take(&mut world.corpses);
+        for c in &mut corpses {
+            active |= !c.is_skeleton();
+            c.tick(world, f.dt);
+        }
+        world.corpses = corpses;
         if active {
             world.unsaved_changes = true;
         }

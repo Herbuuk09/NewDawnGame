@@ -7,7 +7,7 @@
 use crate::theme::{self, UI_PARTS};
 use crate::world::face_color;
 use crate::{
-    COAL, COAL_BLOCK, COAL_ORE, COOKED_MEAT, RAW_MEAT, DIRT, FURNACE, GRASS, LEAVES, PLANKS, SAND, SNOW, STONE, WOOD,
+    COAL, COAL_BLOCK, COAL_ORE, COOKED_BEEF, COOKED_MUTTON, RAW_BEEF, RAW_MUTTON, DIRT, FURNACE, GRASS, LEAVES, PLANKS, SAND, SNOW, STONE, WOOD,
     WOODEN_PICKAXE,
 };
 use macroquad::prelude::*;
@@ -111,7 +111,7 @@ impl Canvas {
         });
     }
 
-    /// icons::draw_heart_sized ile ayni kalp (sol ve sag yari)
+    /// Kalp (sol ve sag yari)
     fn heart(&mut self, x: f32, y: f32, size: f32, c: Color, half: bool) {
         let k = size / 18.0;
         self.fill(c, |px, py| {
@@ -260,8 +260,8 @@ fn item_icon(id: u8) -> Canvas {
             cell(&mut c, 1.0, 1.0, 1.0, 1.0, edge);
             cell(&mut c, 7.0, 5.0, 1.0, 1.0, edge);
         }
-        RAW_MEAT | COOKED_MEAT => {
-            let (meat, light) = super::icons::meat_colors(id == COOKED_MEAT);
+        RAW_BEEF | COOKED_BEEF | RAW_MUTTON | COOKED_MUTTON => {
+            let (meat, light) = super::icons::meat_colors(id);
             let bone = rgba(0.93, 0.90, 0.82, 1.0);
             for (cx, cy, w, h, col) in super::icons::meat_cells(meat, light, bone) {
                 cell(&mut c, cx, cy, w, h, col);
@@ -357,6 +357,11 @@ fn default_parts() -> Vec<(&'static str, Canvas)> {
         c.rect(0.0, 0.0, 4.0, 6.0, rgba(0.75, 1.0, 0.5, 0.5));
         c
     };
+    let health_fill = {
+        let mut c = solid(4, 18, rgba(0.80, 0.13, 0.13, 1.0));
+        c.rect(0.0, 0.0, 4.0, 6.0, rgba(1.0, 0.55, 0.45, 0.45));
+        c
+    };
     let fire_full = {
         let mut c = solid(24, 40, rgba(0.95, 0.45, 0.10, 1.0));
         c.rect(6.0, 16.0, 12.0, 24.0, rgba(1.0, 0.82, 0.25, 1.0));
@@ -387,6 +392,8 @@ fn default_parts() -> Vec<(&'static str, Canvas)> {
         ("progress", framed(8, 8, theme::MAROON, 3.0, rgba(0.10, 0.06, 0.07, 1.0))),
         ("progress_fill", progress_fill),
         ("crosshair", crosshair),
+        ("health_bar", framed(7, 7, theme::MAROON, 3.0, rgba(0.16, 0.05, 0.05, 1.0))),
+        ("health_fill", health_fill),
         ("heart_full", heart(outline, red, false)),
         ("heart_empty", heart(outline, dark_red, false)),
         ("heart_full_flash", heart(WHITE, red, false)),
@@ -416,7 +423,7 @@ fn default_parts() -> Vec<(&'static str, Canvas)> {
     ]
 }
 
-const DEFAULT_ITEMS: [(u8, &str); 15] = [
+const DEFAULT_ITEMS: [(u8, &str); 17] = [
     (GRASS, "grass"),
     (STONE, "stone"),
     (DIRT, "dirt"),
@@ -430,8 +437,10 @@ const DEFAULT_ITEMS: [(u8, &str); 15] = [
     (FURNACE, "furnace"),
     (COAL, "coal"),
     (WOODEN_PICKAXE, "wooden_pickaxe"),
-    (RAW_MEAT, "raw_meat"),
-    (COOKED_MEAT, "cooked_meat"),
+    (RAW_BEEF, "raw_meat"),
+    (COOKED_BEEF, "cooked_meat"),
+    (RAW_MUTTON, "raw_mutton"),
+    (COOKED_MUTTON, "cooked_mutton"),
 ];
 
 #[test]

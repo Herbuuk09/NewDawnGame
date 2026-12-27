@@ -5,6 +5,27 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.21.0 ===
+
+Yeni
+- Yeni ana karakter Kasif: piksel dokulu, dirsekleri ve dizleri bukulur. Inek ve koyun da yeniden modellendi.
+- Yeni animasyonlar: yurume, kosma, ziplama, comelme, nefes, alet vurusu ve yeme. Esyalar elde duzgun durur.
+- Ucuncu sahis kamerasi omuz ustunden, yakindan bakar; on kamera da oyle.
+- Ceset: olunce yere cesedin duser, esyalarin icinde kalir. Yanina gidip E ile acilir. 40 dakika sonra iskelete doner, esyalar kaybolmaz.
+- Surunme: Egilme + C ile yere yatilir, 1 blokluk bosluklardan gecilir. Yine Egilme + C ya da ziplama kaldirir.
+- Can bari: kalplerin yerine uzun bir bar, icinde 10/10 yazar.
+- Orta tik: bakilan blok alttaki yuvalardaysa o yuva secilir, yalnizca cantadaysa ele gelir.
+- Koyun eti (cig ve pismis) inek etinden ayri bir esya.
+- Mesalede bloom ve glow (Ayarlar > Isik).
+
+Degisiklik
+- Alt cubugun orta grubu 7 yuva: 1-7. Sol grup Z X C, sag grup 8 9 0.
+- Gun 40 dakika: 20 dakika gunduz, 20 dakika gece.
+- Inek 5 can ve 3-4 et, koyun 4 can ve 2-3 et.
+- Terk edilmis yapilar kaldirildi.
+
+Not: Cok oyunculu protokol degisti; 0.21.0 eski surumlerle ayni oyuna giremez. Eski dunyalar acilir, can ve yuvalar yeni duzene cevrilir. 0.21.0 ile acilan dunyayi eski surumle acma.
+
 === Pre-Alpha v0.20.0 ===
 
 Yeni

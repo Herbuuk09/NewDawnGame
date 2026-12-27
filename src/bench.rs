@@ -7,7 +7,7 @@
 //! oncesi/sonrasi sayilar karsilastirilabilir.
 //! `--bench-shot inventory|back|front|settings|outline`: gorsel kontrol icin o gorunum
 //! olcum boyunca acik kalir (FPS sayilari o zaman `world` ile karsilastirilamaz).
-//! `--bench-survival`: yaratici mod kapali (kalpler gorunur), hasar alinmaz.
+//! `--bench-survival`: yaratici mod kapali (can cubugu gorunur), hasar alinmaz.
 //! `--bench-max`: en agir ayarlar tek bayrakla (bkz. paths::BenchArgs::max).
 pub use crate::paths::BenchShot;
 use crate::paths::BenchArgs;
@@ -111,7 +111,7 @@ impl Bench {
         self.args.shot
     }
 
-    /// `--bench-survival`: yaratici mod kapali gorunur (kalpler), hasar alinmaz
+    /// `--bench-survival`: yaratici mod kapali gorunur (can cubugu), hasar alinmaz
     pub fn survival(&self) -> bool {
         self.args.survival
     }

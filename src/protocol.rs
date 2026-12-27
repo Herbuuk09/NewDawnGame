@@ -14,7 +14,7 @@ pub use mob_proto::*;
 /// Protokol degisince artir: eski surumle yeni surum birbirine baglanmaz
 /// (yanlis yorumlanan mesajlar yerine temiz bir "baglanamadi" olur).
 /// (Herkes araziyi kendi uretir: dunya uretimi degisince de artirilmali.)
-pub const PROTOCOL_ID: u64 = 0x4D43_4441_5765; // + demir, sandik, kapi, cam, mesale, isik
+pub const PROTOCOL_ID: u64 = 0x4D43_4441_5766; // + ceset, surunme, 13 yuva, 10 can
 pub const DEFAULT_PORT: u16 = 5000;
 pub const MAX_CLIENTS: usize = 16;
 pub const MAX_NAME_CHARS: usize = 16;
@@ -23,7 +23,7 @@ pub const MAX_CHAT_CHARS: usize = 200;
 pub const MAX_REACH: f32 = 10.0;
 
 /// Tek seferde yere atilabilecek en fazla esya (tum envanter: 35 yuva x 64)
-pub const MAX_DROP_COUNT: u32 = 64 * 35;
+pub const MAX_DROP_COUNT: u32 = 64 * 37;
 /// Esya, atan oyuncunun gozunden en fazla bu kadar uzakta dogabilir
 pub const MAX_DROP_DISTANCE: f32 = 10.0;
 /// Atilan esyanin en fazla hizi (blok / sn); fazlasi kirpilir
@@ -51,12 +51,12 @@ pub const HOST_CLOSED_TEXT: &str = "Host oyunu kapatti";
 /// Kodun kendi esya id'leri (blocks.rs ile ayni; multiplayer/mod.rs derleme aninda kontrol eder)
 pub const ITEM_COAL: u8 = 100;
 pub const ITEM_WOODEN_PICKAXE: u8 = 101;
-pub const ITEM_RAW_MEAT: u8 = 102;
-pub const ITEM_COOKED_MEAT: u8 = 103;
+pub const ITEM_RAW_BEEF: u8 = 102;
+pub const ITEM_COOKED_BEEF: u8 = 103;
 pub const ITEM_WOODEN_AXE: u8 = 104;
 pub const ITEM_WOODEN_SHOVEL: u8 = 105;
 /// Oyunun kendi esyalarinin son numarasi (100..=ITEM_LAST; blocks.rs ile ayni)
-pub const ITEM_LAST: u8 = 113;
+pub const ITEM_LAST: u8 = 115;
 
 /// Bir oyuncunun her karede (20 Hz) yayinlanan durumu.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
@@ -70,6 +70,9 @@ pub struct PlayerStateData {
     pub crouch: bool,
     #[serde(default)]
     pub flying: bool,
+    /// Surunuyor mu (1 blokluk bosluk)
+    #[serde(default)]
+    pub crawl: bool,
     /// Elde tutulan esya id'si (0 = bos el)
     #[serde(default)]
     pub held: u8,
@@ -138,8 +141,8 @@ pub const ATTACK_REACH: f32 = 4.5;
 pub const ATTACK_COOLDOWN_MS: u64 = 500;
 /// Istemci tarafinda vurus araligi (sn): host'un sinirina takilmasin diye biraz uzun
 pub const CLIENT_ATTACK_INTERVAL: f32 = 0.55;
-/// Bir vurusun hasari (kalp)
-pub const PVP_DAMAGE: u8 = 1;
+/// Bir vurusun hasari (can puani)
+pub const PVP_DAMAGE: u8 = 2;
 /// Olumden en fazla bu kadar sn once vuran oyuncu olduren sayilir
 pub const KILL_CREDIT_SECS: u64 = 10;
 
@@ -266,25 +269,10 @@ pub fn clamp_pickup_delay(d: f32) -> f32 {
     }
 }
 
-/// Olumde yere sacilan en fazla yigin (tum envanter yuvalari + eldeki yigin;
-/// oyun tarafinda derleme aninda kontrol edilir: multiplayer/mod.rs)
-pub const MAX_DEATH_STACKS: usize = 35 + 1;
 /// Bir yigindaki en fazla esya (oyunun ve modlarin ust siniri)
 pub const MAX_STACK_COUNT: u32 = 64;
 
-/// Olum yiginlarindan gecerli olanlar (gecerli esya, 1..=MAX_STACK_COUNT
-/// adet). Tek tek suzulur: host'ta olmayan bir mod esyasi yuzunden digerleri
-/// kaybolmaz. En fazla ilk MAX_DEATH_STACKS yigina bakilir.
-pub fn filter_death_stacks(stacks: &[(u8, u32)], valid_item: impl Fn(u8) -> bool) -> Vec<(u8, u32)> {
-    stacks
-        .iter()
-        .take(MAX_DEATH_STACKS)
-        .filter(|(id, count)| valid_item(*id) && (1..=MAX_STACK_COUNT).contains(count))
-        .copied()
-        .collect()
-}
-
-/// Olum esyalarinin sacilacagi yer `at` kabul edilir mi? Olenin son bilinen
+/// Cesedin dusecegi yer `at` kabul edilir mi? Olenin son bilinen
 /// (ayak) konumunun eriminde olmali; bosluga dusulduyse (DEATH_VOID) esyalar
 /// dogus noktasina atilir, o zaman dogus noktasinin yakini da kabul.
 pub fn death_drop_position_ok(cause: u8, at: [f32; 3], sender: Option<[f32; 3]>, spawn: [f32; 3]) -> bool {
@@ -298,34 +286,81 @@ pub fn death_drop_position_ok(cause: u8, at: [f32; 3], sender: Option<[f32; 3]>,
     sender.map_or(false, |p| near([p[0], p[1] + 1.6, p[2]])) || (cause == DEATH_VOID && near(spawn))
 }
 
-/// Olum mesajinin yere sacilacak yiginlari (host ve dedicated sunucu ayni
-/// kurali kullanir). Konum (`at`) gecersizse hicbiri; gecerliyse tek tek
-/// suzulmus yiginlar (bkz. filter_death_stacks).
+/// Olum mesajindaki cesedin icerigi (host ve dedicated sunucu ayni kurali
+/// kullanir). Konum (`at`) gecersizse None: ceset olusmaz. Gecerliyse tek tek
+/// suzulmus yuvalar (host'ta olmayan bir mod esyasi digerlerini goturmez).
 pub fn validate_death_drop(
     cause: u8,
     at: [f32; 3],
-    stacks: &[(u8, u32)],
+    stacks: &[ChestSlot],
     sender: Option<[f32; 3]>,
     spawn: [f32; 3],
     valid_item: impl Fn(u8) -> bool,
-) -> Vec<(u8, u32)> {
-    if stacks.is_empty() || !death_drop_position_ok(cause, at, sender, spawn) {
-        return Vec::new();
-    }
-    filter_death_stacks(stacks, valid_item)
+) -> Option<Vec<ChestSlot>> {
+    death_drop_position_ok(cause, at, sender, spawn).then(|| sanitize_slots(stacks.to_vec(), CORPSE_SLOT_COUNT, valid_item))
 }
 
-/// Olumde `i`. yiginin sacilma hizi (tek oyunculudaki sacilma gibi: yanlara
-/// +-3, yukari 2.5..4). Host / sunucu uretir; sabit sozde rastgele.
-pub fn death_scatter_velocity(i: usize) -> [f32; 3] {
-    let h = |k: u32| {
-        let mut x = (i as u32).wrapping_mul(0x9E37_79B9) ^ k.wrapping_mul(0x85EB_CA6B);
-        x ^= x >> 15;
-        x = x.wrapping_mul(0x2C1B_3C6D);
-        x ^= x >> 12;
-        (x % 10_000) as f32 / 10_000.0
-    };
-    [(h(1) - 0.5) * 6.0, 2.5 + h(2) * 1.5, (h(3) - 0.5) * 6.0]
+// ---------------------------------------------------------------- ceset
+/// Cesedin yuva sayisi: butun envanter + eldeki yigin sigar (10 x 4)
+pub const CORPSE_SLOT_COUNT: usize = 40;
+/// Ceset bu kadar sn sonra iskelet olur (bir oyun gunu, dunya acikken)
+pub const CORPSE_SKELETON_SECS: f32 = 2400.0;
+/// Dunyada en fazla ceset; asilinca once bosaltilmis en eski kaldirilir
+pub const MAX_CORPSES: usize = 256;
+
+/// Olen oyuncudan kalan ceset / iskelet (ag ve kayit bicimi)
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CorpseData {
+    pub id: u64,
+    /// Yerdeki govdenin ortasi
+    pub pos: [f32; 3],
+    pub yaw: f32,
+    pub name: String,
+    pub skin: SkinData,
+    /// Gecen sure (sn, dunya acikken)
+    pub age: f32,
+    pub slots: Vec<ChestSlot>,
+}
+
+/// Yeni ceset numarasi: saatten uretilir, kayitli cesetlerinkiyle cakismaz
+pub fn new_corpse_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| d.as_micros() as u64);
+    now * 1000 + COUNT.fetch_add(1, Ordering::Relaxed) % 1000
+}
+
+/// Agdan / kayittan gelen ceset: bozuk konum None, digerleri duzeltilir
+pub fn sanitize_corpse(c: CorpseData, valid_item: impl Fn(u8) -> bool) -> Option<CorpseData> {
+    if !valid_position(c.pos) {
+        return None;
+    }
+    Some(CorpseData {
+        yaw: if c.yaw.is_finite() { c.yaw } else { 0.0 },
+        name: sanitize_name(&c.name),
+        age: if c.age.is_finite() { c.age.max(0.0) } else { 0.0 },
+        slots: sanitize_slots(c.slots, CORPSE_SLOT_COUNT, valid_item),
+        ..c
+    })
+}
+
+/// Oyuncu cesede erisebilir mi? Yalniz yatay uzaklik: ceset oldugu yerden
+/// duz asagi duser, yuksekligi herkeste kendi dunyasindan bulunur.
+pub fn corpse_in_reach(player: [f32; 3], corpse: [f32; 3]) -> bool {
+    let (dx, dz) = (player[0] - corpse[0], player[2] - corpse[2]);
+    dx * dx + dz * dz <= (MAX_REACH + 1.0) * (MAX_REACH + 1.0)
+}
+
+/// Liste doluysa cikarilacak ceset: bosaltilmis en eski, yoksa en eski.
+/// `empty`: eskiden yeniye, ceset bos mu
+pub fn corpse_to_evict(empty: impl ExactSizeIterator<Item = bool>) -> Option<usize> {
+    if empty.len() < MAX_CORPSES {
+        return None;
+    }
+    let mut empty = empty;
+    Some(empty.position(|e| e).unwrap_or(0))
 }
 
 /// Olum satirini host yazar (isim istemciden gelmez: taklit edilemez).
@@ -384,14 +419,17 @@ pub enum Msg {
     /// Bir oyuncu oyundan ayrildi
     Leave { id: u64 },
     /// Istemci -> sunucu: oldum (cause: DEATH_* kodu). Sunucu System satiri
-    /// yayar ve envanterdeki yiginlari `at`'ta yere sacar (ItemSpawn, esya
-    /// atma sinirina takilmaz). Guvenilir kanaldan TEK mesaj: esyalar kaybolmaz.
+    /// yayar ve `at`'a icinde envanteriyle ceset koyar (Corpse). Guvenilir
+    /// kanaldan TEK mesaj: esyalar kaybolmaz.
     Died {
         cause: u8,
         #[serde(default)]
         at: [f32; 3],
+        /// Govdenin yonu
         #[serde(default)]
-        stacks: Vec<(u8, u32)>,
+        yaw: f32,
+        #[serde(default)]
+        stacks: Vec<ChestSlot>,
         /// DEATH_PVP: olduren oyuncunun numarasi. Sunucu kendi kaydiyla
         /// dogrular (credited_killer); tutmazsa satir "oldu" olur.
         #[serde(default)]
@@ -431,7 +469,7 @@ pub enum Msg {
     /// Istemci -> sunucu: bu oyuncuya vurdum. Sunucu KENDI konum tablosuyla
     /// dogrular (validate_attack) ve hedefe Hurt gonderir.
     Attack { target: u64 },
-    /// Sunucu -> vurulan: `amount` kalp hasar al, `dir` yonunde itil. Hasari
+    /// Sunucu -> vurulan: `amount` puan hasar al, `dir` yonunde itil. Hasari
     /// hedefin oyunu uygular (god modunda yok sayar; istemciye guvenilir).
     Hurt { amount: u8, from: u64, dir: [f32; 3] },
     /// Sunucu -> herkes: PvP acildi / kapandi
@@ -460,6 +498,10 @@ pub enum Msg {
     /// gonderir, sunucu erimi dogrulayip digerlerine dagitir; sunucu yeni
     /// gelene butun sandiklari yollar. Son yazan gecerlidir.
     Chest { pos: (i32, i32, i32), slots: Vec<ChestSlot> },
+    /// Sunucu -> istemciler: yeni ceset (yeni baglanana hepsi)
+    Corpse(CorpseData),
+    /// Cesedin icerigi degisti (sandik gibi: erim dogrulanir, dagitilir)
+    CorpseSlots { id: u64, slots: Vec<ChestSlot> },
 }
 
 /// Sandik yuvasi: (yuva 0..CHEST_SLOTS, esya, adet, asinma)
@@ -471,12 +513,17 @@ pub const BLOCK_CHEST: u8 = 18;
 
 /// Gecerli sandik yuvalari (bilinmeyen esya / fazla adet / tekrar yuva atilir)
 pub fn sanitize_chest(slots: Vec<ChestSlot>, valid_item: impl Fn(u8) -> bool) -> Vec<ChestSlot> {
-    let mut seen = [false; CHEST_SLOT_COUNT];
+    sanitize_slots(slots, CHEST_SLOT_COUNT, valid_item)
+}
+
+/// `len` yuvali bir kutunun gecerli yuvalari
+pub fn sanitize_slots(slots: Vec<ChestSlot>, len: usize, valid_item: impl Fn(u8) -> bool) -> Vec<ChestSlot> {
+    let mut seen = vec![false; len];
     slots
         .into_iter()
         .filter(|&(i, id, n, _)| {
             let i = i as usize;
-            let ok = i < CHEST_SLOT_COUNT && !seen[i] && n >= 1 && n <= 64 && valid_item(id);
+            let ok = i < len && !seen[i] && n >= 1 && n <= 64 && valid_item(id);
             if ok {
                 seen[i] = true;
             }
@@ -492,8 +539,8 @@ pub fn sanitize_facings(list: Vec<(i32, i32, i32, u8)>) -> Vec<(i32, i32, i32, u
 
 /// Bir oyun gunu kac saat (oyundaki daytime::HOURS_PER_DAY ile ayni)
 pub const CLOCK_HOURS_PER_DAY: f32 = 20.0;
-/// Gercek bir saniyede ilerleyen oyun saati (bir gun 60 dakika)
-pub const CLOCK_HOURS_PER_SECOND: f32 = CLOCK_HOURS_PER_DAY / 3600.0;
+/// Gercek bir saniyede ilerleyen oyun saati (bir gun 40 dakika)
+pub const CLOCK_HOURS_PER_SECOND: f32 = CLOCK_HOURS_PER_DAY / 2400.0;
 /// Sunucu saatini bu aralikla (ms) herkese yollar
 pub const TIME_SYNC_INTERVAL_MS: u64 = 1000;
 
@@ -722,11 +769,11 @@ impl RateLimiter {
     pub fn for_deaths(now: Instant) -> Self {
         Self::new(3.0, 0.5, now)
     }
-    /// Olum esyalari (yigin tasiyan Died mesaji): 5 birden, saniyede 1.
+    /// Cesetler (Died mesaji): 5 birden, saniyede 1.
     /// Olunce envanter bosalir; yeniden dogup esya toplayip tekrar olmek
     /// saniyeden uzun surer, bu yuzden normal oyunda esya kaybolmaz. Kotuye
-    /// kullanim siniri: mesaj basina en fazla MAX_DEATH_STACKS yigin, saniyede
-    /// bir mesaj (yerdeki esya kaydi da MAX_WORLD_ITEMS ile sinirli).
+    /// kullanim siniri: mesaj basina en fazla CORPSE_SLOT_COUNT yigin, saniyede
+    /// bir mesaj (cesetler de MAX_CORPSES ile sinirli).
     pub fn for_death_drops(now: Instant) -> Self {
         Self::new(5.0, 1.0, now)
     }
@@ -984,6 +1031,7 @@ mod tests {
     #[test]
     fn player_state_roundtrip_and_defaults() {
         let state = PlayerStateData {
+            crawl: true,
             p: [1.0, 2.0, 3.0],
             yaw: -2.5,
             pitch: 0.75,
@@ -1048,7 +1096,7 @@ mod tests {
         let slots = sanitize_chest(vec![(0, 1, 5, 0), (0, 2, 5, 0), (30, 1, 1, 0), (3, 1, 0, 0), (4, 1, 99, 0), (5, 9, 1, 0), (6, 2, 64, 3)], valid_item_id_any_mod);
         assert_eq!(slots, vec![(0, 1, 5, 0), (6, 2, 64, 3)], "tekrar / sinir disi yuva, 0 / fazla adet, gecersiz esya atilir");
         assert!(valid_item_id_any_mod(ITEM_COAL) && valid_item_id_any_mod(ITEM_WOODEN_PICKAXE));
-        assert!(valid_item_id_any_mod(ITEM_RAW_MEAT) && valid_item_id_any_mod(ITEM_COOKED_MEAT));
+        assert!(valid_item_id_any_mod(ITEM_RAW_BEEF) && valid_item_id_any_mod(ITEM_COOKED_BEEF));
         assert!(!valid_item_id_any_mod(ITEM_LAST + 1) && !valid_item_id_any_mod(149) && !valid_item_id_any_mod(255));
         assert!(valid_item_id_any_mod(150) && valid_item_id_any_mod(40));
         assert!(!valid_item_id_with(150, |_| true, |_| false));
@@ -1123,40 +1171,46 @@ mod tests {
     }
 
     #[test]
+    fn corpse_ids_reach_and_eviction() {
+        let (a, b) = (new_corpse_id(), new_corpse_id());
+        assert!(b > a && a > 1_000_000);
+        assert!(corpse_in_reach([0.0, 90.0, 0.0], [3.0, 20.0, 0.0]), "yukseklik onemsiz");
+        assert!(!corpse_in_reach([0.0, 20.0, 0.0], [20.0, 20.0, 0.0]));
+        assert_eq!(corpse_to_evict(vec![true; 5].into_iter()), None);
+        let mut full = vec![false; MAX_CORPSES];
+        assert_eq!(corpse_to_evict(full.clone().into_iter()), Some(0));
+        full[7] = true;
+        assert_eq!(corpse_to_evict(full.into_iter()), Some(7), "once bosaltilmis olan gider");
+    }
+
+    #[test]
     fn death_drop_validation() {
         let me = Some([0.0, 20.0, 0.0]);
         let spawn = [100.0, 30.0, 100.0];
-        let full: Vec<(u8, u32)> = (0..MAX_DEATH_STACKS).map(|_| (3, MAX_STACK_COUNT)).collect();
-        let kept = |cause, at, stacks: &[(u8, u32)], who| {
+        let full: Vec<ChestSlot> = (0..CORPSE_SLOT_COUNT as u8).map(|i| (i, 3, MAX_STACK_COUNT, 7)).collect();
+        let kept = |cause, at, stacks: &[ChestSlot], who| {
             validate_death_drop(cause, at, stacks, who, spawn, valid_item_id_any_mod)
         };
-        let ok = |cause, at, stacks: &[(u8, u32)], who| !kept(cause, at, stacks, who).is_empty();
-        assert_eq!(kept(DEATH_FALL, [0.0, 21.0, 0.0], &full, me), full, "tum envanter");
-        // Fazla yigin: sadece ilk MAX_DEATH_STACKS islenir
+        let near = [0.0, 21.0, 0.0];
+        assert_eq!(kept(DEATH_FALL, near, &full, me), Some(full.clone()), "tum envanter, asinmasiyla");
+        // Fazla yuva atilir
         let mut too_many = full.clone();
-        too_many.push((5, 1));
-        assert_eq!(kept(DEATH_FALL, [0.0, 21.0, 0.0], &too_many, me), full, "fazla yigin");
+        too_many.push((CORPSE_SLOT_COUNT as u8, 5, 1, 0));
+        assert_eq!(kept(DEATH_FALL, near, &too_many, me), Some(full), "fazla yuva");
         // Gecersiz yiginlar tek tek atlanir, gecerliler kalir
-        let mixed = [(9, 1), (3, 0), (3, MAX_STACK_COUNT + 1), (8, 2), (0, 1)];
-        assert_eq!(kept(DEATH_FALL, [0.0, 21.0, 0.0], &mixed, me), vec![(8, 2)]);
-        assert!(!ok(DEATH_FALL, [0.0, 21.0, 0.0], &[(9, 1)], me), "bilinmeyen esya");
-        assert!(!ok(DEATH_FALL, [50.0, 21.0, 0.0], &[(3, 1)], me), "uzak");
-        assert!(!ok(DEATH_FALL, [0.0, 21.0, 0.0], &[(3, 1)], None), "konumu bilinmeyen");
-        assert!(!ok(DEATH_FALL, [0.0, 21.0, 0.0], &[], me), "bos");
+        let mixed = [(0, 9, 1, 0), (1, 3, 0, 0), (2, 3, MAX_STACK_COUNT + 1, 0), (3, 8, 2, 0), (4, 0, 1, 0)];
+        assert_eq!(kept(DEATH_FALL, near, &mixed, me), Some(vec![(3, 8, 2, 0)]));
+        assert_eq!(kept(DEATH_FALL, near, &[], me), Some(vec![]), "bos envanterden de ceset kalir");
+        let ok = |cause, at, who| kept(cause, at, &[(0, 3, 1, 0)], who).is_some();
+        assert!(!ok(DEATH_FALL, [50.0, 21.0, 0.0], me), "uzak");
+        assert!(!ok(DEATH_FALL, near, None), "konumu bilinmeyen");
         // Bosluk: dogus noktasinin yakini kabul (oyuncu uzakta olsa da); dusmede degil
         let at_spawn = [100.0, 31.0, 100.0];
-        assert!(ok(DEATH_VOID, at_spawn, &[(3, 1)], me));
-        assert!(ok(DEATH_VOID, at_spawn, &[(3, 1)], None));
-        assert!(!ok(DEATH_FALL, at_spawn, &[(3, 1)], me));
-        assert!(!ok(DEATH_VOID, [300.0, 31.0, 100.0], &[(3, 1)], me));
-        assert!(!ok(DEATH_VOID, [f32::NAN, 31.0, 100.0], &[(3, 1)], None));
-        // Sacilma hizi tek oyunculudaki gibi ve sinirli
-        for i in 0..MAX_DEATH_STACKS {
-            let v = death_scatter_velocity(i);
-            assert!(v[0].abs() <= 3.0 && v[2].abs() <= 3.0 && (2.5..=4.0).contains(&v[1]));
-            assert_eq!(clamp_velocity(v), v);
-        }
-        assert_ne!(death_scatter_velocity(0), death_scatter_velocity(1));
+        assert!(ok(DEATH_VOID, at_spawn, me));
+        assert!(ok(DEATH_VOID, at_spawn, None));
+        assert!(!ok(DEATH_FALL, at_spawn, me));
+        assert!(!ok(DEATH_VOID, [300.0, 31.0, 100.0], me));
+        assert!(!ok(DEATH_VOID, [f32::NAN, 31.0, 100.0], None));
         // Eski bicim (sadece cause) de cozulur: esyasiz
         match decode(br#"{"Died":{"cause":1}}"#) {
             Some(Msg::Died { cause: 1, stacks, killer: None, .. }) => assert!(stacks.is_empty()),

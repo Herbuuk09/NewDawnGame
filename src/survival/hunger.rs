@@ -1,10 +1,10 @@
 //! Aclik (tokluk). Tokluk 0..MAX_FOOD; gostergede 5 simge (her simge 2 puan,
-//! yarim simge olur), kalplerin aynisi gibi.
+//! yarim simge olur).
 //!
 //! Yorgunluk (exhaustion) zamanla ve hareketle birikir; her 1.0 yorgunluk 1
-//! tokluk puani yer. Tokluk REGEN_MIN_FOOD ve ustundeyse can dolar (her kalp
-//! REGEN_EXHAUST yorgunluk), 0'da STARVE_SECS'de bir kalp gider.
-use super::{food_value, Inventory};
+//! tokluk puani yer. Tokluk REGEN_MIN_FOOD ve ustundeyse can dolar (her
+//! HEALTH_STEP puan REGEN_EXHAUST yorgunluk), 0'da STARVE_SECS'de HEALTH_STEP puan gider.
+use super::{food_value, Inventory, HEALTH_STEP};
 
 /// Tam tokluk (5 simge x 2 puan)
 pub const MAX_FOOD: i32 = 10;
@@ -18,9 +18,9 @@ pub const SPRINT_EXHAUST_PER_SEC: f32 = 2.0 / 50.0;
 pub const MINING_EXHAUST_PER_SEC: f32 = 0.5 / 50.0;
 /// Her ziplama
 pub const JUMP_EXHAUST: f32 = 0.05;
-/// Yenilenen her kalp (~1 tokluk puani)
+/// Her can yenilenmesi (~1 tokluk puani)
 pub const REGEN_EXHAUST: f32 = 1.0;
-/// Tokluk 0'ken bu kadar sn'de bir kalp gider
+/// Tokluk 0'ken bu kadar sn'de HEALTH_STEP can gider
 pub const STARVE_SECS: f32 = 8.0;
 /// Bir yemegi yeme suresi (sag tus basili)
 pub const EAT_SECS: f32 = 1.2;
@@ -104,7 +104,7 @@ impl Hunger {
         r * crate::tuning::get().hunger_rate
     }
 
-    /// Tokluk azalir; aclik hasarini (kalp) dondurur
+    /// Tokluk azalir; aclik hasarini (can puani) dondurur
     pub fn tick(&mut self, dt: f32, act: Activity) -> i32 {
         let mut amount = Hunger::exhaust_rate(act) * dt.max(0.0);
         if act.jumped {
@@ -118,7 +118,7 @@ impl Hunger {
         self.starve_timer += dt.max(0.0);
         if self.starve_timer >= STARVE_SECS {
             self.starve_timer -= STARVE_SECS;
-            return 1;
+            return HEALTH_STEP;
         }
         0
     }
@@ -157,7 +157,7 @@ impl Hunger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{COOKED_MEAT, RAW_MEAT, STONE};
+    use crate::{COOKED_MUTTON, RAW_BEEF, STONE};
 
     fn run(h: &mut Hunger, secs: f32, act: Activity) -> i32 {
         let mut dmg = 0;
@@ -198,8 +198,8 @@ mod tests {
         let mut h = Hunger::new();
         h.food = 0;
         assert_eq!(run(&mut h, STARVE_SECS - 0.5, Activity::default()), 0);
-        assert_eq!(run(&mut h, 1.0, Activity::default()), 1);
-        assert_eq!(run(&mut h, STARVE_SECS * 3.0, Activity::default()), 3);
+        assert_eq!(run(&mut h, 1.0, Activity::default()), HEALTH_STEP);
+        assert_eq!(run(&mut h, STARVE_SECS * 3.0, Activity::default()), 3 * HEALTH_STEP);
         // Yiyince aclik hasari durur ve sayac sifirlanir
         h.food = 2;
         assert_eq!(run(&mut h, STARVE_SECS * 2.0, Activity::default()), 0);
@@ -209,42 +209,42 @@ mod tests {
     #[test]
     fn eating_adds_food_consumes_one_and_clamps() {
         let mut inv = Inventory::new();
-        inv.slots[8] = Some(crate::survival::Stack::new(COOKED_MEAT, 3));
+        inv.slots[10] = Some(crate::survival::Stack::new(COOKED_MUTTON, 3));
         let mut h = Hunger::new();
         h.food = 2;
         // EAT_SECS dolmadan bitmez (ilk kare yemeyi baslatir)
-        assert!(!h.tick_eating(&mut inv, 8, true, 0.016));
-        assert!(!h.tick_eating(&mut inv, 8, true, EAT_SECS - 0.1));
+        assert!(!h.tick_eating(&mut inv, 10, true, 0.016));
+        assert!(!h.tick_eating(&mut inv, 10, true, EAT_SECS - 0.1));
         assert!(h.eat_progress().unwrap() > 0.8);
-        assert!(h.tick_eating(&mut inv, 8, true, 0.2));
-        assert_eq!(h.food, 8);
-        assert_eq!(inv.slots[8].unwrap().count, 2, "bir tane harcandi");
+        assert!(h.tick_eating(&mut inv, 10, true, 0.2));
+        assert_eq!(h.food, 7);
+        assert_eq!(inv.slots[10].unwrap().count, 2, "bir tane harcandi");
         // Kirpilir
-        assert!(!h.tick_eating(&mut inv, 8, true, 0.0));
-        assert!(h.tick_eating(&mut inv, 8, true, EAT_SECS));
+        assert!(!h.tick_eating(&mut inv, 10, true, 0.0));
+        assert!(h.tick_eating(&mut inv, 10, true, EAT_SECS));
         assert_eq!(h.food, MAX_FOOD);
-        assert_eq!(inv.slots[8].unwrap().count, 1);
+        assert_eq!(inv.slots[10].unwrap().count, 1);
         // Tokken yenmez
-        assert!(!h.tick_eating(&mut inv, 8, true, EAT_SECS * 2.0));
-        assert_eq!(inv.slots[8].unwrap().count, 1);
+        assert!(!h.tick_eating(&mut inv, 10, true, EAT_SECS * 2.0));
+        assert_eq!(inv.slots[10].unwrap().count, 1);
         assert_eq!(h.eating, None);
     }
 
     #[test]
     fn eating_cancels_on_release_slot_change_or_non_food() {
         let mut inv = Inventory::new();
-        inv.slots[8] = Some(crate::survival::Stack::new(RAW_MEAT, 1));
-        inv.slots[9] = Some(crate::survival::Stack::new(RAW_MEAT, 1));
+        inv.slots[10] = Some(crate::survival::Stack::new(RAW_BEEF, 1));
+        inv.slots[11] = Some(crate::survival::Stack::new(RAW_BEEF, 1));
         inv.slots[4] = Some(crate::survival::Stack::new(STONE, 5));
         let mut h = Hunger::new();
         h.food = 1;
-        h.tick_eating(&mut inv, 8, true, 1.0);
+        h.tick_eating(&mut inv, 10, true, 1.0);
         // Birakinca iptal: bastan baslar
-        h.tick_eating(&mut inv, 8, false, 0.1);
+        h.tick_eating(&mut inv, 10, false, 0.1);
         assert_eq!(h.eating, None);
-        assert!(!h.tick_eating(&mut inv, 8, true, 1.0));
+        assert!(!h.tick_eating(&mut inv, 10, true, 1.0));
         // Yuva degisince bastan
-        assert!(!h.tick_eating(&mut inv, 9, true, 0.5));
+        assert!(!h.tick_eating(&mut inv, 11, true, 0.5));
         assert!((h.eat_progress().unwrap() - 0.0).abs() < 1e-6);
         // Yemek olmayan esya
         assert!(!h.tick_eating(&mut inv, 4, true, 5.0));
@@ -253,16 +253,16 @@ mod tests {
         assert!(!h.tick_eating(&mut inv, 2, true, 5.0));
         assert_eq!(h.food, 1);
         // Cig et: +2
-        assert!(!h.tick_eating(&mut inv, 9, true, 0.0));
-        assert!(h.tick_eating(&mut inv, 9, true, EAT_SECS));
+        assert!(!h.tick_eating(&mut inv, 11, true, 0.0));
+        assert!(h.tick_eating(&mut inv, 11, true, EAT_SECS));
         assert_eq!(h.food, 3);
-        assert_eq!(inv.slots[9], None);
+        assert_eq!(inv.slots[11], None);
     }
 
     #[test]
     fn meat_fits_food_group_and_bag() {
         use crate::survival::{item_group, slot_accepts, HOTBAR_GROUPS};
-        for id in [RAW_MEAT, COOKED_MEAT] {
+        for id in [RAW_BEEF, crate::COOKED_BEEF, crate::RAW_MUTTON, COOKED_MUTTON] {
             assert_eq!(item_group(id), 2);
             let (a, b) = HOTBAR_GROUPS[2];
             assert!((a..b).all(|s| slot_accepts(s, id)));
@@ -270,8 +270,8 @@ mod tests {
             assert!(!slot_accepts(4, id), "blok grubuna girmez");
         }
         let mut inv = Inventory::new();
-        assert_eq!(inv.add(RAW_MEAT, 5), 0);
-        let slot = (0..crate::survival::INVENTORY_SLOTS).find(|&s| inv.selected_block(s) == Some(RAW_MEAT));
+        assert_eq!(inv.add(RAW_BEEF, 5), 0);
+        let slot = (0..crate::survival::INVENTORY_SLOTS).find(|&s| inv.selected_block(s) == Some(RAW_BEEF));
         assert!(slot.is_some());
     }
 }

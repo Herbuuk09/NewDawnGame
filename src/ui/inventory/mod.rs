@@ -1,10 +1,10 @@
 //! Envanter ekrani: karakter, tecrube, can / zirh, yetenek agaci, uretim
 //! (ya da firin / yaratici palet), canta ve hizli erisim seridi.
-use super::hud::{draw_heart_box, draw_slot_group, draw_slot_hover, draw_slots_layered};
-use super::icons::{draw_globe_icon, draw_item_glyph, draw_stack_count, draw_stack_icon, HEART_SIZE};
+use super::hud::{draw_health_box, draw_slot_group, draw_slot_hover, draw_slots_layered};
+use super::icons::{draw_globe_icon, draw_item_glyph, draw_stack_count, draw_stack_icon};
 use super::widgets::UI_MUTED;
 use crate::survival::{
-    slot_accepts, xp_level, Chest, CraftGrid, Furnace, Inventory, Recipe, Stack, HOTBAR_SLOTS, INVENTORY_SLOTS,
+    slot_accepts, xp_level, Chest, Corpse, CraftGrid, Furnace, Inventory, Recipe, Stack, HOTBAR_SLOTS, INVENTORY_SLOTS,
     MAX_HEALTH, recipes, SMELT_TIME,
 };
 use crate::character::{draw_character, draw_held_item, head_yaw_for, Look, Pose};
@@ -17,7 +17,7 @@ use std::collections::HashMap;
 mod layout;
 
 use layout::{
-    book_button_rect, chest_slot_pos, grid_output_pos, grid_slot_pos, CHEST_BOX,
+    book_button_rect, chest_slot_pos, corpse_slot_pos, CORPSE_SLOT, grid_output_pos, grid_slot_pos, CHEST_BOX,
     box_origin, furnace_slot_pos, inventory_hotbar_x, inventory_origin, inventory_slot_pos,
     palette, palette_slot_pos, recipe_pos, scroll_panel, sort_button_rect, visible, BAG_BOX,
     CRAFT_BOX, INV_H, INV_LEFT_W, INV_SLOT, INV_STRIP_H, INV_W, PALETTE_COLS, PALETTE_ROWS,
@@ -42,32 +42,36 @@ fn draw_inner_box(x: f32, y: f32, w: f32, h: f32) {
 
 /// Canta / palet / firin yuvasi (2 px cerceve yuvanin disinda)
 fn draw_slot_box(sx: f32, sy: f32, hovered: bool) {
-    if !theme::draw_skin("slot", sx - 2.0, sy - 2.0, INV_SLOT + 4.0, INV_SLOT + 4.0) {
+    draw_slot_box_sized(sx, sy, INV_SLOT, hovered);
+}
+
+fn draw_slot_box_sized(sx: f32, sy: f32, size: f32, hovered: bool) {
+    if !theme::draw_skin("slot", sx - 2.0, sy - 2.0, size + 4.0, size + 4.0) {
         draw_rectangle(
             sx - 2.0,
             sy - 2.0,
-            INV_SLOT + 4.0,
-            INV_SLOT + 4.0,
+            size + 4.0,
+            size + 4.0,
             theme::MAROON,
         );
         draw_rectangle(
             sx,
             sy,
-            INV_SLOT,
-            INV_SLOT,
+            size,
+            size,
             Color::new(0.30, 0.20, 0.18, 0.9),
         );
         draw_rectangle_lines(
             sx,
             sy,
-            INV_SLOT,
-            INV_SLOT,
+            size,
+            size,
             1.0,
             Color::new(0.75, 0.50, 0.32, 0.6),
         );
     }
     if hovered {
-        draw_slot_hover(sx, sy, INV_SLOT);
+        draw_slot_hover(sx, sy, size);
     }
 }
 
@@ -332,20 +336,8 @@ fn draw_left_column(
     // ---- Can ve zirh ----
     let hy = y + 288.0;
     draw_inner_box(lx, hy, lw, 76.0);
-    // Her can bir kalp (yarim kalp yok); kalpler yazinin soluna sigar
-    let heart_box = HEART_SIZE + 3.0;
-    let step = 21.0f32.min((112.0 - heart_box) / (MAX_HEALTH - 1).max(1) as f32);
-    for i in 0..MAX_HEALTH {
-        let hx = lx + 10.5 + i as f32 * step;
-        let full = !stats.survival || stats.hp > i;
-        draw_heart_box(hx, hy + 10.5, heart_box, full, false);
-    }
-    let hp_text = if stats.survival {
-        format!("{}/{}", stats.hp, MAX_HEALTH)
-    } else {
-        "Sonsuz".to_string()
-    };
-    theme::shadow_text(&hp_text, lx + 124.0, hy + 27.0, 18.0, WHITE);
+    let (hp, text) = if stats.survival { (stats.hp, None) } else { (MAX_HEALTH, Some("Sonsuz")) };
+    draw_health_box(lx + 10.0, hy + 10.0, lw - 20.0, 24.0, hp, false, text);
     for i in 0..5 {
         let full = stats.armor >= (i + 1) * 2;
         draw_armor_icon(lx + 13.0 + i as f32 * 21.0, hy + 44.0, full);
@@ -520,6 +512,7 @@ pub fn draw_inventory(
     furnace: Option<&Furnace>,
     grid: Option<&CraftGrid>,
     chest: Option<&Chest>,
+    corpse: Option<&Corpse>,
     stats: PlayerStats,
     dragging: &[usize],
     textures: &HashMap<(u8, u8), Texture2D>,
@@ -550,8 +543,9 @@ pub fn draw_inventory(
         mouse,
     );
 
-    if panel == InventoryPanel::Chest {
-        // Sandik: uretim kutusu ve baslik yerine genis kutu
+    let chest = chest.or(corpse.map(|c| &c.chest));
+    if matches!(panel, InventoryPanel::Chest | InventoryPanel::Corpse) {
+        // Sandik / ceset: uretim kutusu ve baslik yerine genis kutu
         let (cbx, cby) = box_origin(CHEST_BOX);
         draw_inner_box(cbx, cby, CHEST_BOX.2, CHEST_BOX.3);
     } else {
@@ -633,6 +627,29 @@ pub fn draw_inventory(
                 &slots,
                 INV_SLOT,
                 |k, sx, sy| draw_slot_box(sx, sy, matches!(hover, Some(InventoryTarget::Chest(h)) if h as usize == k)),
+                |_, _, _| {},
+            );
+        }
+        InventoryPanel::Corpse => {
+            let (cx, cy) = box_origin(CHEST_BOX);
+            let title = if corpse.is_some_and(|c| c.is_skeleton()) { "İskelet" } else { "Ceset" };
+            theme::shadow_text(title, cx + 14.0, cy + 29.0, 22.0, theme::GOLD);
+            if let Some(c) = corpse {
+                theme::shadow_text(&c.name, cx + 26.0 + theme::text_width(title, 22.0), cy + 29.0, 18.0, UI_MUTED);
+            }
+            let slots: Vec<(f32, f32, Option<Stack>)> = (0..crate::protocol::CORPSE_SLOT_COUNT)
+                .map(|i| {
+                    let (sx, sy) = corpse_slot_pos(i);
+                    (sx, sy, chest.and_then(|c| c.slots.get(i).copied().flatten()))
+                })
+                .collect();
+            draw_slots_layered(
+                &slots,
+                CORPSE_SLOT,
+                |k, sx, sy| {
+                    let hovered = matches!(hover, Some(InventoryTarget::Chest(h)) if h as usize == k);
+                    draw_slot_box_sized(sx, sy, CORPSE_SLOT, hovered)
+                },
                 |_, _, _| {},
             );
         }

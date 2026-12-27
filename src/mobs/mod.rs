@@ -47,8 +47,8 @@ pub enum MobKind {
 impl MobKind {
     pub fn max_hp(self) -> i32 {
         let base = match self {
-            MobKind::Cow => 4,
-            MobKind::Sheep => 3,
+            MobKind::Cow => 5,
+            MobKind::Sheep => 4,
             MobKind::Custom(_) => 4,
         };
         // Oyun degerlerindeki can carpani
@@ -72,11 +72,19 @@ impl MobKind {
         }
     }
 
+    /// Oldugunde dusen etin turu
+    pub fn meat(self) -> u8 {
+        match self {
+            MobKind::Sheep => crate::RAW_MUTTON,
+            _ => crate::RAW_BEEF,
+        }
+    }
+
     /// Oldugunde dusen cig et: (en az, en fazla)
     pub fn meat_range(self) -> (u32, u32) {
         match self {
-            MobKind::Cow => (1, 3),
-            MobKind::Sheep => (1, 2),
+            MobKind::Cow => (3, 4),
+            MobKind::Sheep => (2, 3),
             MobKind::Custom(_) => (1, 1),
         }
     }

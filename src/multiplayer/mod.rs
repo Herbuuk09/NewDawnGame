@@ -59,7 +59,7 @@ pub enum NetEvent {
     PickupGranted { eid: u64, id: u8, count: u32 },
     /// Istemci: host kapandi / atildin / host 5 sn sustu. Sonraki tick Err doner.
     Disconnected { reason: String },
-    /// Bir oyuncu bize vurdu (host dogruladi): `amount` kalp hasar, `dir` yonunde itilme
+    /// Bir oyuncu bize vurdu (host dogruladi): `amount` can puani hasar, `dir` yonunde itilme
     Hurt { amount: u8, from: u64, dir: [f32; 3] },
     /// Host PvP'yi acti / kapadi
     Pvp { on: bool },
@@ -75,6 +75,10 @@ pub enum NetEvent {
     Facing(Vec<(i32, i32, i32, u8)>),
     /// Sandigin icerigi (dogrulanmis): yerel kopyanin yerine gecer
     Chest { pos: (i32, i32, i32), slots: Vec<crate::protocol::ChestSlot> },
+    /// Yeni ceset (dogrulanmis; kendi olumumuz dahil)
+    Corpse(CorpseData),
+    /// Cesedin icerigi degisti (dogrulanmis)
+    CorpseSlots { id: u64, slots: Vec<ChestSlot> },
     /// Istemci: sunucunun oyun saati (dogrulanmis). Yerel saat buna esitlenir.
     Time { hour: f32, day: u32 },
 }
@@ -125,12 +129,12 @@ fn is_ignorable_network_error(message: &str) -> bool {
 const _: () = assert!(WORLD_HEIGHT == crate::blocks::CH);
 const _: () = assert!(ITEM_COAL == crate::blocks::COAL);
 const _: () = assert!(ITEM_WOODEN_PICKAXE == crate::blocks::WOODEN_PICKAXE);
-const _: () = assert!(ITEM_RAW_MEAT == crate::blocks::RAW_MEAT);
-const _: () = assert!(ITEM_COOKED_MEAT == crate::blocks::COOKED_MEAT);
+const _: () = assert!(ITEM_RAW_BEEF == crate::blocks::RAW_BEEF);
+const _: () = assert!(ITEM_COOKED_BEEF == crate::blocks::COOKED_BEEF);
 const _: () = assert!(ITEM_WOODEN_AXE == crate::blocks::WOODEN_AXE);
 const _: () = assert!(ITEM_WOODEN_SHOVEL == crate::blocks::WOODEN_SHOVEL);
-const _: () = assert!(ITEM_LAST == crate::blocks::IRON_SHOVEL);
-const _: () = assert!(MAX_DEATH_STACKS == crate::survival::INVENTORY_SLOTS + 1);
+const _: () = assert!(ITEM_LAST == crate::blocks::COOKED_MUTTON);
+const _: () = assert!(CORPSE_SLOT_COUNT > crate::survival::INVENTORY_SLOTS);
 const _: () = assert!(MAX_STACK_COUNT == crate::survival::STACK_SIZE);
 
 /// Oyunda gercekten var olan blok mu? (mod bloklari sadece kayitliysa)
@@ -206,6 +210,7 @@ impl MultiplayerSession {
                 items: ItemRegistry::new(),
                 drop_limits: HashMap::new(),
                 death_limits: HashMap::new(),
+                corpse_at: HashMap::new(),
                 death_drop_limits: HashMap::new(),
                 dead: HashMap::new(),
                 gods: HashMap::new(),
@@ -535,6 +540,30 @@ impl MultiplayerSession {
         }
     }
 
+    /// Degistirdigin cesedin icerigi (herkese)
+    pub fn send_corpse_slots(&mut self, id: u64, slots: Vec<ChestSlot>) {
+        let msg = Msg::CorpseSlots { id, slots };
+        if let Some(state) = self.client.as_mut() {
+            state.send_reliable(&msg);
+        } else if let Some(host) = self.host.as_mut() {
+            host.broadcast_reliable(None, &msg);
+        }
+    }
+
+    /// Host: kayitli dunyadaki ceset (istemcilerin erisimi buna gore olculur)
+    pub fn register_corpse(&mut self, id: u64, pos: [f32; 3]) {
+        if let Some(host) = self.host.as_mut() {
+            host.corpse_at.insert(id, pos);
+        }
+    }
+
+    /// Host: yeni gelen oyuncuya bir ceset
+    pub fn send_corpse_to(&mut self, client: u64, corpse: CorpseData) {
+        if let Some(host) = self.host.as_mut() {
+            host.send_reliable(client, encode(&Msg::Corpse(corpse)));
+        }
+    }
+
     /// Host: yeni gelen oyuncuya bir sandigin icerigi
     pub fn send_chest_to(&mut self, id: u64, pos: (i32, i32, i32), slots: Vec<crate::protocol::ChestSlot>) {
         if let Some(host) = self.host.as_mut() {
@@ -609,20 +638,20 @@ impl MultiplayerSession {
     }
 
     /// Oldum. Satiri her zaman host yazar ve HERKESE (sana da) System olarak
-    /// gelir: kendin ayrica sohbete yazma. `stacks`: envanterin tamami (yerde
-    /// `at`'ta sacilir; esyalar herkese, sana da, ItemSpawn olarak gelir).
+    /// gelir: kendin ayrica sohbete yazma. `stacks`: envanterin tamami
+    /// (`at`'taki cesedin icinde; herkese, sana da, Corpse olarak gelir).
     /// Tek guvenilir mesaj: esya atma siniri ve paket sirasi esya kaybettirmez.
-    pub fn send_died(&mut self, cause: crate::survival::DeathCause, at: [f32; 3], stacks: Vec<(u8, u32)>) {
+    pub fn send_died(&mut self, cause: crate::survival::DeathCause, at: [f32; 3], yaw: f32, stacks: Vec<ChestSlot>) {
         let killer = cause.killer();
         let cause = cause.wire();
         if let Some(c) = self.client.as_mut() {
-            c.send_reliable(&Msg::Died { cause, at, stacks, killer });
+            c.send_reliable(&Msg::Died { cause, at, yaw, stacks, killer });
         } else if let Some(host) = self.host.as_mut() {
             if !host.closed {
                 // Host'un kendisi: konum kontrolu yok, yiginlar yine dogrulanir
                 if valid_position(at) {
-                    let valid = filter_death_stacks(&stacks, known_item);
-                    host.spawn_death_stacks(at, &valid);
+                    let slots = sanitize_slots(stacks, CORPSE_SLOT_COUNT, known_item);
+                    host.spawn_corpse(HOST_ID, at, yaw, slots);
                 }
                 if let Some(me) = host.own_state.as_mut() {
                     me.dead = true;

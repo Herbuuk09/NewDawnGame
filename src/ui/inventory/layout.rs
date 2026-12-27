@@ -53,7 +53,7 @@ pub(super) fn inventory_hotbar_x(slot: usize) -> f32 {
         + g as f32 * HOTBAR_GROUP_GAP
 }
 
-/// Envanter yuvasinin ekrandaki sol ust kosesi (0..11 hizli erisim, 11..35 canta)
+/// Envanter yuvasinin ekrandaki sol ust kosesi (0..13 hizli erisim, 13..37 canta)
 pub(super) fn inventory_slot_pos(slot: usize) -> (f32, f32) {
     let (_, y) = inventory_origin();
     if slot < HOTBAR_SLOTS {
@@ -186,6 +186,18 @@ pub(super) fn chest_slot_pos(i: usize) -> (f32, f32) {
     (gx + (i % CHEST_COLS) as f32 * INV_STEP, by + 48.0 + (i / CHEST_COLS) as f32 * INV_STEP)
 }
 
+const CORPSE_COLS: usize = 10;
+/// Ceset yuvalari 40 tane: sandiginkinden kucuk
+pub(super) const CORPSE_SLOT: f32 = 44.0;
+
+/// Ceset yuvasi (sandik kutusunda, 10 x 4)
+pub(super) fn corpse_slot_pos(i: usize) -> (f32, f32) {
+    const STEP: f32 = CORPSE_SLOT + 5.0;
+    let (bx, by) = box_origin(CHEST_BOX);
+    let gx = bx + (CHEST_BOX.2 - (CORPSE_COLS as f32 * STEP - 5.0)) / 2.0;
+    (gx + (i % CORPSE_COLS) as f32 * STEP, by + 44.0 + (i / CORPSE_COLS) as f32 * STEP)
+}
+
 /// Firin yuvalari: 0 = pisecek esya, 1 = yakit, 2 = cikti
 pub(super) fn furnace_slot_pos(k: u8) -> (f32, f32) {
     let (bx, by) = box_origin(CRAFT_BOX);
@@ -210,7 +222,7 @@ pub enum InventoryTarget {
     GridOutput,
     /// Tarif kitabi / izgara gecisi
     Book,
-    /// Sandik yuvasi
+    /// Sandik / ceset yuvasi
     Chest(u8),
 }
 
@@ -227,6 +239,8 @@ pub enum InventoryPanel {
     Furnace,
     /// Acik sandik
     Chest,
+    /// Acik ceset / iskelet
+    Corpse,
 }
 
 impl InventoryPanel {
@@ -310,6 +324,14 @@ pub fn inventory_target_at(mouse: Vec2, panel: InventoryPanel) -> Option<Invento
         InventoryPanel::Chest => {
             for i in 0..crate::survival::CHEST_SLOTS {
                 if inside(chest_slot_pos(i)) {
+                    return Some(InventoryTarget::Chest(i as u8));
+                }
+            }
+        }
+        InventoryPanel::Corpse => {
+            for i in 0..crate::protocol::CORPSE_SLOT_COUNT {
+                let (sx, sy) = corpse_slot_pos(i);
+                if hit(mouse, sx, sy, CORPSE_SLOT, CORPSE_SLOT) {
                     return Some(InventoryTarget::Chest(i as u8));
                 }
             }

@@ -21,6 +21,8 @@ pub(super) struct HostState {
     /// degisiklikleri de AYNI kuyruga girer ki eski chunk verisi yenisini ezmesin.
     pub(super) queues: HashMap<u64, VecDeque<Vec<u8>>>,
     pub(super) items: ItemRegistry,
+    /// Cesetlerin yeri (icerik istegi dogrulamasi)
+    pub(super) corpse_at: HashMap<u64, [f32; 3]>,
     pub(super) drop_limits: HashMap<u64, RateLimiter>,
     pub(super) death_limits: HashMap<u64, RateLimiter>,
     /// Olum esyasi tasiyan Died mesajlari (satir sinirindan ayri, comert)
@@ -219,11 +221,22 @@ impl HostState {
         }
     }
 
-    /// Dogrulanmis olum yiginlarini `at`'ta sacar (herkese ItemSpawn)
-    pub(super) fn spawn_death_stacks(&mut self, at: [f32; 3], stacks: &[(u8, u32)]) {
-        for (i, &(id, count)) in stacks.iter().enumerate() {
-            self.spawn_item(id, count, at, death_scatter_velocity(i), MIN_PICKUP_DELAY);
-        }
+    /// Olenin cesedi (dogrulanmis icerikle): herkese, host'un kendisine de.
+    /// Ad ve gorunum istemciden degil host'un tablosundan.
+    pub(super) fn spawn_corpse(&mut self, victim: u64, at: [f32; 3], yaw: f32, slots: Vec<ChestSlot>) {
+        let skin = if victim == HOST_ID { self.host_skin } else { self.skins.get(&victim).copied().unwrap_or_default() };
+        let corpse = CorpseData {
+            id: new_corpse_id(),
+            pos: at,
+            yaw: if yaw.is_finite() { yaw } else { 0.0 },
+            name: self.name_of(victim),
+            skin,
+            age: 0.0,
+            slots,
+        };
+        self.corpse_at.insert(corpse.id, at);
+        self.broadcast_reliable(None, &Msg::Corpse(corpse.clone()));
+        self.local_events.push(NetEvent::Corpse(corpse));
     }
 
     /// Kapanis / atma: Disconnect'i hem guvenilir hem 3 kez guvenilmez kanaldan
@@ -292,6 +305,17 @@ impl HostState {
                 self.local_events.push(NetEvent::Chest { pos, slots: slots.clone() });
                 self.broadcast_reliable(Some(sender), &Msg::Chest { pos, slots });
             }
+            Msg::CorpseSlots { id, slots } => {
+                let near = match (self.positions.get(&sender), self.corpse_at.get(&id)) {
+                    (Some(p), Some(c)) => corpse_in_reach(*p, *c),
+                    _ => false,
+                };
+                if near {
+                    let slots = sanitize_slots(slots, CORPSE_SLOT_COUNT, known_item);
+                    self.local_events.push(NetEvent::CorpseSlots { id, slots: slots.clone() });
+                    self.broadcast_reliable(Some(sender), &Msg::CorpseSlots { id, slots });
+                }
+            }
             Msg::Facing(list) => {
                 let Some(p) = self.positions.get(&sender).copied() else {
                     return;
@@ -353,22 +377,17 @@ impl HostState {
                     .push(NetEvent::PlayerSkin { id: sender, skin });
                 self.broadcast_reliable(Some(sender), &Msg::Skin { id: sender, skin });
             }
-            Msg::Died { cause, at, stacks, killer } => {
+            Msg::Died { cause, at, yaw, stacks, killer } => {
                 // Olu sayilir (durum gelmeden de vurulamaz)
                 self.dead.insert(sender, true);
-                // Olum esyalari once (kendi comert siniri var, esya atma
-                // sinirina takilmaz); satir sinirlansa da esyalar dogar
+                // Ceset once (kendi comert siniri var); satir sinirlansa da dogar
                 let now = Instant::now();
                 let sender_pos = self.positions.get(&sender).copied();
-                let valid = validate_death_drop(cause, at, &stacks, sender_pos, self.spawn, known_item);
-                if !valid.is_empty()
-                    && self
-                        .death_drop_limits
-                        .entry(sender)
-                        .or_insert_with(|| RateLimiter::for_death_drops(now))
-                        .allow(now)
-                {
-                    self.spawn_death_stacks(at, &valid);
+                let limit = self.death_drop_limits.entry(sender).or_insert_with(|| RateLimiter::for_death_drops(now));
+                if let Some(slots) = validate_death_drop(cause, at, &stacks, sender_pos, self.spawn, known_item) {
+                    if limit.allow(now) {
+                        self.spawn_corpse(sender, at, yaw, slots);
+                    }
                 }
                 // Olum satiri seli sinirlanir (sadece satir susar)
                 let allowed = self

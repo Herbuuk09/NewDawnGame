@@ -4,30 +4,35 @@ use crate::blocks::*;
 use serde::{Deserialize, Serialize};
 
 mod breath;
+pub mod corpse;
 pub mod crafting;
 pub mod hunger;
 mod inventory;
 mod items;
 
 pub use breath::{Breath, AIR_BUBBLES};
+pub use corpse::{push_corpse, Corpse};
 pub use hunger::{Activity as HungerActivity, Hunger, MAX_FOOD, REGEN_EXHAUST};
 
 pub use inventory::{click_slot, take_output, Inventory, Stack};
 pub use items::DroppedItems;
 
-/// 5 kalp; 1 can = 1 kalp (yarim kalp yok)
-pub const MAX_HEALTH: i32 = 5;
-/// Can yenilenmesi: bu kadar sn'de bir kalp (bos candan dolmasi ~40 sn)
+/// Can puani; can barinda "10/10" yazar
+pub const MAX_HEALTH: i32 = 10;
+/// Bir hasar / yenilenme adimi (puan): aclik, bogulma, dusmede her fazla blok,
+/// oyuncu vurusu ve her can yenilenmesi bu kadardir
+pub const HEALTH_STEP: i32 = 2;
+/// Can yenilenmesi: bu kadar sn'de HEALTH_STEP puan (bos candan dolmasi ~40 sn)
 #[allow(dead_code)] // varsayilan deger; oyunda tuning.rs kullanilir
 pub const REGEN_SECS: f32 = 8.0;
 pub const STACK_SIZE: u32 = 64;
 /// Hizli erisim cubugu: 0..3 alet, 3..8 blok, 8..11 yemek / mesale vb.
-pub const HOTBAR_SLOTS: usize = 11;
-pub const INVENTORY_SLOTS: usize = 35; // 0..11 hizli erisim, 11..35 canta (24 yuva, 8x3)
+pub const HOTBAR_SLOTS: usize = 13;
+pub const INVENTORY_SLOTS: usize = 37; // 0..13 hizli erisim, 13..37 canta (24 yuva, 8x3)
 /// Cubuk gruplari: (baslangic, bitis) yuva araliklari
-pub const HOTBAR_GROUPS: [(usize, usize); 3] = [(0, 3), (3, 8), (8, 11)];
+pub const HOTBAR_GROUPS: [(usize, usize); 3] = [(0, 3), (3, 10), (10, 13)];
 /// Kayittaki envanter yuva duzeni. 1 (eski): 0..9 cubuk, 9..36 ana envanter.
-pub const INVENTORY_LAYOUT: u32 = 2;
+pub const INVENTORY_LAYOUT: u32 = 3;
 
 /// Esyanin hangi cubuk grubuna ait oldugu: 0 alet, 1 blok, 2 diger
 pub fn item_group(id: u8) -> usize {
@@ -47,7 +52,7 @@ pub fn slot_accepts(slot: usize, id: u8) -> bool {
         None => slot < INVENTORY_SLOTS,
     }
 }
-/// 4 bloktan itibaren hasar: floor(mesafe) - 3 kalp (4 blok = 1 kalp)
+/// 4 bloktan itibaren hasar: (floor(mesafe) - 3) x HEALTH_STEP puan
 #[allow(dead_code)] // varsayilan deger; oyunda tuning.rs kullanilir
 pub const SAFE_FALL: f32 = 3.0;
 
@@ -84,7 +89,7 @@ pub fn known_item(id: u8) -> bool {
 
 /// Yere konamayan esya mi (komur, aletler, mod esyalari)?
 pub fn is_tool_or_item(id: u8) -> bool {
-    matches!(id, COAL | RAW_MEAT | COOKED_MEAT | STICK | IRON_INGOT) || is_tool(id) || crate::mods::is_mod_item(id)
+    matches!(id, COAL | RAW_BEEF | COOKED_BEEF | RAW_MUTTON | COOKED_MUTTON | STICK | IRON_INGOT) || is_tool(id) || crate::mods::is_mod_item(id)
 }
 
 /// Alet turu
@@ -166,8 +171,9 @@ pub fn is_placeable(id: u8) -> bool {
 /// Yenebilen esyanin doyurdugu tokluk puani (bkz. Hunger). Yenmezse None.
 pub fn food_value(id: u8) -> Option<i32> {
     match id {
-        RAW_MEAT => Some(2),
-        COOKED_MEAT => Some(6),
+        RAW_BEEF | RAW_MUTTON => Some(2),
+        COOKED_MUTTON => Some(5),
+        COOKED_BEEF => Some(7),
         _ => None,
     }
 }
@@ -268,7 +274,8 @@ pub fn smelt_result(id: u8) -> Option<u8> {
         IRON_ORE => Some(IRON_INGOT),
         COBBLESTONE => Some(STONE),
         SAND => Some(GLASS),
-        RAW_MEAT => Some(COOKED_MEAT),
+        RAW_BEEF => Some(COOKED_BEEF),
+        RAW_MUTTON => Some(COOKED_MUTTON),
         _ => crate::mods::registry().smelt(id),
     }
 }
@@ -398,9 +405,22 @@ impl Default for Chest {
 }
 
 impl Chest {
+    /// `len` yuvali bos kutu (ceset gibi sandiktan buyuk olabilir)
+    pub fn sized(len: usize) -> Chest {
+        Chest { slots: vec![None; len] }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slots.iter().all(|s| s.is_none())
+    }
+
     /// Kayittan / agdan gelen veriyi temizler (bilinmeyen esya, fazla adet)
-    pub fn sanitized(mut self) -> Chest {
-        self.slots.resize(CHEST_SLOTS, None);
+    pub fn sanitized(self) -> Chest {
+        self.sanitized_to(CHEST_SLOTS)
+    }
+
+    fn sanitized_to(mut self, len: usize) -> Chest {
+        self.slots.resize(len, None);
         for s in self.slots.iter_mut() {
             if let Some(st) = s {
                 if !known_item(st.id) || st.count == 0 {
@@ -432,13 +452,17 @@ impl Chest {
 
     /// Ag bicimindan (dogrulanmis yuvalar)
     pub fn from_net(slots: &[crate::protocol::ChestSlot]) -> Chest {
-        let mut c = Chest::default();
+        Self::from_net_sized(slots, CHEST_SLOTS)
+    }
+
+    pub fn from_net_sized(slots: &[crate::protocol::ChestSlot], len: usize) -> Chest {
+        let mut c = Chest::sized(len);
         for &(i, id, count, wear) in slots {
             if let Some(s) = c.slots.get_mut(i as usize) {
                 *s = Some(Stack { id, count, wear });
             }
         }
-        c.sanitized()
+        c.sanitized_to(len)
     }
 
     /// Yigini sandiga koyar (once ayni esyali yiginlar, sonra bos yuvalar);
@@ -465,11 +489,11 @@ impl Chest {
     }
 }
 
-/// Dusme yuksekligine gore hasar (kalp): 4 blok ve fazlasinda floor(mesafe) - 3
+/// Dusme yuksekligine gore hasar (puan): 4 blok ve fazlasinda (floor(mesafe) - 3) x HEALTH_STEP
 pub fn fall_damage(distance: f32) -> i32 {
     let safe = crate::tuning::get().safe_fall.floor();
     if distance.is_finite() && distance >= safe + 1.0 {
-        (distance.floor() - safe) as i32
+        (distance.floor() - safe) as i32 * HEALTH_STEP
     } else {
         0
     }
@@ -574,8 +598,8 @@ impl Health {
         }
     }
 
-    /// Can yavasca dolar (REGEN_SECS'de bir kalp), ama sadece `can_regen`
-    /// iken (tokluk yeterli, bkz. Hunger::can_regen). Bir kalp dolduysa true
+    /// Can yavasca dolar (REGEN_SECS'de HEALTH_STEP), ama sadece `can_regen`
+    /// iken (tokluk yeterli, bkz. Hunger::can_regen). Can dolduysa true
     /// doner: cagiran tokluktan REGEN_EXHAUST duser.
     pub fn tick(&mut self, dt: f32, can_regen: bool) -> bool {
         self.hurt_flash = (self.hurt_flash - dt).max(0.0);
@@ -586,7 +610,7 @@ impl Health {
         self.regen_timer += dt;
         if self.regen_timer >= crate::tuning::get().regen_secs {
             self.regen_timer = 0.0;
-            self.hp = (self.hp + 1).min(MAX_HEALTH);
+            self.hp = (self.hp + HEALTH_STEP).min(MAX_HEALTH);
             return true;
         }
         false
@@ -613,9 +637,9 @@ mod tests {
         assert_eq!(fall_damage(1.3), 0);
         assert_eq!(fall_damage(3.0), 0);
         assert_eq!(fall_damage(3.9), 0);
-        assert_eq!(fall_damage(4.0), 1);
-        assert_eq!(fall_damage(4.9), 1);
-        assert_eq!(fall_damage(5.0), 2);
+        assert_eq!(fall_damage(4.0), 2);
+        assert_eq!(fall_damage(4.9), 2);
+        assert_eq!(fall_damage(5.0), 4);
         assert_eq!(fall_damage(8.0), MAX_HEALTH, "8 blok tam can");
         assert_eq!(fall_damage(f32::NAN), 0);
     }
@@ -749,15 +773,15 @@ mod tests {
     #[test]
     fn health_dies_and_regenerates() {
         let mut h = Health::new();
-        assert_eq!(h.hp, 5); // 5 kalp, 1 can = 1 kalp
-        assert!(!h.damage(3));
-        assert_eq!(h.hp, 2);
+        assert_eq!(h.hp, 10);
+        assert!(!h.damage(6));
+        assert_eq!(h.hp, 4);
         h.tick(REGEN_SECS - 0.5, true);
-        assert_eq!(h.hp, 2);
+        assert_eq!(h.hp, 4);
         h.tick(0.6, true);
-        assert_eq!(h.hp, 3);
+        assert_eq!(h.hp, 6);
         // Bostan doluya ~40 sn (eski 10 puanli sistemle ayni)
-        assert!((REGEN_SECS * MAX_HEALTH as f32 - 40.0).abs() < 0.01);
+        assert!((REGEN_SECS * (MAX_HEALTH / HEALTH_STEP) as f32 - 40.0).abs() < 0.01);
         h.heal(100);
         assert_eq!(h.hp, MAX_HEALTH);
         assert!(h.damage(100));
@@ -767,17 +791,17 @@ mod tests {
         assert_eq!(h.hp, 0, "olu iyilesmez");
     }
 
-    /// Can sadece tokluk REGEN_MIN_FOOD ve ustundeyken dolar; her kalp ~1 puan yer
+    /// Can sadece tokluk REGEN_MIN_FOOD ve ustundeyken dolar; her dolus ~1 puan yer
     #[test]
     fn regen_needs_food_and_costs_food() {
         let mut h = Health::new();
         let mut food = Hunger::new();
-        assert!(!h.damage(3));
+        assert!(!h.damage(6));
         food.food = hunger::REGEN_MIN_FOOD - 1;
         for _ in 0..100 {
             assert!(!h.tick(1.0, food.can_regen()), "tokluk azken can dolmaz");
         }
-        assert_eq!(h.hp, 2);
+        assert_eq!(h.hp, 4);
         food.food = MAX_FOOD;
         let mut regenerated = 0;
         for _ in 0..(REGEN_SECS as i32 * 10) {
@@ -787,9 +811,9 @@ mod tests {
             }
         }
         assert_eq!((h.hp, regenerated), (MAX_HEALTH, 3));
-        assert_eq!(food.food, MAX_FOOD - 3, "her kalp bir tokluk puani");
+        assert_eq!(food.food, MAX_FOOD - 3, "her dolusta bir tokluk puani");
         // Tokluk esige inince yenilenme durur
-        assert!(!h.damage(4));
+        assert!(!h.damage(8));
         let mut n = 0;
         for _ in 0..(REGEN_SECS as i32 * 10) {
             if h.tick(1.0, food.can_regen()) {
@@ -799,7 +823,7 @@ mod tests {
         }
         // 7 -> 6 -> 5: esigin altina inince durur
         assert_eq!(food.food, hunger::REGEN_MIN_FOOD - 1);
-        assert_eq!((n, h.hp), (2, 3));
+        assert_eq!((n, h.hp), (2, 6));
     }
 
     #[test]

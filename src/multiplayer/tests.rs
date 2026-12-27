@@ -33,7 +33,7 @@ fn joins_dedicated_server() {
         }
         if a_world && b_saw_name && !sent {
             a.send_chat("selam");
-            a.send_died(crate::survival::DeathCause::Fall, [0.0; 3], Vec::new());
+            a.send_died(crate::survival::DeathCause::Fall, [0.0; 3], 0.0, Vec::new());
             a.spawn_item(3, 2, [0.0, 31.0, 0.0], [0.0; 3], 0.0);
             sent = true;
         }
@@ -243,6 +243,7 @@ fn replication_matrix() {
 
     // --- PlayerState: her alan iki yone ve istemciden istemciye
     let ali_state = PlayerStateData {
+        crawl: false,
         p: [0.0, 20.0, 0.0],
         yaw: 0.5,
         pitch: -0.25,
@@ -254,6 +255,7 @@ fn replication_matrix() {
         god: true,
     };
     let host_state = PlayerStateData {
+        crawl: false,
         p: [3.0, 21.0, -4.0],
         yaw: -1.0,
         pitch: 0.5,
@@ -287,8 +289,8 @@ fn replication_matrix() {
     net.place_client(1, PlayerStateData { p: [100.0, 20.0, 0.0], ..Default::default() });
 
     // --- Olum: isim host tarafindan, herkese (olen dahil) System olarak
-    net.clients[0].send_died(crate::survival::DeathCause::Void, [0.0; 3], Vec::new());
-    net.host.send_died(crate::survival::DeathCause::Fall, [0.0; 3], Vec::new());
+    net.clients[0].send_died(crate::survival::DeathCause::Void, [0.0; 3], 0.0, Vec::new());
+    net.host.send_died(crate::survival::DeathCause::Fall, [0.0; 3], 0.0, Vec::new());
     net.pump("olum satirlari", |_, _| {}, |net| {
         (0..2).all(|i| {
             net.client_saw(i, |e| matches!(e, NetEvent::System { text } if text == "[Ölüm] Ali boşluğa düştü"))
@@ -397,68 +399,59 @@ fn replication_matrix() {
     assert!(!late_events.iter().any(|e| matches!(e, NetEvent::ItemSpawn { eid: x, .. } if *x == eid || *x == host_eid)));
     assert!(late_events.iter().any(|e| *e == NetEvent::PlayerSkin { id: ali, skin: new_skin }));
 
-    // --- Olum esyalari: tek guvenilir Died mesajinda, esya atma sinirina takilmaz.
+    // --- Cesetler: tek guvenilir Died mesajinda, esya atma sinirina takilmaz.
     // (Olum siniri: oyuncu basina 3 birden; Ali bir kez oldu, Veli hic.)
     use crate::survival::DeathCause;
     let veli_at = [100.0, 21.0, 0.0]; // Veli'nin yani (place_client)
-    let full: Vec<(u8, u32)> = (0..MAX_DEATH_STACKS).map(|_| (4, 64)).collect();
-    net.clients[1].send_died(DeathCause::Fall, veli_at, full);
-    // Bosluk: esyalar host'un dogus noktasina (Ali oradan uzak)
+    let full: Vec<ChestSlot> = (0..CORPSE_SLOT_COUNT as u8).map(|i| (i, 4, 64, 0)).collect();
+    net.clients[1].send_died(DeathCause::Fall, veli_at, 0.5, full.clone());
+    // Bosluk: ceset host'un dogus noktasina (Ali oradan uzak)
     let at_spawn = [1.0, 3.0, 3.0];
-    net.clients[0].send_died(DeathCause::Void, at_spawn, vec![(5, 2), (5, 3)]);
-    // Fazla yigin (sadece ilk MAX_DEATH_STACKS), uzak konum (hicbiri),
-    // bilinmeyen esya karisik (sadece gecerli yigin dogar)
-    let too_many: Vec<(u8, u32)> = (0..MAX_DEATH_STACKS + 1).map(|_| (6, 1)).collect();
-    net.clients[1].send_died(DeathCause::Fall, veli_at, too_many);
-    net.clients[1].send_died(DeathCause::Fall, [0.0, 21.0, 0.0], vec![(7, 1)]);
-    net.clients[0].send_died(DeathCause::Fall, [0.0, 21.0, 0.0], vec![(9, 1), (8, 1)]);
+    net.clients[0].send_died(DeathCause::Void, at_spawn, 0.0, vec![(0, 5, 2, 0)]);
+    // Uzak konum: ceset yok. Bilinmeyen esya karisik: sadece gecerli yigin
+    net.clients[1].send_died(DeathCause::Fall, [0.0, 21.0, 0.0], 0.0, vec![(0, 7, 1, 0)]);
+    net.clients[0].send_died(DeathCause::Fall, [0.0, 21.0, 0.0], 0.0, vec![(0, 9, 1, 0), (1, 8, 1, 0)]);
     let death_lines = |ev: &[NetEvent]| {
         Net::count(ev, |e| matches!(e, NetEvent::System { text } if text.starts_with("[Ölüm]")))
     };
-    // Onceki 2 satir + 5 yeni; satir esyalardan sonra gelir
-    net.pump("olum esyalari", |_, _| {}, |net| {
-        death_lines(&net.host_events) >= 7 && (0..2).all(|i| death_lines(&net.client_events[i]) >= 7)
+    // Onceki 2 satir + 4 yeni; satir cesetten sonra gelir
+    net.pump("cesetler", |_, _| {}, |net| {
+        death_lines(&net.host_events) >= 6 && (0..2).all(|i| death_lines(&net.client_events[i]) >= 6)
     });
-    let all: Vec<&[NetEvent]> = vec![&net.host_events, &net.client_events[0], &net.client_events[1]];
-    for ev in all {
-        assert_eq!(
-            Net::count(ev, |e| matches!(e, NetEvent::ItemSpawn { id: 4, count: 64, pos, .. } if *pos == veli_at)),
-            MAX_DEATH_STACKS,
-            "tum envanter gelmeli"
-        );
-        assert_eq!(
-            Net::count(ev, |e| matches!(e, NetEvent::ItemSpawn { id: 5, pos, .. } if *pos == at_spawn)),
-            2,
-            "bosluk olumu esyalari dogus noktasinda"
-        );
-        assert_eq!(
-            Net::count(ev, |e| matches!(e, NetEvent::ItemSpawn { id: 6, .. })),
-            MAX_DEATH_STACKS,
-            "fazla yigindan sadece ilk MAX_DEATH_STACKS"
-        );
-        assert_eq!(
-            Net::count(ev, |e| matches!(e, NetEvent::ItemSpawn { id: 7 | 9, .. })),
-            0,
-            "gecersiz olum esyasi kabul edildi"
-        );
-        assert_eq!(
-            Net::count(ev, |e| matches!(e, NetEvent::ItemSpawn { id: 8, count: 1, pos, .. } if *pos == [0.0, 21.0, 0.0])),
-            1,
-            "bilinmeyen esya yuzunden gecerli yigin kayboldu"
-        );
+    let corpses = |ev: &[NetEvent]| -> Vec<CorpseData> {
+        ev.iter().filter_map(|e| if let NetEvent::Corpse(c) = e { Some(c.clone()) } else { None }).collect()
+    };
+    let with = |list: &[CorpseData], item: u8| list.iter().find(|c| c.slots.iter().any(|s| s.1 == item)).cloned();
+    let on_host = corpses(&net.host_events);
+    for ev in [&net.client_events[0], &net.client_events[1]] {
+        let got = corpses(ev);
+        let c = with(&got, 4).expect("tum envanter gelmeli");
+        assert_eq!((c.pos, c.yaw, c.name.as_str(), &c.slots), (veli_at, 0.5, "Veli", &full));
+        assert_eq!(with(&got, 5).unwrap().pos, at_spawn, "bosluk olumu dogus noktasinda");
+        assert!(with(&got, 7).is_none(), "uzaktaki ceset kabul edildi");
+        assert_eq!(with(&got, 8).unwrap().slots, vec![(1, 8, 1, 0)], "gecersiz yigin digerini goturmez");
+        for c in got.iter().filter(|c| !c.slots.is_empty()) {
+            assert!(on_host.contains(c), "herkeste ayni numara ve icerik");
+        }
     }
+    // Icerik: cesedin yanindaki Veli alabilir, uzaktaki Ali alamaz
+    let id = with(&on_host, 4).unwrap().id;
+    net.clients[0].send_corpse_slots(id, vec![(0, 6, 9, 0)]);
+    net.clients[1].send_corpse_slots(id, vec![(0, 6, 1, 0)]);
+    let taken = NetEvent::CorpseSlots { id, slots: vec![(0, 6, 1, 0)] };
+    net.pump("ceset icerigi", |_, _| {}, |net| net.host_saw(|e| *e == taken) && net.client_saw(0, |e| *e == taken));
+    assert!(!net.host_saw(|e| matches!(e, NetEvent::CorpseSlots { slots, .. } if slots[0].2 == 9)));
     // Host'un kendi olumu ayni yol
-    net.host.send_died(DeathCause::Other, [3.0, 22.0, -4.0], vec![(3, 10)]);
-    net.pump("host olum esyalari", |_, _| {}, |net| {
-        net.host_saw(|e| matches!(e, NetEvent::ItemSpawn { id: 3, count: 10, .. }))
-            && (0..2).all(|i| net.client_saw(i, |e| matches!(e, NetEvent::ItemSpawn { id: 3, count: 10, .. })))
+    net.host.send_died(DeathCause::Other, [3.0, 22.0, -4.0], 0.0, vec![(0, 3, 10, 0)]);
+    net.pump("host'un cesedi", |_, _| {}, |net| {
+        with(&corpses(&net.host_events), 3).is_some() && (0..2).all(|i| with(&corpses(&net.client_events[i]), 3).is_some())
     });
 }
 
-/// Olum satiri sinirlansa da olum esyalari dogar (esyanin kendi, daha
+/// Olum satiri sinirlansa da ceset dogar (cesedin kendi, daha
 /// comert siniri var)
 #[test]
-fn rate_limited_death_line_still_spawns_items() {
+fn rate_limited_death_line_still_spawns_corpse() {
     let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let mut session =
         MultiplayerSession::host(bind, vec![bind], 1, [0.0, 30.0, 0.0], "Host").unwrap();
@@ -468,13 +461,13 @@ fn rate_limited_death_line_still_spawns_items() {
     for _ in 0..6 {
         host.handle_message(
             sender,
-            Msg::Died { cause: DEATH_FALL, at: [0.0, 21.0, 0.0], stacks: vec![(2, 1)], killer: None },
+            Msg::Died { cause: DEATH_FALL, at: [0.0, 21.0, 0.0], yaw: 0.0, stacks: vec![(0, 2, 1, 0)], killer: None },
         );
     }
     let lines = Net::count(&host.local_events, |e| matches!(e, NetEvent::System { .. }));
-    let items = Net::count(&host.local_events, |e| matches!(e, NetEvent::ItemSpawn { id: 2, .. }));
+    let items = Net::count(&host.local_events, |e| matches!(e, NetEvent::Corpse(_)));
     assert_eq!(lines, 3, "olum satiri seli sinirlanmali");
-    assert_eq!(items, 5, "satir sustugunda esyalar yine dogmali (5 birden)");
+    assert_eq!(items, 5, "satir sustugunda ceset yine dogmali (5 birden)");
 }
 
 #[test]
@@ -661,23 +654,23 @@ fn replication_matrix_pvp() {
     net.clients[0].attack(veli);
     mark(&mut net);
     assert_eq!(hurts(&net.client_events[1], ali), 2);
-    net.clients[1].send_died(DeathCause::Player { killer: ali }, [2.0, 21.0, 0.0], vec![(3, 4)]);
+    net.clients[1].send_died(DeathCause::Player { killer: ali }, [2.0, 21.0, 0.0], 0.0, vec![(0, 3, 4, 0)]);
     let kill = "[Ölüm] Veli, Ali tarafından öldürüldü";
     net.pump("olduren adiyla olum satiri", |_, _| {}, |net| {
         net.host_saw(|e| matches!(e, NetEvent::System { text } if text == kill))
             && (0..2).all(|i| net.client_saw(i, |e| matches!(e, NetEvent::System { text } if text == kill)))
     });
-    // Olum esyalari PvP olumunde de dogar
-    assert!(net.host_saw(|e| matches!(e, NetEvent::ItemSpawn { id: 3, count: 4, .. })));
+    // Ceset PvP olumunde de kalir
+    assert!(net.host_saw(|e| matches!(e, NetEvent::Corpse(c) if c.slots == vec![(0, 3, 4, 0)])));
     // Veli yeniden dogar ve host'u (hic vurmamis) katil gosterir: satir "oldu"
     net.place_client(1, PlayerStateData { swing_seq: 3, ..at(2.0) });
-    net.clients[1].send_died(DeathCause::Player { killer: HOST_ID }, [2.0, 21.0, 0.0], Vec::new());
+    net.clients[1].send_died(DeathCause::Player { killer: HOST_ID }, [2.0, 21.0, 0.0], 0.0, Vec::new());
     net.pump("yalanci katil", |_, _| {}, |net| {
         net.host_saw(|e| matches!(e, NetEvent::System { text } if text == "[Ölüm] Veli öldü"))
     });
     assert!(!net.host_saw(|e| matches!(e, NetEvent::System { text } if text.contains("Serdar tarafından"))));
     // Host'un kendi PvP olumu (Veli az once vurdu): ayni satir bicimi
-    net.host.send_died(DeathCause::Player { killer: veli }, [-1.0, 21.0, 0.0], Vec::new());
+    net.host.send_died(DeathCause::Player { killer: veli }, [-1.0, 21.0, 0.0], 0.0, Vec::new());
     net.pump("host'un PvP olumu", |_, _| {}, |net| {
         (0..2).all(|i| net.client_saw(i, |e| matches!(e, NetEvent::System { text } if text == "[Ölüm] Serdar, Veli tarafından öldürüldü")))
     });

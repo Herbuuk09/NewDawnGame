@@ -116,7 +116,7 @@ pub mod tips {
         "Sola yürür.",
         "Sağa yürür.",
         "Zıplar. Suda yukarı yüzer, uçarken yükselir.",
-        "Eğilir: yavaş yürür ve kenardan düşmezsin. Uçarken alçalır.",
+        "Eğilir: yavaş yürür ve kenardan düşmezsin. C ile birlikte basınca yere yatıp sürünür, yine basınca kalkar. Uçarken alçalır.",
         "İleri giderken basılı tutunca koşar; görüş açısı biraz genişler.",
         "Elindeki eşyadan birini yere atar. Basılı tutunca hızlıca birer birer atar. Ctrl ile basınca yığının tamamını atar.",
         "Baktığın fırını, sandığı ya da çalışma masasını açar; kapıyı açıp kapatır. Açık pencereyi kapatır.",

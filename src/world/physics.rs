@@ -20,10 +20,19 @@ pub fn is_targetable(b: u8) -> bool {
 }
 
 pub fn collides(world: &World, feet: Vec3) -> bool {
+    // Oyuncu boyu ~1.8 blok (2 bloktan biraz kisa)
+    collides_at(world, feet, &[0.05, 0.9, 1.8])
+}
+
+/// Surunen oyuncu: bir blokluk bosluga sigar
+pub fn collides_crawling(world: &World, feet: Vec3) -> bool {
+    collides_at(world, feet, &[0.05, 0.9])
+}
+
+fn collides_at(world: &World, feet: Vec3, heights: &[f32]) -> bool {
     for dx in [-0.3f32, 0.3] {
         for dz in [-0.3f32, 0.3] {
-            // Oyuncu boyu ~1.8 blok (2 bloktan biraz kisa)
-            for dy in [0.05f32, 0.9, 1.8] {
+            for &dy in heights {
                 let c = cell_of(vec3(feet.x + dx, feet.y + dy, feet.z + dz));
                 if is_solid(world.get(c.0, c.1, c.2)) {
                     return true;

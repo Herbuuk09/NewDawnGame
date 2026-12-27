@@ -152,6 +152,8 @@ pub struct Game {
     pub open_furnace: Option<Cell>,
     /// Acik sandik
     pub open_chest: Option<Cell>,
+    /// Acik ceset (numarasi)
+    pub open_corpse: Option<u64>,
     /// Acik calisma masasi (3x3 izgara)
     pub open_table: Option<Cell>,
     /// Uretim izgarasi (envanterde 2x2, masada 3x3); kapaninca bosalir
@@ -209,6 +211,7 @@ impl Game {
             last_pickup: None,
             open_furnace: None,
             open_chest: None,
+            open_corpse: None,
             open_table: None,
             craft_grid: CraftGrid::new(2),
             interact_lock: false,
@@ -329,6 +332,7 @@ impl Game {
     pub fn close_containers(&mut self, mut session: Option<&mut MultiplayerSession>) {
         self.open_furnace = None;
         self.open_chest = None;
+        self.open_corpse = None;
         self.open_table = None;
         let at = self.player.pos + vec3(0.0, 1.2, 0.0);
         for s in self.craft_grid.drain() {
@@ -725,6 +729,7 @@ impl App {
         g.inventory_open = false;
         g.open_furnace = None;
         g.open_chest = None;
+        g.open_corpse = None;
         g.open_table = None;
         g.craft_grid = CraftGrid::new(2);
         g.breaking = None;

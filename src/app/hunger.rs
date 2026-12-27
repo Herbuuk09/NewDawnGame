@@ -69,7 +69,7 @@ mod tests {
     use super::*;
     use crate::survival::hunger::STARVE_SECS;
 
-    /// Tokluk 0'da STARVE_SECS'de bir kalp gider; son kalp oldurur ve olum
+    /// Tokluk 0'da STARVE_SECS'de can gider; sonuncusu oldurur ve olum
     /// bir kez bildirilir
     #[test]
     fn starvation_kills_and_reports_once() {

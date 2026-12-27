@@ -2,7 +2,7 @@
 
 /// Su altinda nefes (sn)
 pub const MAX_AIR: f32 = 10.0;
-/// Nefes bitince bu kadar sn'de bir kalp gider
+/// Nefes bitince bu kadar sn'de HEALTH_STEP can gider
 pub const DROWN_SECS: f32 = 1.0;
 /// Sudan cikinca nefes bu hizla dolar (sn basina sn)
 const REFILL_RATE: f32 = 5.0;
@@ -25,7 +25,7 @@ impl Breath {
         *self = Breath::new();
     }
 
-    /// Bir kare. `underwater`: kafa suda. Bu karede verilecek hasar (kalp).
+    /// Bir kare. `underwater`: kafa suda. Bu karede verilecek hasar (can puani).
     pub fn tick(&mut self, dt: f32, underwater: bool) -> i32 {
         if !underwater {
             self.air = (self.air + dt * REFILL_RATE).min(MAX_AIR);
@@ -39,7 +39,7 @@ impl Breath {
         self.drown_timer -= dt;
         if self.drown_timer <= 0.0 {
             self.drown_timer += DROWN_SECS;
-            return 1;
+            return super::HEALTH_STEP;
         }
         0
     }
@@ -69,13 +69,13 @@ mod tests {
             t += 0.1;
         }
         assert_eq!(damage, 0, "nefes bitmeden hasar yok");
-        // Nefes bitti: 3 sn'de 3 kalp
+        // Nefes bitti: 3 sn'de 3 adim
         let mut t = 0.0;
         while t < 3.0 * DROWN_SECS + 0.15 {
             damage += b.tick(0.1, true);
             t += 0.1;
         }
-        assert_eq!(damage, 3);
+        assert_eq!(damage, 3 * super::super::HEALTH_STEP);
         assert_eq!(b.bubbles(), 0);
         // Sudan cikinca dolar
         for _ in 0..30 {

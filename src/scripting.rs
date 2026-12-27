@@ -187,12 +187,12 @@ fn register_api(engine: &mut Engine) {
     engine.register_fn("god_mode", || with_ctx(|c| c.god));
     engine.register_fn("give", |id: i64, count: i64| {
         if let Some(id) = id_arg(id).filter(|i| givable(*i)) {
-            push(ModAction::Give(id, count.clamp(1, 64 * 35) as u32));
+            push(ModAction::Give(id, count.clamp(1, 64 * crate::survival::INVENTORY_SLOTS as i64) as u32));
         }
     });
     engine.register_fn("give", |name: &str, count: i64| {
         if let Some(id) = resolve(name).filter(|i| givable(*i)) {
-            push(ModAction::Give(id, count.clamp(1, 64 * 35) as u32));
+            push(ModAction::Give(id, count.clamp(1, 64 * crate::survival::INVENTORY_SLOTS as i64) as u32));
         }
     });
     engine.register_fn("teleport", |x: f32, y: f32, z: f32| {
@@ -201,8 +201,8 @@ fn register_api(engine: &mut Engine) {
     engine.register_fn("teleport", |x: i64, y: i64, z: i64| {
         push(ModAction::Teleport(vec3(x as f32, y as f32, z as f32)));
     });
-    // Kalp cinsinden (1 = bir kalp; can 0..MAX_HEALTH = 5)
-    let hearts = |n: i64| n.clamp(0, crate::survival::MAX_HEALTH as i64) as i32;
+    // Eski modlarin olcusu: 1 = HEALTH_STEP (2) can puani; 5 tam can
+    let hearts = |n: i64| n.clamp(0, crate::survival::MAX_HEALTH as i64) as i32 * crate::survival::HEALTH_STEP;
     engine.register_fn("heal", move |n: i64| push(ModAction::Heal(hearts(n))));
     engine.register_fn("damage", move |n: i64| push(ModAction::Damage(hearts(n))));
     engine.register_fn("spawn_item", |x: f32, y: f32, z: f32, name: &str, count: i64| {
@@ -569,7 +569,7 @@ mod tests {
         let (ok, acts) = host.on_command("/gunes_yardim", &v);
         assert!(ok && acts.contains(&ModAction::Say("Su ana kadar kirdigin cevher: 3".into())));
         assert!(host.on_break((5, 10, 5), crate::STONE, &v).is_empty());
-        assert!(host.on_place((1, 1, 1), block, &v).contains(&ModAction::Heal(1)));
+        assert!(host.on_place((1, 1, 1), block, &v).contains(&ModAction::Heal(2)));
         assert!(!host.on_command("/bilinmeyen", &v).0);
         for _ in 0..200 {
             host.on_tick(0.016, &v);

@@ -45,7 +45,7 @@ pub struct BenchArgs {
     pub map: bool,
     /// `--bench-shot <mod>`: olcum boyunca (ekran goruntusu dahil) acik gorunum
     pub shot: BenchShot,
-    /// `--bench-survival`: yaratici mod kapali (kalpler gorunur); hasar yine alinmaz
+    /// `--bench-survival`: yaratici mod kapali (can cubugu gorunur); hasar yine alinmaz
     pub survival: bool,
     /// `--bench-shot outline`: kamera bilinen bir test bloguna yakindan bakar;
     /// hedef cercevesi ve kirma katmani blokla birebir ortusmeli (gorsel kontrol).
@@ -85,6 +85,8 @@ pub enum BenchShot {
     Settings,
     /// Acik sandik (ornek esyalarla)
     Chest,
+    /// Acik iskelet (ornek esyalarla)
+    Corpse,
     /// Poz sayfasi: butun durus, tutus ve hayvan hareketleri gokyuzunde yan
     /// yana; birinci sahis elinde bu esya (`poses` ya da `poses:111`)
     Poses(u8),
@@ -108,6 +110,7 @@ impl BenchShot {
             "front" => Some(BenchShot::Front),
             "settings" => Some(BenchShot::Settings),
             "chest" => Some(BenchShot::Chest),
+            "corpse" => Some(BenchShot::Corpse),
             "table" => Some(BenchShot::Table),
             _ => None,
         }

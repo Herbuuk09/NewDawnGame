@@ -41,15 +41,15 @@ fn cow_and_sheep_die_after_right_hits_and_drop_meat() {
     let mut mobs = Mobs::new();
     let player = vec3(0.0, GROUND, 0.0);
     let cow = mobs.spawn(MobKind::Cow, vec3(3.0, GROUND, 0.0), 0.0);
-    for _ in 0..3 {
+    for _ in 0..4 {
         assert!(mobs.hurt(cow, 1, player, true));
     }
-    assert!(mobs.get(cow).unwrap().alive(), "inek 4 canli");
+    assert!(mobs.get(cow).unwrap().alive(), "inek 5 canli");
     assert_eq!(mobs.get(cow).unwrap().ai, AiState::Flee, "vurulan kacar");
     assert!(mobs.hurt(cow, 1, player, true));
     assert!(!mobs.get(cow).unwrap().alive());
     assert!(!mobs.hurt(cow, 1, player, true), "olen hayvana vurulmaz");
-    // Koyun 3 canli; kazmayla (2 hasar) iki vurus
+    // Koyun 4 canli; kazmayla (2 hasar) iki vurus
     let sheep = mobs.spawn(MobKind::Sheep, vec3(-3.0, GROUND, 0.0), 0.0);
     mobs.hurt(sheep, 2, player, false);
     assert!(mobs.get(sheep).unwrap().alive());
@@ -74,8 +74,8 @@ fn cow_and_sheep_die_after_right_hits_and_drop_meat() {
             assert!(rolls.contains(&n), "{:?} {} hic cikmadi", kind, n);
         }
     }
-    assert_eq!(MobKind::Cow.meat_range(), (1, 3));
-    assert_eq!(MobKind::Sheep.meat_range(), (1, 2));
+    assert_eq!(MobKind::Cow.meat_range(), (3, 4));
+    assert_eq!(MobKind::Sheep.meat_range(), (2, 3));
 }
 
 #[test]

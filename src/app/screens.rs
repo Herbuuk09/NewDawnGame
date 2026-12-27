@@ -253,7 +253,7 @@ impl App {
             // Olcum (--bench-shot inventory): fare konumlanamaz; onizlemenin
             // sag ustune bakiyormus gibi yapilir (fareye bakma etkisi gorunsun)
             let mouse = match &self.bench {
-                Some(b) if matches!(b.shot(), bench::BenchShot::Inventory | bench::BenchShot::Chest | bench::BenchShot::Table) => {
+                Some(b) if matches!(b.shot(), bench::BenchShot::Inventory | bench::BenchShot::Chest | bench::BenchShot::Corpse | bench::BenchShot::Table) => {
                     bench_preview_mouse()
                 }
                 _ => f.mouse,
@@ -273,6 +273,7 @@ impl App {
                 g.open_furnace.and_then(|c| g.world.furnaces.get(&c)),
                 Some(&g.craft_grid),
                 g.open_chest.and_then(|c| g.world.chests.get(&c)),
+                g.open_corpse.and_then(|id| g.world.corpses.iter().find(|c| c.id == id)),
                 PlayerStats {
                     hp: g.health.hp,
                     xp: g.xp,

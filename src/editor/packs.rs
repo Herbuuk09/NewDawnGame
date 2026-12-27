@@ -17,7 +17,7 @@ use crate::resource_packs::{
     safe_join, BlockFiles, PackManifest, UiEntry, DIR_COUNT,
 };
 use crate::{
-    BED, COAL, COAL_BLOCK, COAL_ORE, COOKED_MEAT, DIRT, FURNACE, GRASS, LEAVES, PLANKS, RAW_MEAT, SAND, SNOW, STONE,
+    BED, COAL, COAL_BLOCK, COAL_ORE, COOKED_BEEF, DIRT, FURNACE, GRASS, LEAVES, PLANKS, RAW_BEEF, SAND, SNOW, STONE,
     WATER, WOOD, WOODEN_AXE, WOODEN_PICKAXE, WOODEN_SHOVEL,
 };
 use std::path::{Path, PathBuf};
@@ -447,7 +447,7 @@ impl FlatRef {
 }
 
 /// Oyunun kendi esyalari (blok olmayan)
-const VANILLA_ITEMS: [u8; 14] = [
+const VANILLA_ITEMS: [u8; 16] = [
     COAL,
     crate::STICK,
     crate::IRON_INGOT,
@@ -460,8 +460,10 @@ const VANILLA_ITEMS: [u8; 14] = [
     crate::IRON_PICKAXE,
     crate::IRON_AXE,
     crate::IRON_SHOVEL,
-    RAW_MEAT,
-    COOKED_MEAT,
+    RAW_BEEF,
+    COOKED_BEEF,
+    crate::RAW_MUTTON,
+    crate::COOKED_MUTTON,
 ];
 
 /// Esya simgesinin dosya adi (ui::icons::item_icon_name ile ayni kural)
@@ -471,11 +473,11 @@ fn item_file_key(id: u8) -> Option<String> {
         WOODEN_PICKAXE => return Some("wooden_pickaxe".into()),
         WOODEN_AXE => return Some("wooden_axe".into()),
         WOODEN_SHOVEL => return Some("wooden_shovel".into()),
-        RAW_MEAT => return Some("raw_meat".into()),
+        RAW_BEEF => return Some("raw_meat".into()),
         _ if crate::mods::VANILLA_NAMES.iter().any(|(_, v)| *v == id) && id >= 100 => {
             return crate::mods::VANILLA_NAMES.iter().find(|(_, v)| *v == id).map(|(n, _)| n.to_string());
         }
-        COOKED_MEAT => return Some("cooked_meat".into()),
+        COOKED_BEEF => return Some("cooked_meat".into()),
         _ => {}
     }
     let vanilla = block_key(id);
@@ -542,6 +544,8 @@ pub fn ui_name(key: &str) -> Option<&'static str> {
         "progress_fill" => "Yükleme dolgusu",
         "tooltip" => "İpucu kutusu",
         "crosshair" => "Nişangah",
+        "health_bar" => "Can çubuğu",
+        "health_fill" => "Can dolgusu",
         "heart_full" => "Dolu kalp",
         "heart_empty" => "Boş kalp",
         "heart_full_flash" => "Dolu kalp (hasar)",

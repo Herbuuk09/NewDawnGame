@@ -35,6 +35,9 @@ struct ServerWorld {
     /// Sandiklarin icerigi (konum, yuvalar)
     #[serde(default)]
     chests: Vec<((i32, i32, i32), Vec<protocol::ChestSlot>)>,
+    /// Cesetler, eskiden yeniye
+    #[serde(default)]
+    corpses: Vec<protocol::CorpseData>,
     /// Oyuncular birbirine vurabilir mi (eski dosya: acik)
     #[serde(default = "default_true")]
     pvp: bool,
@@ -50,11 +53,12 @@ fn arg_value(args: &[String], name: &str, default: &str) -> String {
 
 type Chests = HashMap<(i32, i32, i32), Vec<protocol::ChestSlot>>;
 
-fn save_edits(path: &PathBuf, seed: u32, edits: &HashMap<(i32, i32, i32), u8>, chests: &Chests, pvp: bool) {
+fn save_edits(path: &PathBuf, seed: u32, edits: &HashMap<(i32, i32, i32), u8>, chests: &Chests, corpses: &[protocol::CorpseData], pvp: bool) {
     let data = ServerWorld {
         seed,
         edits: edits.iter().map(|(p, id)| (p.0, p.1, p.2, *id)).collect(),
         chests: chests.iter().map(|(p, s)| (*p, s.clone())).collect(),
+        corpses: corpses.to_vec(),
         pvp,
     };
     let bytes = match serde_json::to_vec(&data) {
@@ -166,6 +170,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "off" | "0" | "false" => false,
         _ => saved.as_ref().map_or(true, |w| w.pvp),
     };
+    let mut corpses = saved.as_ref().map(|w| w.corpses.clone()).unwrap_or_default();
     let mut chests: Chests = saved
         .as_ref()
         .map(|w| {
@@ -261,6 +266,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     for (pos, slots) in &chests {
                         send(&mut server, &Msg::Chest { pos: *pos, slots: slots.clone() });
                     }
+                    for c in &corpses {
+                        send(&mut server, &Msg::Corpse(c.clone()));
+                    }
                     for msg in items.spawn_messages() {
                         send(&mut server, &msg);
                     }
@@ -346,6 +354,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         server.broadcast_message_except(sender, DefaultChannel::ReliableOrdered, encode(&Msg::Chest { pos, slots }));
                     }
                 }
+                Some(Msg::CorpseSlots { id, slots }) => {
+                    let Some(c) = corpses.iter_mut().find(|c| c.id == id) else {
+                        continue;
+                    };
+                    if positions.get(&sender).is_some_and(|p| corpse_in_reach(*p, c.pos)) {
+                        c.slots = sanitize_slots(slots, CORPSE_SLOT_COUNT, valid_item_id_any_mod);
+                        dirty = true;
+                        let msg = Msg::CorpseSlots { id, slots: c.slots.clone() };
+                        server.broadcast_message_except(sender, DefaultChannel::ReliableOrdered, encode(&msg));
+                    }
+                }
                 Some(Msg::Facing(list)) => {
                     let ok: Vec<_> = sanitize_facings(list)
                         .into_iter()
@@ -399,25 +418,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                 }
-                Some(Msg::Died { cause, at, stacks, killer }) => {
+                Some(Msg::Died { cause, at, yaw, stacks, killer }) => {
                     let now = Instant::now();
                     dead.insert(sender, true);
-                    // Envanter yere sacilir (oyundaki host ile ayni kural; esya
-                    // atma sinirina takilmaz, kendi comert siniri var). Gecersiz
-                    // yiginlar tek tek atlanir.
+                    // Envanter cesette kalir (oyundaki host ile ayni kural).
+                    // Gecersiz yiginlar tek tek atlanir.
                     let sender_pos = positions.get(&sender).copied();
                     let valid = validate_death_drop(cause, at, &stacks, sender_pos, spawn, valid_item_id_any_mod);
-                    let drops_ok = !valid.is_empty()
-                        && death_drop_limits
-                            .entry(sender)
-                            .or_insert_with(|| RateLimiter::for_death_drops(now))
-                            .allow(now);
-                    if drops_ok {
-                        for (i, &(id, count)) in valid.iter().enumerate() {
-                            spawn_world_item(&mut server, &mut items, id, count, at, death_scatter_velocity(i), MIN_PICKUP_DELAY, now);
+                    let limit = death_drop_limits.entry(sender).or_insert_with(|| RateLimiter::for_death_drops(now));
+                    if let Some(slots) = valid.filter(|_| limit.allow(now)) {
+                        let corpse = CorpseData {
+                            id: new_corpse_id(),
+                            pos: at,
+                            yaw: if yaw.is_finite() { yaw } else { 0.0 },
+                            name: names.get(&sender).cloned().unwrap_or_else(|| "Oyuncu".to_string()),
+                            skin: skins.get(&sender).copied().unwrap_or_default(),
+                            age: 0.0,
+                            slots,
+                        };
+                        if let Some(old) = corpse_to_evict(corpses.iter().map(|c| c.slots.is_empty())) {
+                            corpses.remove(old);
                         }
+                        server.broadcast_message(DefaultChannel::ReliableOrdered, encode(&Msg::Corpse(corpse.clone())));
+                        corpses.push(corpse);
+                        dirty = true;
                     }
-                    // Olum satiri seli sinirlanir (sadece satir susar, esyalar dogdu)
+                    // Olum satiri seli sinirlanir (sadece satir susar, ceset dustu)
                     let limit = death_limits.entry(sender).or_insert_with(|| RateLimiter::for_deaths(now));
                     if !limit.allow(now) {
                         continue;
@@ -512,6 +538,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         advance_clock(&mut hour, &mut day, dt.as_secs_f32());
+        for c in corpses.iter_mut().filter(|c| c.age < CORPSE_SKELETON_SECS) {
+            c.age += dt.as_secs_f32();
+            dirty = true;
+        }
         if last_time_sync.elapsed() >= Duration::from_millis(TIME_SYNC_INTERVAL_MS) {
             last_time_sync = Instant::now();
             server.broadcast_message(DefaultChannel::Unreliable, encode(&Msg::Time { hour, day }));
@@ -523,7 +553,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         transport.send_packets(&mut server);
         if dirty && last_save.elapsed() > Duration::from_secs(30) {
-            save_edits(&world_path, seed, &edits, &chests, pvp);
+            save_edits(&world_path, seed, &edits, &chests, &corpses, pvp);
             last_save = Instant::now();
             dirty = false;
         }
@@ -531,7 +561,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     println!("Kapatılıyor, dünya kaydediliyor...");
-    save_edits(&world_path, seed, &edits, &chests, pvp);
+    save_edits(&world_path, seed, &edits, &chests, &corpses, pvp);
     // Oyunculara hemen haber ver (15 sn zaman asimi beklemesinler): guvenilir
     // kanal + 3 kopya guvenilmez kanal, sonra netcode kapanisi.
     let bye = encode(&Msg::Disconnect { reason: HOST_CLOSED_TEXT.to_string() });

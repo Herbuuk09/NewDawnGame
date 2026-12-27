@@ -181,6 +181,8 @@ pub struct World {
     pub furnaces: FastMap<Cell, survival::Furnace>,
     /// Sandiklarin icerigi (kayitla birlikte; agda Msg::Chest ile eslenir)
     pub chests: FastMap<Cell, survival::Chest>,
+    /// Olen oyuncularin cesetleri, eskiden yeniye (agda Msg::Corpse)
+    pub corpses: Vec<survival::Corpse>,
     /// Safak Saati (0..20), dunya ile birlikte kaydedilir
     pub time_of_day: f32,
     /// Dunyada gecen gun sayisi (1'den baslar)
@@ -269,6 +271,7 @@ impl World {
             changed: true,
             furnaces: FastMap::default(),
             chests: FastMap::default(),
+            corpses: Vec::new(),
             time_of_day: daytime::START_HOUR,
             day: 1,
             uploads: Vec::new(),

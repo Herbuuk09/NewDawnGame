@@ -47,9 +47,9 @@ pub const DOOR_TOP_OPEN: u8 = 24;
 // ---- Esyalar (100 ve ustu): envanterde durur ama yere konamaz
 pub const COAL: u8 = 100;
 pub const WOODEN_PICKAXE: u8 = 101;
-/// Inek / koyun oldurulunce duser; yenir ya da firinda pisirilir
-pub const RAW_MEAT: u8 = 102;
-pub const COOKED_MEAT: u8 = 103;
+/// Inek ve koyunun eti (koyun: 114, 115); yenir ya da firinda pisirilir
+pub const RAW_BEEF: u8 = 102;
+pub const COOKED_BEEF: u8 = 103;
 /// Odun ve tahtayi hizli kirar
 pub const WOODEN_AXE: u8 = 104;
 /// Toprak, cimen, kum ve kari hizli kirar
@@ -63,6 +63,8 @@ pub const STONE_SHOVEL: u8 = 110;
 pub const IRON_PICKAXE: u8 = 111;
 pub const IRON_AXE: u8 = 112;
 pub const IRON_SHOVEL: u8 = 113;
+pub const RAW_MUTTON: u8 = 114;
+pub const COOKED_MUTTON: u8 = 115;
 
 /// Kapi blogu mu (dort hali)
 pub fn is_door(b: u8) -> bool {
@@ -91,7 +93,7 @@ pub fn door_toggled(b: u8) -> u8 {
 }
 
 /// Yaratici modu paletindeki bloklar / esyalar
-pub const HOTBAR: [u8; 33] = [
+pub const HOTBAR: [u8; 35] = [
     GRASS,
     DIRT,
     STONE,
@@ -123,8 +125,10 @@ pub const HOTBAR: [u8; 33] = [
     IRON_PICKAXE,
     IRON_AXE,
     IRON_SHOVEL,
-    RAW_MEAT,
-    COOKED_MEAT,
+    RAW_BEEF,
+    COOKED_BEEF,
+    RAW_MUTTON,
+    COOKED_MUTTON,
 ];
 pub fn face_color(b: u8, ny: i32, var: f32, shade: f32) -> Color {
     let (r, g, bl) = match b {
@@ -161,8 +165,10 @@ pub fn face_color(b: u8, ny: i32, var: f32, shade: f32) -> Color {
         WOODEN_PICKAXE | WOODEN_AXE | WOODEN_SHOVEL => (0.55, 0.38, 0.18),
         STONE_PICKAXE | STONE_AXE | STONE_SHOVEL => (0.55, 0.38, 0.18),
         IRON_PICKAXE | IRON_AXE | IRON_SHOVEL => (0.55, 0.38, 0.18),
-        RAW_MEAT => (0.86, 0.36, 0.38),
-        COOKED_MEAT => (0.55, 0.32, 0.18),
+        RAW_BEEF => (0.80, 0.27, 0.30),
+        COOKED_BEEF => (0.55, 0.32, 0.18),
+        RAW_MUTTON => (0.91, 0.50, 0.50),
+        COOKED_MUTTON => (0.70, 0.46, 0.26),
         _ => match crate::mods::mod_color(b) {
             Some([r, g, bl]) => (r, g, bl),
             None => (1.0, 0.0, 1.0),
@@ -206,8 +212,10 @@ pub fn block_name(b: u8) -> &'static str {
         WOODEN_PICKAXE => "Tahta Kazma",
         WOODEN_AXE => "Tahta Balta",
         WOODEN_SHOVEL => "Tahta Kürek",
-        RAW_MEAT => "Çiğ Et",
-        COOKED_MEAT => "Pişmiş Et",
+        RAW_BEEF => "Çiğ İnek Eti",
+        COOKED_BEEF => "Pişmiş İnek Eti",
+        RAW_MUTTON => "Çiğ Koyun Eti",
+        COOKED_MUTTON => "Pişmiş Koyun Eti",
         _ => crate::mods::mod_name(b).unwrap_or("?"),
     }
 }

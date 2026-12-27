@@ -71,12 +71,12 @@ tuning_fields! {
     gravity = 1.0, "Yerçekimi", "Oyuncunun düşme hızı çarpanı (1 = normal).", 0.1, 3.0, 0.05;
     /// Hasar almadan dusulebilen yukseklik (blok)
     safe_fall = 3.0, "Hasarsız düşme", "Bu kadar bloktan düşünce hasar alınmaz.", 0.0, 50.0, 1.0;
-    /// Bir kalp yenilenme suresi (sn)
-    regen_secs = 8.0, "Can yenilenmesi", "Tok iken bir kalbin yenilenme süresi (saniye).", 1.0, 120.0, 1.0;
+    /// 2 can yenilenme suresi (sn)
+    regen_secs = 8.0, "Can yenilenmesi", "Tok iken 2 canın yenilenme süresi (saniye).", 1.0, 120.0, 1.0;
     /// Acikma hizi carpani
     hunger_rate = 1.0, "Acıkma hızı", "Açlık çubuğunun azalma hızı (0 = hiç acıkmaz).", 0.0, 10.0, 0.1;
     /// Bir oyun gununun gercek suresi (dakika)
-    day_minutes = 60.0, "Gün süresi", "Bir oyun gününün (gece dahil) gerçek süresi (dakika).", 1.0, 600.0, 1.0;
+    day_minutes = 40.0, "Gün süresi", "Bir oyun gününün (gece dahil) gerçek süresi (dakika).", 1.0, 600.0, 1.0;
     /// Hayvan hizi carpani
     mob_speed = 1.0, "Hayvan hızı", "Hayvanların yürüme ve kaçma hızı çarpanı.", 0.1, 5.0, 0.05;
     /// Hayvan cani carpani

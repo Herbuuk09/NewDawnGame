@@ -1,7 +1,7 @@
 // Envanter: yiginlar (Stack), oyuncu envanteri ve yuva tiklama mantigi.
 use super::{
     item_group, known_item, max_stack, slot_accepts, tool_durability, HOTBAR_GROUPS, HOTBAR_SLOTS,
-    INVENTORY_LAYOUT, INVENTORY_SLOTS,
+    INVENTORY_SLOTS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -310,6 +310,27 @@ impl Inventory {
         true
     }
 
+    /// Orta tik: `id` blogu cubuktaysa yalnizca o yuva secilir, esya yerinde
+    /// kalir. Yalnizca cantadaysa secili yuvaya gelir, oradaki esya onun
+    /// yerine gecer (secili yuva blok almiyorsa blok grubuna gelir). Yeni
+    /// secili yuvayi dondurur; envanterde yoksa None.
+    pub fn pick_block(&mut self, id: u8, selected: usize) -> Option<usize> {
+        if self.selected_block(selected) == Some(id) {
+            return Some(selected);
+        }
+        let from = (0..INVENTORY_SLOTS).find(|&i| self.selected_block(i) == Some(id))?;
+        if from < HOTBAR_SLOTS {
+            return Some(from);
+        }
+        let (a, b) = HOTBAR_GROUPS[item_group(id)];
+        let to = if slot_accepts(selected, id) {
+            selected
+        } else {
+            (a..b).find(|&i| self.slots[i].is_none()).unwrap_or(a)
+        };
+        self.swap_with_hotbar(from, to).then_some(to)
+    }
+
     /// Cift tik: eldeki esyadan envanterdeki butun yiginlari ele toplar
     pub fn gather_to_cursor(&mut self) {
         let Some(c) = self.cursor.as_mut() else {
@@ -447,6 +468,8 @@ impl Inventory {
         let mut inv = Inventory::new();
         let mut later = Vec::new();
         for &(i, id, saved_count) in saved {
+            // Duzen 2: blok grubu 5 yuvaydi; sonrakiler iki yuva kayar
+            let i = if layout == 2 && i >= 8 { i + 2 } else { i };
             let stack = Stack::from_saved_count(id, saved_count);
             if stack.count == 0 || !known_item(id) {
                 continue;
@@ -454,7 +477,7 @@ impl Inventory {
             let count = stack.count.min(max_stack(id));
             let wear = if tool_durability(id).is_some() { stack.wear } else { 0 };
             let stack = Stack { id, count, wear };
-            if layout >= INVENTORY_LAYOUT
+            if layout >= 2
                 && i < INVENTORY_SLOTS
                 && slot_accepts(i, id)
                 && inv.slots[i].is_none()
@@ -475,6 +498,7 @@ impl Inventory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::survival::INVENTORY_LAYOUT;
     use crate::{COAL, DIRT, STONE, WOOD, WOODEN_PICKAXE};
 
     fn st(id: u8, count: u32) -> Option<Stack> {
@@ -499,8 +523,8 @@ mod tests {
         assert!(inv.swap_with_hotbar(HOTBAR_SLOTS, 5));
         assert_eq!(inv.slots[5], st(STONE, 6));
         // Kazma alet yuvasina gider; karsilikli yer degistirme kurallara uymali
-        inv.slots[12] = st(WOODEN_PICKAXE, 1);
-        assert!(inv.swap_with_hotbar(12, 0));
+        inv.slots[14] = st(WOODEN_PICKAXE, 1);
+        assert!(inv.swap_with_hotbar(14, 0));
         assert!(!inv.swap_with_hotbar(4, 0), "tas, kazmanin yerine gecemez");
     }
 
@@ -509,39 +533,39 @@ mod tests {
         let mut inv = Inventory::new();
         // Sol surukleme: 10 tasi 3 yuvaya esit bol (3+3+3, 1 elde kalir)
         inv.cursor = st(STONE, 10);
-        inv.distribute(&[11, 12, 13], false);
-        assert_eq!((inv.slots[11], inv.slots[12], inv.slots[13]), (st(STONE, 3), st(STONE, 3), st(STONE, 3)));
+        inv.distribute(&[13, 14, 15], false);
+        assert_eq!((inv.slots[13], inv.slots[14], inv.slots[15]), (st(STONE, 3), st(STONE, 3), st(STONE, 3)));
         assert_eq!(inv.cursor, st(STONE, 1));
         // Sag surukleme: her yuvaya bir tane
         inv.cursor = st(DIRT, 5);
-        inv.distribute(&[14, 15, 11], true);
-        assert_eq!((inv.slots[14], inv.slots[15]), (st(DIRT, 1), st(DIRT, 1)));
-        assert_eq!(inv.slots[11], st(STONE, 3), "baska esyali yuvaya konmaz");
+        inv.distribute(&[16, 17, 13], true);
+        assert_eq!((inv.slots[16], inv.slots[17]), (st(DIRT, 1), st(DIRT, 1)));
+        assert_eq!(inv.slots[13], st(STONE, 3), "baska esyali yuvaya konmaz");
         assert_eq!(inv.cursor, st(DIRT, 3));
         // Cift tik: ayni esyalari ele topla
         inv.gather_to_cursor();
         assert_eq!(inv.cursor, st(DIRT, 5));
-        assert_eq!(inv.slots[14], None);
+        assert_eq!(inv.slots[16], None);
         // Duzenle: dagilmis tas birlesir, ture gore sirali
         inv.cursor = None;
         inv.slots[30] = st(WOODEN_PICKAXE, 1);
         inv.slots[25] = st(COAL, 4);
         inv.sort_bag();
-        assert_eq!(inv.slots[11], st(WOODEN_PICKAXE, 1), "once aletler");
-        assert_eq!(inv.slots[12], st(STONE, 9), "tas yiginlari birlesti");
-        assert_eq!(inv.slots[13], st(COAL, 4));
-        assert!(inv.slots[14..].iter().all(|s| s.is_none()));
+        assert_eq!(inv.slots[13], st(WOODEN_PICKAXE, 1), "once aletler");
+        assert_eq!(inv.slots[14], st(STONE, 9), "tas yiginlari birlesti");
+        assert_eq!(inv.slots[15], st(COAL, 4));
+        assert!(inv.slots[16..].iter().all(|s| s.is_none()));
     }
 
     #[test]
     fn inventory_stacks_and_overflows() {
         let mut inv = Inventory::new();
         assert_eq!(inv.add(DIRT, 100), 0);
-        // Bloklar once blok cubuguna (4..8. yuvalar) gider
+        // Bloklar once blok cubuguna (4..10. yuvalar) gider
         assert_eq!(inv.slots[3], Some(Stack::new(DIRT, 64)));
         assert_eq!(inv.slots[4], Some(Stack::new(DIRT, 36)));
-        // Blok icin yer: 5 blok yuvasi + 24 canta yuvasi
-        assert_eq!(inv.add(DIRT, 64 * 40), 64 * 40 - (64 * 29 - 100));
+        // Blok icin yer: 7 blok yuvasi + 24 canta yuvasi
+        assert_eq!(inv.add(DIRT, 64 * 40), 64 * 40 - (64 * 31 - 100));
         assert!(!inv.can_accept(STONE));
         // Alet ve diger yuvalari bos kaldi; kazma ve komur hala sigar
         assert!(inv.can_accept(WOODEN_PICKAXE) && inv.can_accept(COAL));
@@ -551,11 +575,14 @@ mod tests {
     fn old_38_slot_save_fits_into_24_slot_bag() {
         // 0.4.0 ilk surumu: 38 yuva. 35+ yuvalardaki esyalar bos yere tasinir.
         let (inv, overflow) =
-            Inventory::from_saved(&[(36, STONE, 5), (37, COAL, 2), (11, DIRT, 1)], INVENTORY_LAYOUT);
+            Inventory::from_saved(&[(36, STONE, 5), (37, COAL, 2), (11, DIRT, 1), (8, COAL, 4), (5, WOOD, 6)], 2);
         assert!(overflow.is_empty());
         assert_eq!(inv.count_of(STONE), 5);
-        assert_eq!(inv.count_of(COAL), 2);
-        assert_eq!(inv.slots[11], Some(Stack::new(DIRT, 1)));
+        assert_eq!(inv.count_of(COAL), 6);
+        // Duzen 2 -> 3: canta ve sag grup iki yuva kayar, dizilis korunur
+        assert_eq!(inv.slots[13], Some(Stack::new(DIRT, 1)));
+        assert_eq!(inv.slots[10].map(|s| s.id), Some(COAL));
+        assert_eq!(inv.slots[5], Some(Stack::new(WOOD, 6)));
     }
 
     #[test]
@@ -564,9 +591,9 @@ mod tests {
         inv.add(WOODEN_PICKAXE, 1);
         inv.add(COAL, 5);
         assert_eq!(inv.slots[0].map(|s| s.id), Some(WOODEN_PICKAXE));
-        assert_eq!(inv.slots[8].map(|s| s.id), Some(COAL));
+        assert_eq!(inv.slots[10].map(|s| s.id), Some(COAL));
         // Komur alet yuvasina konamaz
-        inv.click(8, false);
+        inv.click(10, false);
         inv.click(1, false);
         assert_eq!(inv.slots[1], None);
         assert_eq!(inv.cursor.map(|s| s.id), Some(COAL));
@@ -575,7 +602,7 @@ mod tests {
         // Eski kayit duzeni: esyalar gruplarina yeniden yerlesir
         let (old, overflow) = Inventory::from_saved(&[(0, COAL, 3), (1, STONE, 7)], 1);
         assert!(overflow.is_empty());
-        assert_eq!(old.slots[8], Some(Stack::new(COAL, 3)));
+        assert_eq!(old.slots[10], Some(Stack::new(COAL, 3)));
         assert_eq!(old.slots[3], Some(Stack::new(STONE, 7)));
     }
 
@@ -586,13 +613,35 @@ mod tests {
         inv.click(3, true); // yarisini al
         assert_eq!(inv.cursor, Some(Stack::new(STONE, 5)));
         assert_eq!(inv.slots[3].unwrap().count, 5);
-        inv.click(11, true); // tek birak
-        assert_eq!(inv.slots[11], Some(Stack::new(STONE, 1)));
+        inv.click(13, true); // tek birak
+        assert_eq!(inv.slots[13], Some(Stack::new(STONE, 1)));
         inv.click(3, false); // birlestir
         assert_eq!(inv.slots[3].unwrap().count, 9);
         assert_eq!(inv.cursor, None);
-        inv.consume(11);
-        assert_eq!(inv.slots[11], None);
+        inv.consume(13);
+        assert_eq!(inv.slots[13], None);
+    }
+
+    #[test]
+    fn middle_click_brings_block_to_selected_slot() {
+        let mut inv = Inventory::new();
+        inv.slots[4] = st(DIRT, 2);
+        inv.slots[20] = st(STONE, 9);
+        assert_eq!(inv.pick_block(WOOD, 4), None, "envanterde yok");
+        // Cantadan secili yuvaya; oradaki toprak onun yerine
+        assert_eq!(inv.pick_block(STONE, 4), Some(4));
+        assert_eq!((inv.slots[4], inv.slots[20]), (st(STONE, 9), st(DIRT, 2)));
+        assert_eq!(inv.pick_block(STONE, 4), Some(4), "zaten secili");
+        // Alet yuvasi seciliyken: bos blok yuvasina gelir ve o secilir
+        inv.slots[0] = st(WOODEN_PICKAXE, 1);
+        assert_eq!(inv.pick_block(DIRT, 0), Some(3));
+        assert_eq!((inv.slots[3], inv.slots[20]), (st(DIRT, 2), None));
+        // Cubuktaysa sadece secilir
+        assert_eq!(inv.pick_block(STONE, 0), Some(4));
+        assert_eq!(inv.slots[0], st(WOODEN_PICKAXE, 1));
+        // Baska bir blok yuvasi seciliyken de esyalar yer degistirmez
+        assert_eq!(inv.pick_block(STONE, 3), Some(4));
+        assert_eq!((inv.slots[3], inv.slots[4]), (st(DIRT, 2), st(STONE, 9)));
     }
 
     #[test]

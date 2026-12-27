@@ -23,6 +23,27 @@ use std::sync::{Arc, RwLock};
 
 /// Oyunun kendi canlilarinin model adlari (dosya adlari)
 pub const PLAYER_NAME: &str = "player";
+/// Cesetten kalan iskelet: oyuncuyla ayni gruplar
+pub const SKELETON_NAME: &str = "skeleton";
+/// Dosyasi olmayan kurulumlar icin gomulu kopya
+const SKELETON_FILE: &[u8] = include_bytes!("../../assets/models/skeleton.bbmodel");
+/// Oyunun kendi modelleri: diskte 0.20.0 ve oncesinin dagitilan dosyasi
+/// duruyorsa (launcher var olan modele dokunmaz) onun yerine bunlar kullanilir
+const CURRENT_MODELS: [(&str, &[u8]); 3] = [
+    ("player", include_bytes!("../../assets/models/player.bbmodel")),
+    ("cow", include_bytes!("../../assets/models/cow.bbmodel")),
+    ("sheep", include_bytes!("../../assets/models/sheep.bbmodel")),
+];
+/// 0.14.0 - 0.20.0 ile dagitilan model ve dokular: (uzunluk, FNV-1a)
+const OLD_RELEASED: [(usize, u64); 7] = [
+    (10990, 0xb07ec7afa367d4fc), // cow.bbmodel
+    (19037, 0x938d40f9dd604fac), // player.bbmodel
+    (6696, 0x356a7d177ca03afc),  // sheep.bbmodel (0.14 - 0.16)
+    (8471, 0x3c61a793b97d96d5),  // sheep.bbmodel
+    (112, 0x55325dd0d16ac448),   // textures/cow.png
+    (146, 0xbb71eb26db1e2f84),   // textures/player.png
+    (579, 0x416d855e265a2bbe),   // textures/sheep.png
+];
 pub const COW_NAME: &str = "cow";
 pub const SHEEP_NAME: &str = "sheep";
 /// En fazla canli turu (ag numarasi u8: CUSTOM_WIRE_BASE + sira)
@@ -461,6 +482,24 @@ fn is_old_palette(png: &[u8]) -> bool {
     img.bytes == def || img.bytes == old
 }
 
+/// Dosya eski bir surumle dagitildigi gibi mi (oyuncu degistirmemis)
+fn is_old_released(bytes: &[u8]) -> bool {
+    let known = OLD_RELEASED.iter().any(|(n, _)| *n == bytes.len());
+    known && {
+        let hash = bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
+        OLD_RELEASED.contains(&(bytes.len(), hash))
+    }
+}
+
+/// Diskteki eski dagitim dosyasinin yerine gecen guncel model. Oyuncu modeli
+/// ya da textures/ dokusunu degistirdiyse None: onunki kalir.
+fn current_for(path: &std::path::Path, name: &str, bytes: &[u8]) -> Option<&'static [u8]> {
+    let current = CURRENT_MODELS.iter().find(|(n, _)| *n == name)?.1;
+    let texture = path.with_file_name("textures").join(format!("{name}.png"));
+    let own_texture = std::fs::read(texture).is_ok_and(|png| !is_old_released(&png));
+    (is_old_released(bytes) && !own_texture).then_some(current)
+}
+
 /// Model dosyalarini tarar ve okur (dosya adina gore, ayni ad bir kez)
 fn scan(dirs: &[PathBuf]) -> Vec<ModelDef> {
     let mut files: Vec<PathBuf> = dirs
@@ -469,7 +508,8 @@ fn scan(dirs: &[PathBuf]) -> Vec<ModelDef> {
         .flat_map(|rd| rd.flatten().map(|e| e.path()))
         .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("bbmodel")))
         .collect();
-    files.sort();
+    // Iskelet en sonda: canli numaralari (kayittaki sira) kaymasin
+    files.sort_by_key(|p| (stem_of(p) == SKELETON_NAME, p.clone()));
     let mut out: Vec<ModelDef> = Vec::new();
     for path in files {
         let name = stem_of(&path);
@@ -479,6 +519,10 @@ fn scan(dirs: &[PathBuf]) -> Vec<ModelDef> {
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
+        if let Some(m) = current_for(&path, &name, &bytes).and_then(|b| parse(b, &name)) {
+            out.push(m);
+            continue;
+        }
         match parse(&bytes, &name) {
             Some(mut m) => {
                 // textures/ klasorundeki doku gomulu dokunun yerine gecer
@@ -493,6 +537,9 @@ fn scan(dirs: &[PathBuf]) -> Vec<ModelDef> {
             }
             None => eprintln!("Model okunamadi: {}", path.display()),
         }
+    }
+    if !out.iter().any(|m| m.name == SKELETON_NAME) {
+        out.extend(parse(SKELETON_FILE, SKELETON_NAME));
     }
     out
 }
@@ -784,6 +831,15 @@ mod tests {
     }
 
     #[test]
+    fn only_untouched_old_files_are_replaced() {
+        assert!(!is_old_released(&vec![0; 10990]), "ayni boy, baska icerik");
+        for (name, file) in CURRENT_MODELS {
+            assert!(!is_old_released(file) && parse(file, name).is_some(), "{name}");
+            assert!(current_for(std::path::Path::new("yok/x.bbmodel"), name, file).is_none());
+        }
+    }
+
+    #[test]
     fn scan_reads_folder_only_and_deleted_models_are_gone() {
         let dir = std::env::temp_dir().join(format!("nd_models_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -793,12 +849,16 @@ mod tests {
         std::fs::write(dir.join("bozuk.bbmodel"), b"bozuk").unwrap();
         let reg = scan(&[dir.clone()]);
         let names: Vec<&str> = reg.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(names, ["cow", "player"], "bozuk dosya atlanir, gomulu model yok");
+        assert_eq!(names, ["cow", "player", "skeleton"], "bozuk dosya atlanir; yalniz iskelet gomulu, en sonda");
+        // Ceset pozlari iskelette de ayni gruplari bulur
+        for part in ["body", "head", "arm_left", "forearm_right", "leg_left", "shin_right"] {
+            assert!(reg[2].part(part).is_some(), "{part}");
+        }
         assert!(reg[1].tint.is_some(), "oyuncunun renk maskesi");
         assert!(reg[0].tint.is_none());
         // Silinen model gider
         std::fs::remove_file(dir.join("cow.bbmodel")).unwrap();
-        assert_eq!(scan(&[dir.clone()]).iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["player"]);
+        assert_eq!(scan(&[dir.clone()]).iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["player", "skeleton"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

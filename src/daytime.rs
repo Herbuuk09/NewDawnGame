@@ -2,8 +2,8 @@
 //!
 //! - Bir gun 20 saattir; her saat 60 dakika. Gun Safak'ta (00:00) baslar.
 //! - 00:00 - 10:00 gunduz, 10:00 - 20:00 gece.
-//! - Gercek zamanda bir gun 60 dakika surer: 30 dakika gunduz, 30 dakika gece.
-//!   Yani bir oyun saati = 3 gercek dakika, bir oyun dakikasi = 3 gercek saniye.
+//! - Gercek zamanda bir gun 40 dakika surer: 20 dakika gunduz, 20 dakika gece.
+//!   Yani bir oyun saati = 2 gercek dakika, bir oyun dakikasi = 2 gercek saniye.
 //! - Gunler sayilir: "Gun 1", "Gun 2", ...
 //!
 //! Gunun evreleri:
@@ -14,9 +14,9 @@ use macroquad::prelude::*;
 pub const HOURS_PER_DAY: f32 = crate::protocol::CLOCK_HOURS_PER_DAY;
 /// Gunduzun bittigi / gecenin basladigi saat
 pub const NIGHT_START: f32 = 10.0;
-/// Gercek saniye basina oyun saati (20 saat / 3600 sn)
+/// Gercek saniye basina oyun saati (20 saat / 2400 sn)
 #[allow(dead_code)] // varsayilan deger; oyunda tuning.rs kullanilir
-pub const HOURS_PER_SECOND: f32 = HOURS_PER_DAY / 3600.0;
+pub const HOURS_PER_SECOND: f32 = HOURS_PER_DAY / 2400.0;
 /// Yeni dunyalar sabah baslar
 pub const START_HOUR: f32 = MORNING_HOUR;
 /// Sabah komutunun ayarladigi saat (gunes tam dogmus)
@@ -26,7 +26,7 @@ pub const NIGHT_HOUR: f32 = 11.0;
 
 /// Zamani ilerletir; gun donerse gun sayaci artar
 pub fn advance(hour: &mut f32, day: &mut u32, dt: f32) {
-    // Gun suresi oyun degerlerinden (varsayilan 60 dk = HOURS_PER_SECOND)
+    // Gun suresi oyun degerlerinden (varsayilan 40 dk = HOURS_PER_SECOND)
     let day_secs = crate::tuning::get().day_minutes.max(1.0) * 60.0;
     *hour += dt * HOURS_PER_DAY / day_secs;
     while *hour >= HOURS_PER_DAY {
@@ -156,19 +156,19 @@ mod tests {
     }
 
     #[test]
-    fn thirty_minutes_day_thirty_night() {
+    fn twenty_minutes_day_twenty_night() {
         let (mut h, mut d) = (0.0f32, 1u32);
-        // 30 gercek dakika = 10 oyun saati = gunduzun tamami
-        advance(&mut h, &mut d, 30.0 * 60.0);
+        // 20 gercek dakika = 10 oyun saati = gunduzun tamami
+        advance(&mut h, &mut d, 20.0 * 60.0);
         assert!((h - NIGHT_START).abs() < 0.001 && d == 1);
         assert!(!is_day(h));
-        // 30 dakika daha: yeni gun, safak
-        advance(&mut h, &mut d, 30.0 * 60.0);
+        // 20 dakika daha: yeni gun, safak
+        advance(&mut h, &mut d, 20.0 * 60.0);
         assert!(h < 0.001 || h > 19.999);
         assert_eq!(d, 2);
-        // Bir oyun dakikasi = 3 gercek saniye
+        // Bir oyun dakikasi = 2 gercek saniye
         let (mut h2, mut d2) = (0.0f32, 1u32);
-        advance(&mut h2, &mut d2, 3.0);
+        advance(&mut h2, &mut d2, 2.0);
         assert_eq!(clock_text(h2), "00:01");
         assert_eq!(clock_text(19.99), "19:59");
         assert_eq!(daylight(5.0), 1.0);

@@ -1,8 +1,7 @@
 //! Oyun ici gosterge (HUD): nisangah, ust bilgi (biyom + saat), hizli erisim
-//! cubugu, kalpler, kirma ilerlemesi, hasar / olum ekrani.
+//! cubugu, can cubugu, kirma ilerlemesi, hasar / olum ekrani.
 use super::icons::{
-    draw_globe_icon, draw_heart_sized, draw_hunger_icon, draw_item_glyph, draw_mic_icon, draw_stack_count,
-    HEART_SIZE,
+    draw_globe_icon, draw_hunger_icon, draw_item_glyph, draw_mic_icon, draw_stack_count,
 };
 use super::widgets::{button, centered_text, UI_MUTED};
 use crate::survival::{Inventory, Stack, HOTBAR_GROUPS, HOTBAR_SLOTS, MAX_FOOD, MAX_HEALTH};
@@ -203,12 +202,12 @@ pub(super) fn draw_slot_group(
     );
     // Yuva numaralari en ustte (hepsi tek font cizimi)
     for (i, &(x, y, _)) in slots.iter().enumerate() {
-        // Tuslarla ayni: ilk uc yuva Z X C, sonrakiler 1..8
+        // Tuslarla ayni: ilk uc yuva Z X C, sonrakiler 1..9, son yuva 0
         let n = match i {
             0 => "Z".to_string(),
             1 => "X".to_string(),
             2 => "C".to_string(),
-            _ => (i - 2).to_string(),
+            _ => ((i - 2) % 10).to_string(),
         };
         theme::text(&n, x + 4.0, y + 13.0, 14.0, Color::new(1.0, 1.0, 1.0, 0.55));
     }
@@ -273,7 +272,7 @@ pub fn draw_hotbar(inventory: &Inventory, selected: usize, name_timer: f32) {
             let a = name_timer.min(1.0);
             let label = block_name(id);
             let tx = screen_width() / 2.0 - theme::text_width(label, 26.0) / 2.0;
-            // Blok grubunun ustundeki kalplerin de ustunde kalir
+            // Blok grubunun ustundeki can cubugunun da ustunde kalir
             let ty = y - 48.0;
             theme::text(
                 label,
@@ -287,93 +286,70 @@ pub fn draw_hotbar(inventory: &Inventory, selected: usize, name_timer: f32) {
     }
 }
 
-/// Gostergedeki kalbin kutusu (cerceve dahil, piksel). Paket dokusu bu
-/// boyda cizilir (Default: 22x22).
-pub const HUD_HEART_BOX: f32 = 22.0;
-/// Iki kalbin sol kenarlari arasi (kutu + 18 px bosluk; eskiden 52)
-pub const HUD_HEART_STEP: f32 = 40.0;
+/// Tokluk simgesinin kutusu (piksel)
+pub const HUD_ICON_BOX: f32 = 22.0;
+/// Iki simgenin sol kenarlari arasi
+pub const HUD_ICON_STEP: f32 = 40.0;
 
-/// Kalp satiri: grubun [gx0, gx1] araligina ortali `count` kalp, ustu
-/// `top_y` olan grup cercevesinin 6 px ustunde. (ilk kalbin x'i, y, kutu, adim)
-pub fn heart_row_layout_for(gx0: f32, gx1: f32, frame_top: f32, count: i32) -> (f32, f32, f32, f32) {
+/// Simge satiri: grubun [gx0, gx1] araligina ortali `count` simge, ustu
+/// `frame_top` olan grup cercevesinin 6 px ustunde. (ilk simgenin x'i, y, kutu, adim)
+pub fn icon_row_layout(gx0: f32, gx1: f32, frame_top: f32, count: i32) -> (f32, f32, f32, f32) {
     let n = count.max(1) as f32;
-    // Cok kalp olursa grubun genisligine sigsin
-    let step = HUD_HEART_STEP.min((gx1 - gx0 - HUD_HEART_BOX) / (n - 1.0).max(1.0));
-    let row_w = step * (n - 1.0) + HUD_HEART_BOX;
+    // Cok simge olursa grubun genisligine sigsin
+    let step = HUD_ICON_STEP.min((gx1 - gx0 - HUD_ICON_BOX) / (n - 1.0).max(1.0));
+    let row_w = step * (n - 1.0) + HUD_ICON_BOX;
     let x0 = (gx0 + gx1) / 2.0 - row_w / 2.0;
-    let y = frame_top - 6.0 - HUD_HEART_BOX;
-    (x0.round(), y, HUD_HEART_BOX, step)
+    let y = frame_top - 6.0 - HUD_ICON_BOX;
+    (x0.round(), y, HUD_ICON_BOX, step)
 }
 
-/// Kalp satirinin yerlesimi: kalpler blok grubunun (HOTBAR_GROUPS[1]) tam
-/// ustunde ve ortasinda. Cubuk ekrana gore ortalandigi icin her ekran
-/// genisliginde ayni hizada kalir.
-fn heart_row_layout() -> (f32, f32, f32, f32) {
+/// Can cubugunun yuksekligi
+const HEALTH_BAR_H: f32 = 22.0;
+
+/// Can cubugu: dolgu can kadar, icinde "10/10". `flash` hasar alinca
+/// cerceveyi beyaz yakar; `text` None ise "can / en fazla" yazilir.
+pub(super) fn draw_health_box(x: f32, y: f32, w: f32, h: f32, hp: i32, flash: bool, text: Option<&str>) {
+    if !theme::draw_skin("health_bar", x, y, w, h) {
+        draw_rectangle(x, y, w, h, theme::MAROON);
+        draw_rectangle(x + 3.0, y + 3.0, w - 6.0, h - 6.0, Color::new(0.16, 0.05, 0.05, 1.0));
+    }
+    let fill = (w - 6.0) * (hp as f32 / MAX_HEALTH as f32).clamp(0.0, 1.0);
+    if fill > 0.0 && !theme::draw_skin("health_fill", x + 3.0, y + 3.0, fill, h - 6.0) {
+        draw_rectangle(x + 3.0, y + 3.0, fill, h - 6.0, Color::new(0.80, 0.13, 0.13, 1.0));
+        draw_rectangle(x + 3.0, y + 3.0, fill, (h - 6.0) / 3.0, Color::new(1.0, 0.55, 0.45, 0.45));
+    }
+    if flash {
+        draw_rectangle_lines(x, y, w, h, 6.0, WHITE);
+    }
+    let own = format!("{}/{}", hp.max(0), MAX_HEALTH);
+    let label = text.unwrap_or(&own);
+    let tw = theme::text_width(label, 18.0);
+    theme::shadow_text(label, (x + (w - tw) / 2.0).round(), y + h / 2.0 + 6.0, 18.0, WHITE);
+}
+
+/// Can cubugu: orta (blok) grubunun ustunde, onunla ayni genislikte.
+pub fn draw_health_bar(hp: i32, flash: f32) {
     let (_, hotbar_y) = hotbar_origin();
     let (a, b) = HOTBAR_GROUPS[1];
-    let gx0 = hotbar_slot_x(a);
-    let gx1 = hotbar_slot_x(b - 1) + HOTBAR_SLOT;
-    // Grup cercevesi yuvalardan 4 px yukarida baslar
-    heart_row_layout_for(gx0, gx1, hotbar_y - 4.0, MAX_HEALTH)
-}
-
-/// Tek kalp (cerceve dahil `bx` boyunda kutuya): once paket dokusu, yoksa kodla
-pub(super) fn draw_heart_box(x: f32, y: f32, bx: f32, full: bool, flash: bool) {
-    let key = match (full, flash) {
-        (true, false) => "heart_full",
-        (false, false) => "heart_empty",
-        (true, true) => "heart_full_flash",
-        (false, true) => "heart_empty_flash",
-    };
-    if theme::draw_skin(key, x, y, bx, bx) {
-        return;
-    }
-    // Kalp kutunun icinde, cerceve (1.5/18 oraninda) etrafinda
-    let size = bx * HEART_SIZE / (HEART_SIZE + 3.0);
-    let o = (bx - size) / 2.0;
-    let outline = if flash {
-        WHITE
-    } else {
-        Color::new(0.08, 0.02, 0.02, 1.0)
-    };
-    draw_heart_sized(x, y, bx, outline, false);
-    let color = if full {
-        Color::new(0.88, 0.1, 0.12, 1.0)
-    } else {
-        Color::new(0.22, 0.06, 0.06, 1.0)
-    };
-    draw_heart_sized(x + o, y + o, size, color, false);
-}
-
-/// MAX_HEALTH kadar kalp; her kalp 1 can (yarim kalp yok). `flash` > 0 iken
-/// (hasar alinca) kalpler beyaz yanip soner.
-pub fn draw_health_bar(hp: i32, flash: f32) {
-    let (x0, y, bx, step) = heart_row_layout();
+    let gx0 = hotbar_slot_x(a) - 4.0;
+    let gx1 = hotbar_slot_x(b - 1) + HOTBAR_SLOT + 4.0;
     let blink = flash > 0.0 && ((flash * 20.0) as i32) % 2 == 0;
-    // Tek kalp kalinca kalpler hafifce titrer
-    let low = hp <= 1;
-    for i in 0..MAX_HEALTH {
-        let x = x0 + i as f32 * step;
-        let shake = if low {
-            ((get_time() * 30.0 + i as f64 * 1.7).sin() * 1.5) as f32
-        } else {
-            0.0
-        };
-        draw_heart_box(x, y + shake, bx, hp > i, blink);
-    }
+    // Can azalinca cubuk hafifce titrer
+    let shake = if hp <= crate::survival::HEALTH_STEP { ((get_time() * 30.0).sin() * 1.5) as f32 } else { 0.0 };
+    draw_health_box(gx0, hotbar_y - 10.0 - HEALTH_BAR_H + shake, gx1 - gx0, HEALTH_BAR_H, hp, blink, None);
 }
 
 /// Tokluk simge sayisi (her simge 2 puan)
 pub const HUNGER_ICONS: i32 = MAX_FOOD / 2;
 
-/// Tokluk satirinin yerlesimi: kalplerle ayni yukseklikte, sag grubun
+/// Tokluk satirinin yerlesimi: can cubuguyla ayni yukseklikte, sag grubun
 /// (HOTBAR_GROUPS[2]) ustunde ve ortasinda
 fn hunger_row_layout() -> (f32, f32, f32, f32) {
     let (_, hotbar_y) = hotbar_origin();
     let (a, b) = HOTBAR_GROUPS[2];
     let gx0 = hotbar_slot_x(a);
     let gx1 = hotbar_slot_x(b - 1) + HOTBAR_SLOT;
-    heart_row_layout_for(gx0, gx1, hotbar_y - 4.0, HUNGER_ICONS)
+    icon_row_layout(gx0, gx1, hotbar_y - 4.0, HUNGER_ICONS)
 }
 
 /// `i`. simgenin dolulugu: 0 bos, 1 yarim, 2 dolu
@@ -434,35 +410,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hearts_one_per_hp_centered_over_block_group() {
-        // 1280 genislikte blok grubu (oyundaki hesapla)
-        let (a, b) = HOTBAR_GROUPS[1];
-        let total = HOTBAR_SLOTS as f32 * HOTBAR_SLOT + (HOTBAR_SLOTS - 3) as f32 * HOTBAR_GAP + 2.0 * HOTBAR_GROUP_GAP;
-        let x0 = (1280.0 - total) / 2.0;
-        let sx = |s: usize| {
-            let g = group_of(s);
-            x0 + s as f32 * HOTBAR_SLOT + (s - g) as f32 * HOTBAR_GAP + g as f32 * HOTBAR_GROUP_GAP
-        };
-        let (gx0, gx1) = (sx(a), sx(b - 1) + HOTBAR_SLOT);
-        let (hx, hy, bx, step) = heart_row_layout_for(gx0, gx1, 600.0, MAX_HEALTH);
-        let n = MAX_HEALTH as f32;
-        // Satir grubun ortasinda (yuvarlama payi 1 px)
-        let row_mid = hx + (step * (n - 1.0) + bx) / 2.0;
-        assert!((row_mid - (gx0 + gx1) / 2.0).abs() <= 1.0);
-        // Kalpler yuva adimindan sik ve eskisinden kucuk; ust uste binmez
-        assert!(step < HOTBAR_SLOT + HOTBAR_GAP);
-        assert!(bx < 24.0 + 3.0 && step >= bx);
-        // Grubun disina tasmaz, cercevenin ustunde durur
-        assert!(hx >= gx0 && hx + step * (n - 1.0) + bx <= gx1 + 1.0);
-        assert!(hy + bx <= 600.0);
-        // Cok kalp olsa bile gruba sigar
-        let (hx, _, bx, step) = heart_row_layout_for(gx0, gx1, 600.0, 20);
-        assert!(hx >= gx0 - 1.0 && hx + step * 19.0 + bx <= gx1 + 1.0);
-        // Tokluk satiri: sag grubun ustunde, kalplerle ayni yukseklikte, gruba sigar
+    fn hunger_row_fits_over_right_group() {
         let (a, b) = HOTBAR_GROUPS[2];
+        let sx = |s: usize| s as f32 * (HOTBAR_SLOT + HOTBAR_GAP);
         let (rx0, rx1) = (sx(a), sx(b - 1) + HOTBAR_SLOT);
-        let (fx, fy, fb, fstep) = heart_row_layout_for(rx0, rx1, 600.0, HUNGER_ICONS);
-        assert_eq!(fy, hy);
+        let (fx, fy, fb, fstep) = icon_row_layout(rx0, rx1, 600.0, HUNGER_ICONS);
+        assert!(fy + fb <= 600.0);
         assert!(fx >= rx0 - 1.0 && fx + fstep * (HUNGER_ICONS - 1) as f32 + fb <= rx1 + 1.0);
         assert!(fstep >= fb * 0.9, "simgeler ust uste binmez");
     }
@@ -517,7 +470,7 @@ pub fn draw_death_screen(mouse: Vec2, clicked: bool) -> bool {
     );
     centered_text("ÖLDÜN!", screen_height() / 2.0 - 70.0, 72, WHITE);
     centered_text(
-        "Eşyaların öldüğün yere düştü.",
+        "Eşyaların cesedinde.",
         screen_height() / 2.0 - 25.0,
         24,
         Color::new(1.0, 0.85, 0.85, 1.0),
