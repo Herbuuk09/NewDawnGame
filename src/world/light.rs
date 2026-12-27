@@ -8,7 +8,8 @@
 //! Kurallar (Minecraft'a benzer):
 //!  * gokyuzu: yukaridan acik sutunda 15, asagi dogru eksilmez; yana / yukari
 //!    her adimda 1 azalir;
-//!  * blok isigi: kaynakta seviyesi (mesale 14), her adimda 1 azalir;
+//!  * blok isigi: kaynakta seviyesi (mesale 14), her blokta 1 azalir ve duz
+//!    gider: blogun arkasi golgede kalir, oraya yalnizca sekmis zayif isik ulasir;
 //!  * yaprak ve su gecerken fazladan 1 azaltir; opak bloklar gecirmez.
 use super::*;
 use std::collections::VecDeque;
@@ -122,7 +123,69 @@ pub fn compute(vol: &[u8], w: usize, h: usize) -> Vec<u8> {
         }
     }
     spread(&mut blk, vol, &mut queue, neighbors, layer, false);
+    let blk = direct_light(vol, &blk, w, h);
     sky.iter().zip(blk.iter()).map(|(&s, &b)| pack(s, b)).collect()
+}
+
+/// Kaynagi gormeyen yere kalan (duvarlardan sekmis) isigin payi: 1 / BOUNCE
+const BOUNCE: u8 = 6;
+
+/// Blok isiginin duz giden hali. `flood`: koseleri donerek yayilan isik; bir
+/// kaynagin ulasabildigi hucreler onda sifirdan buyuktur.
+fn direct_light(vol: &[u8], flood: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let layer = w * w;
+    let mut out: Vec<u8> = flood.iter().map(|&f| f / BOUNCE).collect();
+    for i in 0..vol.len() {
+        let e = emission(vol[i]);
+        if e == 0 {
+            continue;
+        }
+        out[i] = out[i].max(e);
+        let at = [(i % layer % w) as i32, (i / layer) as i32, (i % layer / w) as i32];
+        let r = e as i32 - 1;
+        let range = |c: i32, end: usize| (c - r).max(0)..(c + r + 1).min(end as i32);
+        for y in range(at[1], h) {
+            for z in range(at[2], w) {
+                for x in range(at[0], w) {
+                    let j = (y as usize * w + z as usize) * w + x as usize;
+                    let d = [x - at[0], y - at[1], z - at[2]];
+                    let level = e as f32 - ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) as f32).sqrt();
+                    if flood[j] == 0 || level < out[j] as f32 + 0.5 {
+                        continue;
+                    }
+                    // Hucrenin dort yerinden bakilir: golge kenari yumusar
+                    const SPOTS: [[f32; 3]; 4] = [[0.3, 0.25, 0.2], [-0.3, -0.25, 0.25], [0.25, -0.2, -0.3], [-0.25, 0.3, -0.25]];
+                    let sum: f32 = SPOTS
+                        .iter()
+                        .map(|s| ray(vol, w, at, [0, 1, 2].map(|k| d[k] as f32 + s[k])).map_or(0.0, |lost| (level - lost).max(0.0)))
+                        .sum();
+                    out[j] = out[j].max((sum / 4.0).round() as u8);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `from` hucresinin ortasindan `d` kadar oteye duz giden isik: yolda opak blok
+/// varsa None, yoksa yaprak / suda kaybettigi
+fn ray(vol: &[u8], w: usize, from: [i32; 3], d: [f32; 3]) -> Option<f32> {
+    let mut c = from;
+    let step = d.map(|v| if v < 0.0 { -1 } else { 1 });
+    let delta = d.map(|v| 1.0 / v.abs().max(1e-6));
+    let mut next = delta.map(|v| v * 0.5);
+    let mut lost = 0.0;
+    loop {
+        let k = if next[0] <= next[1] && next[0] <= next[2] { 0 } else if next[1] <= next[2] { 1 } else { 2 };
+        if next[k] >= 1.0 {
+            return Some(lost);
+        }
+        next[k] += delta[k];
+        c[k] += step[k];
+        // Hedef hucre hacmin icinde; ondan yarim blok tasan ornekler bakilmaz
+        let i = (c[1] as usize).checked_mul(w).and_then(|v| v.checked_add(c[2] as usize)).and_then(|v| v.checked_mul(w)).and_then(|v| v.checked_add(c[0] as usize));
+        lost += opacity(*vol.get(i?)?)? as f32;
+    }
 }
 
 /// Kuyruktaki hucrelerden isigi yayar. `sky`: asagi dogru 15 eksilmeden iner.
@@ -195,6 +258,29 @@ mod tests {
         assert!(mid < edge && mid >= 10, "orta {mid}");
         // Opak blogun icinde isik yok
         assert_eq!(l[at(9, 6, 9)], 0);
+    }
+
+    #[test]
+    fn torch_light_does_not_wrap_behind_a_block() {
+        reset_emission();
+        let h = 10;
+        let mut v = vol(h);
+        for z in 0..W {
+            for x in 0..W {
+                v[at(x, 0, z)] = STONE;
+            }
+        }
+        v[at(6, 1, 9)] = TORCH;
+        let open = compute(&v, W, h);
+        v[at(8, 1, 9)] = STONE;
+        let l = compute(&v, W, h);
+        // Blogun onu ve yanlari ayni, arkasi golgede
+        assert_eq!(block_of(l[at(7, 1, 9)]), 13);
+        assert_eq!(block_of(l[at(8, 1, 12)]), block_of(open[at(8, 1, 12)]));
+        for x in 9..12 {
+            assert!(block_of(open[at(x, 1, 9)]) >= 9);
+            assert!(block_of(l[at(x, 1, 9)]) <= 2, "{x}: {}", block_of(l[at(x, 1, 9)]));
+        }
     }
 
     #[test]

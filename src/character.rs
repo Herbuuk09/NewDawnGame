@@ -68,6 +68,11 @@ pub struct Pose {
     pub feet: Option<[Vec3; 2]>,
     /// Yururken kalcanin inip kalkmasi (blok; `feet` varken)
     pub hips: f32,
+    /// Havadayken gidilen yon (x: sola, z: ileri; 1 = kosma hizi) ve y: dikey
+    /// hiz (1 yeni ziplamis, -1 dusuyor)
+    pub jump: Vec3,
+    /// Ziplarken onde olan bacak: 1 sol, -1 sag
+    pub lead: f32,
 }
 
 /// Bir ayak: yerdeyken `at` dunyada sabittir, havadayken `from`dan yeni yerine gider
@@ -119,6 +124,11 @@ pub struct Animator {
     feet: [Foot; 2],
     walking: bool,
     pub hips: f32,
+    /// Yumusatilmis dikey hiz (blok / sn), onde ziplayan bacak (1 sol, -1 sag)
+    /// ve ayaklarin son karedeki govde konumu
+    rise: f32,
+    lead: f32,
+    stood: Vec2,
 }
 
 impl Animator {
@@ -131,6 +141,7 @@ impl Animator {
         self.prev = Some(pos);
         let velocity = vec2(step.x, step.z) / dt;
         self.velocity += (velocity - self.velocity) * (1.0 - (-dt * 16.0).exp());
+        self.rise += (step.y / dt - self.rise) * (1.0 - (-dt * 20.0).exp());
         // Isinlanma / yeniden dogma animasyonu bozmasin
         let speed = if moved / dt > 25.0 { 0.0 } else { moved / dt };
         self.speed += (speed - self.speed) * (dt * 12.0).min(1.0);
@@ -162,13 +173,41 @@ impl Animator {
         let dir = self.velocity.normalize_or_zero();
         let (step, share) = (step_length(self.speed), stance_share(self.speed));
         let reach = step * share;
+        let here = vec2(pos.x, pos.z);
+        let carried = here - self.stood;
+        self.stood = here;
         if !grounded {
-            for (f, home) in self.feet.iter_mut().zip(home) {
-                *f = Foot { at: home + dir * 0.1, ..Default::default() };
+            if self.air < 0.2 {
+                // Yerden yeni kesildi: onde olan (yerinde ziplarken sag) bacak onden gider
+                let ahead = |i: usize| (self.feet[i].at - home[i]).dot(dir);
+                self.lead = if speed > 0.5 && ahead(0) > ahead(1) { 1.0 } else { -1.0 };
+            }
+            // Cikarken bacaklar gidilen yone acilir, tepede toplanir, inerken yere uzanir
+            let up = (self.rise / 7.0).clamp(-1.0, 1.0);
+            let reach = dir * (speed / 5.0).min(1.0);
+            let tuck = 1.0 - up.abs();
+            for (i, (f, home)) in self.feet.iter_mut().zip(home).enumerate() {
+                let front = (i == 0) == (self.lead > 0.0);
+                let sway = (self.time * 5.0 + i as f32 * PI).sin() * 0.03;
+                let (along, high) = if front {
+                    (0.34 + 0.10 * up + sway, 0.20 + 0.16 * tuck + 0.10 * up.max(0.0) - 0.08 * (-up).max(0.0))
+                } else {
+                    (-0.36 * (0.75 + 0.45 * up) + sway, 0.10 + 0.18 * tuck - 0.04 * up.max(0.0))
+                };
+                // Gecen kareki yeri govdeyle birlikte tasinir, sonra yumusakca yenisine gider
+                let k = 1.0 - (-dt * 13.0).exp();
+                let from = if (f.at + carried - home).length() > 1.0 { home } else { f.at + carried };
+                f.at = from.lerp(home + reach * along, k);
+                f.y += (high - f.y) * k;
+                f.swing = None;
             }
             self.walking = false;
             self.hips *= (-dt * 12.0).exp();
             return;
+        }
+        if self.air > 0.6 && self.rise < -2.0 {
+            // Yere degdi: dizler inisi karsilar, hemen toparlanir
+            self.hips = self.hips.min((self.rise * 0.016).max(-0.16));
         }
         let walking = speed > if self.walking { 0.35 } else { 0.55 };
         if walking != self.walking {
@@ -228,7 +267,14 @@ impl Animator {
         let run = ((0.5 - share) / 0.1).clamp(0.0, 1.0);
         let beat = (2.0 * (self.phase - FRAC_PI_2 - share * PI)).cos();
         let want = if walking { -0.15 * reach + beat * (0.015 - 0.045 * run) } else { 0.0 };
-        self.hips += (want - self.hips) * (1.0 - (-dt * 18.0).exp());
+        self.hips += (want - self.hips) * (1.0 - (-dt * if self.air > 0.05 { 9.0 } else { 18.0 }).exp());
+    }
+
+    /// `Pose::jump` ve `Pose::lead`
+    pub fn jump(&self, body_yaw: f32) -> (Vec3, f32) {
+        let (sin, cos) = body_yaw.sin_cos();
+        let v = (self.velocity / 5.0).clamp_length_max(1.0);
+        (vec3(v.dot(vec2(sin, -cos)), (self.rise / 7.0).clamp(-1.0, 1.0), v.dot(vec2(cos, sin))), self.lead)
     }
 
     /// `Pose::feet`: ayaklarin govde eksenindeki kaymasi
@@ -391,7 +437,10 @@ impl RemoteAvatar {
             Some((yaw, pitch)) => (head_yaw_for(self.yaw, yaw), pitch),
             None => (0.0, 0.0),
         };
+        let (jump, lead) = self.anim.jump(self.yaw);
         Pose {
+            jump,
+            lead,
             body_yaw: self.yaw,
             head_yaw,
             head_pitch,
@@ -542,7 +591,7 @@ fn player_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
     let air = pose.air.clamp(0.0, 1.0);
     let ground = 1.0 - air;
     // Hizlandikca govde hafif one egilir
-    let lean = 0.45 * crouch + 0.07 * (amount - 0.6).max(0.0);
+    let lean = 0.45 * crouch + 0.07 * (amount - 0.6).max(0.0) + 0.16 * pose.jump.z * air;
     let (sin, cos) = pose.walk_phase.sin_cos();
     let swing = sin * 0.75 * amount;
     // Her adimda govde hafifce yukari kalkar, omuzlar adima karsi doner
@@ -568,6 +617,11 @@ fn player_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
         Some(Grip::Food | Grip::Small) => (0.15, 0.95, 0.35),
     };
     let run = 0.45 * amount;
+    // Havada: cikarken kollar yukari savrulur, dususte yana acilir; gidilen
+    // yonde karsi kol karsi bacakla onde, yana ziplarken ikisi de geride kalir
+    let (going, up) = (pose.jump, pose.jump.y);
+    let throw = |side: f32| air * (-0.25 - 0.55 * up.max(0.0) + 0.75 * side * pose.lead * going.z);
+    let spread = |side: f32| air * (side * (0.22 + 0.55 * (-up).max(0.0)) - 0.40 * going.x);
     match name {
         "leg_left" => Some(leg(1.0)),
         "leg_right" => Some(leg(-1.0)),
@@ -577,12 +631,13 @@ fn player_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
             Mat4::from_translation(vec3(0.0, -crouch_drop + bounce + breath * 0.004, 0.0)) * torso_lean(lean) * Mat4::from_rotation_y(twist),
         ),
         // Kollar karsi bacakla birlikte sallanir, hafif yana acik
-        "arm_left" => Some(Mat4::from_rotation_x(swing * 0.9 - 0.25 * air) * Mat4::from_rotation_z(0.06 + breath * 0.015 + 0.35 * air)),
+        "arm_left" => Some(Mat4::from_rotation_x(swing * 0.9 + throw(1.0)) * Mat4::from_rotation_z(0.06 + breath * 0.015 + spread(1.0))),
         "forearm_left" => Some(Mat4::from_rotation_x(-(0.14 + run + breath * 0.03 + (-sin).max(0.0) * 0.3 * amount + 0.3 * air))),
         "arm_right" => {
             let up = if pose.held.map(grip_of) == Some(Grip::Food) { hit * 0.55 } else { chop(pose.swing).0 };
-            let z = -0.06 - breath * 0.015 - 0.35 * air * sway - hit * 0.2;
-            Some(Mat4::from_rotation_x(-swing * 0.9 * sway - raise - up - 0.25 * air * sway) * Mat4::from_rotation_z(z))
+            let hold = if pose.held.is_some() { 0.45 } else { 1.0 };
+            let z = -0.06 - breath * 0.015 + spread(-1.0) * hold - hit * 0.2;
+            Some(Mat4::from_rotation_x(-swing * 0.9 * sway - raise - up + throw(-1.0) * hold) * Mat4::from_rotation_z(z))
         }
         "forearm_right" => {
             let extra = if pose.held.map(grip_of) == Some(Grip::Food) { hit * 1.15 } else { chop(pose.swing).1 };
@@ -673,7 +728,7 @@ fn player_mats(def: &ModelDef, feet: Vec3, pose: &Pose) -> Vec<Mat4> {
 }
 
 /// Ayagi `Pose::feet`teki yerine getiren kalca ve diz donusumu (iki kemikli
-/// ters kinematik; diz one bukulur). Havadayken bacaklar toplanir.
+/// ters kinematik; diz one bukulur).
 fn planted_leg(def: &ModelDef, i: usize, pose: &Pose) -> Option<(Mat4, Mat4)> {
     if pose.crawl || pose.lying > 0.0 {
         return None;
@@ -681,8 +736,7 @@ fn planted_leg(def: &ModelDef, i: usize, pose: &Pose) -> Option<(Mat4, Mat4)> {
     let foot = pose.feet?[i];
     let names = [("leg_left", "shin_left"), ("leg_right", "shin_right")][i];
     let (hip, shin) = (def.parts[def.part(names.0)?].pivot, def.parts[def.part(names.1)?].pivot);
-    let side = if i == 0 { 1.0 } else { -1.0 };
-    let (crouch, air) = (if pose.crouch { 1.0 } else { 0.0 }, pose.air.clamp(0.0, 1.0));
+    let crouch = if pose.crouch { 1.0 } else { 0.0 };
     let shift = vec3(0.0, pose.hips - 0.18 * crouch, -0.05 * crouch);
     let len = hip.y;
     let (x, z) = (foot.x, foot.z - shift.z);
@@ -692,9 +746,7 @@ fn planted_leg(def: &ModelDef, i: usize, pose: &Pose) -> Option<(Mat4, Mat4)> {
     let flat = down.hypot(x);
     let knee = 2.0 * (flat.hypot(z) / len).clamp(0.0, 1.0).acos();
     let thigh = (-z).atan2(flat) - knee * 0.5;
-    let mix = |ground: f32, up: f32| ground + (up - ground) * air;
-    let (thigh, knee) = (mix(thigh, -0.35 - 0.22 * side), mix(knee, 0.75));
-    let leg = Mat4::from_translation(shift) * Mat4::from_rotation_z(mix(x.atan2(down), 0.0)) * Mat4::from_rotation_x(thigh);
+    let leg = Mat4::from_translation(shift) * Mat4::from_rotation_z(x.atan2(down)) * Mat4::from_rotation_x(thigh);
     // Diz bacagin ortasindan bukulur
     let axis = Mat4::from_translation(vec3(0.0, len * 0.5, hip.z) - vec3(0.0, shin.y, shin.z));
     Some((leg, axis * Mat4::from_rotation_x(knee) * axis.inverse()))
@@ -1305,6 +1357,43 @@ mod tests {
             for f in a.feet(yaw).unwrap() {
                 assert!(f.length() < 0.1, "durunca ayak {f:?}");
             }
+        }
+    }
+
+    /// Ziplarken bacaklar gidilen yone acilir ve havada hareket eder; inince adim surer
+    #[test]
+    fn jump_moves_limbs_toward_the_jump() {
+        let dt = 1.0 / 60.0;
+        let yaw = FRAC_PI_2; // ileri = +Z, sol = +X
+        for dir in [Vec3::Z, -Vec3::Z, Vec3::X, -Vec3::X] {
+            let mut a = Animator::default();
+            let mut pos = Vec3::ZERO;
+            let mut go = |a: &mut Animator, y: f32| {
+                pos += dir * 5.0 * dt;
+                pos.y = y;
+                a.update(pos, y <= 0.0, dt);
+                a.step_feet(yaw, y <= 0.0, dt);
+            };
+            for _ in 0..60 {
+                go(&mut a, 0.0);
+            }
+            let mut poses = Vec::new();
+            for i in 1..36 {
+                let t = i as f32 * dt;
+                go(&mut a, (8.4 * t - 14.5 * t * t).max(0.001));
+                poses.push(a.feet(yaw).unwrap());
+            }
+            let (jump, _) = a.jump(yaw);
+            assert!(vec3(jump.x, 0.0, jump.z).dot(dir) > 0.8 && jump.y < -0.5, "{jump:?}");
+            // Bir ayak yon tarafinda, oteki geride
+            let mid = poses[14].map(|f| f.dot(dir));
+            assert!(mid[0].max(mid[1]) > 0.2 && mid[0].min(mid[1]) < -0.15, "{dir}: {mid:?}");
+            let moved = (0..2).map(|i| (poses[4][i] - poses[30][i]).length()).fold(0.0, f32::max);
+            assert!(moved > 0.1, "ayaklar havada sabit: {moved}");
+            for _ in 0..30 {
+                go(&mut a, 0.0);
+            }
+            assert!(a.walking && a.feet.iter().any(|f| f.swing.is_some() || f.y < 0.02));
         }
     }
 

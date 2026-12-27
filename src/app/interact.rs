@@ -174,6 +174,7 @@ impl App {
             // Duvara sikisti: birinci sahis, gecikmesiz
             f.camera = CameraSetup::first_person(f.eye, f.front);
         }
+        f.camera = super::draw::zoom_out(f.camera, &mut g.camera_zoom, g.camera_view, f.eye, f.front, f.dt);
         f.target = if self.state == State::Playing {
             raycast(&g.world, f.eye, f.front)
         } else {

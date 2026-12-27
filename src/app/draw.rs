@@ -177,6 +177,31 @@ pub(super) fn camera_setup(
     }
 }
 
+/// Birinci sahistan arkadan gorunume gecisin suresi (sn)
+const ZOOM_SECS: f32 = 0.45;
+
+/// Birinci sahistan cikinca kamera gozden arkaya yumusakca cekilir. `zoom`:
+/// gecisin neresinde (0 gozde, 1 yerinde). Arkadan one gecis aninda olur.
+pub(super) fn zoom_out(setup: CameraSetup, zoom: &mut f32, view: CameraView, eye: Vec3, front: Vec3, dt: f32) -> CameraSetup {
+    if !setup.draw_model {
+        *zoom = 0.0;
+        return setup;
+    }
+    *zoom = if view == CameraView::ThirdFront { 1.0 } else { (*zoom + dt / ZOOM_SECS).min(1.0) };
+    if *zoom >= 1.0 {
+        return setup;
+    }
+    let k = *zoom * *zoom * (3.0 - 2.0 * *zoom);
+    let position = eye.lerp(setup.position, k);
+    CameraSetup {
+        position,
+        target: (eye + front * THIRD_PERSON_FOCUS).lerp(setup.target, k),
+        // Kamera kafanin icindeyken model cizilmez
+        draw_model: position.distance(eye) > 0.95,
+        ..setup
+    }
+}
+
 impl App {
     /// Dunya (chunk'lar, oyuncular, esyalar, el), gece / su alti efektleri,
     /// diger oyuncularin isimleri. Menulerde gun batimi arka plani.
@@ -316,10 +341,13 @@ impl App {
             gfx.shadow_map.release();
         }
         let shadow = map.unwrap_or_else(|| gfx.shadow_map.disabled());
+        let (jump, lead) = g.player_anim.jump(g.body_yaw);
         let pose = Pose {
             body_yaw: g.body_yaw,
             feet: g.player_anim.feet(g.body_yaw),
             hips: g.player_anim.hips,
+            jump,
+            lead,
             head_yaw: head_yaw_for(g.body_yaw, g.player.yaw),
             head_pitch: g.player.pitch,
             walk_phase: g.player_anim.phase,
@@ -394,7 +422,7 @@ impl App {
         }
         gfx.scene_target.bind();
         clear_background(daytime::sky_color(g.world.time_of_day));
-        sky::draw_sky_bodies(camera_position, g.world.time_of_day);
+        sky::draw_sky_bodies(camera_position, g.world.time_of_day, get_time() as f32);
         // Isik: gokyuzu isigi gun isigiyla (gece ay isigi kadar), mesale rengi
         let day = daytime::daylight(g.world.time_of_day);
         let warm = t.light_warm;
@@ -513,6 +541,8 @@ impl App {
         draw_corpses(&g.world.corpses, camera_position, &tint);
         g.mobs.draw(camera_position, &tint);
         g.dropped.draw(&gfx.textures.blocks, get_time() as f32, &tint);
+        let hours = g.world.day as f64 * daytime::HOURS_PER_DAY as f64 + g.world.time_of_day as f64;
+        sky::draw_clouds(camera_position, g.world.time_of_day, hours);
         crate::character::clear_light_tint();
         g.particles.draw();
 
@@ -647,6 +677,25 @@ mod tests {
         let fp = camera_setup(CameraView::FirstPerson, eye, front, |_| false);
         assert!(!fp.draw_model && fp.draw_hand && fp.show_crosshair);
         assert_eq!(fp.target, eye + front);
+    }
+
+    #[test]
+    fn camera_pulls_back_smoothly_but_flips_to_front_at_once() {
+        let (eye, front) = (vec3(0.5, 5.0, 0.5), Vec3::X);
+        let mut zoom = 0.0;
+        let mut last = 0.0;
+        for _ in 0..40 {
+            let to = camera_setup(CameraView::ThirdBack, eye, front, |_| false);
+            let c = zoom_out(to, &mut zoom, CameraView::ThirdBack, eye, front, 1.0 / 60.0);
+            let d = c.position.distance(eye);
+            assert!(d >= last - 1e-4 && d - last < 0.2, "{last} -> {d}");
+            assert!(!c.draw_hand && (c.draw_model == (d > 0.95)));
+            last = d;
+        }
+        assert!(last > 2.0 && zoom == 1.0);
+        zoom = 0.3;
+        let to = camera_setup(CameraView::ThirdFront, eye, front, |_| false);
+        assert_eq!(zoom_out(to, &mut zoom, CameraView::ThirdFront, eye, front, 0.016).position, to.position);
     }
 
     #[test]

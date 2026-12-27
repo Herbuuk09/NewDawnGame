@@ -97,7 +97,10 @@ vec4 cell_light(vec3 n) {
     blk *= LightColor.a;
     float bright = Light.y + (1.0 - Light.y) * pow(max(max(sky, blk), 0.0), Light.z);
     float warm = clamp((blk - sky) * 2.0, 0.0, 1.0);
-    return vec4(mix(vec3(1.0), LightColor.rgb, warm) * bright, sky / max(sky + blk, 0.001));
+    float share = sky / max(sky + blk, 0.001);
+    // Ay isigi mavidir: gece gri degil lacivert gorunur
+    vec3 moon = mix(vec3(1.0), vec3(0.68, 0.90, 1.26), clamp((0.7 - Light.x) * 2.0, 0.0, 1.0) * share);
+    return vec4(mix(moon, LightColor.rgb, warm) * bright, share);
 }
 
 #ifdef ND_DERIV
@@ -313,11 +316,15 @@ impl SceneLight {
         let l = s.max(b);
         let bright = self.min + (1.0 - self.min) * l.powf(self.curve);
         let warm = ((b - s) * 2.0).clamp(0.0, 1.0);
-        let mix = |c: f32| 1.0 + (c - 1.0) * warm;
+        let night = ((0.7 - self.daylight) * 2.0).clamp(0.0, 1.0) * s / (s + b).max(0.001);
+        let mix = |i: usize, blue: f32| {
+            let moon = 1.0 + (blue - 1.0) * night;
+            moon + (self.torch_color[i] - moon) * warm
+        };
         Color::new(
-            mix(self.torch_color[0]) * bright,
-            mix(self.torch_color[1]) * bright,
-            mix(self.torch_color[2]) * bright,
+            mix(0, 0.68) * bright,
+            mix(1, 0.90) * bright,
+            mix(2, 1.26) * bright,
             1.0,
         )
     }

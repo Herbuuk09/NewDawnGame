@@ -113,6 +113,8 @@ pub struct Game {
     pub body_yaw: f32,
     /// Ucuncu sahis kamerasinin izledigi nokta (bkz. draw::follow_eye)
     pub camera_eye: Vec3,
+    /// Arkadan gorunume gecis (bkz. draw::zoom_out)
+    pub camera_zoom: f32,
     /// Secili hizli erisim yuvasi
     pub selected: usize,
     /// Secili esyanin adinin gorunme suresi
@@ -190,6 +192,7 @@ impl Game {
             camera_view: CameraView::FirstPerson,
             body_yaw: 0.0,
             camera_eye: Vec3::ZERO,
+            camera_zoom: 0.0,
             selected: 0,
             name_timer: 0.0,
             seed_label: String::new(),

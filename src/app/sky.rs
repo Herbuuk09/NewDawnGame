@@ -35,10 +35,10 @@ pub fn sky_light(hour: f32) -> SkyLight {
             dir: sun,
             strength,
             color: vec3(1.0, 0.66, 0.38).lerp(vec3(1.0, 0.97, 0.9), high),
-            scatter: strength * (0.5 - 0.15 * high),
+            scatter: strength * (0.75 - 0.2 * high),
         }
     } else {
-        SkyLight { dir: -sun, strength: strength * 0.7, color: vec3(0.78, 0.88, 1.0), scatter: strength * 0.035 }
+        SkyLight { dir: -sun, strength: strength * 0.7, color: vec3(0.66, 0.82, 1.0), scatter: strength * 0.02 }
     }
 }
 
@@ -144,8 +144,157 @@ fn draw_sky_dome(batch: &mut CubeBatch, camera: Vec3, hour: f32, sun: Vec3) {
     }
 }
 
+/// Yildiz sayisi
+const STARS: u32 = 420;
+
+/// Tekrarlanabilir rastgele sayi (0..1)
+fn hash(n: u32) -> f32 {
+    let mut h = n.wrapping_mul(0x9E37_79B1) ^ 0x5bd1_e995;
+    h = (h ^ (h >> 15)).wrapping_mul(0x85EB_CA6B);
+    h = (h ^ (h >> 13)).wrapping_mul(0xC2B2_AE35);
+    ((h ^ (h >> 16)) & 0xff_ffff) as f32 / 0x100_0000 as f32
+}
+
+/// Yildizin `time` anindaki parlakligi (0..1): her biri kendi hizinda parildar
+fn twinkle(star: u32, time: f32) -> f32 {
+    let (rate, start) = (1.2 + 3.2 * hash(star * 7 + 3), hash(star * 7 + 4) * TAU);
+    let wave = 0.5 + 0.5 * (time * rate + start).sin();
+    let spark = 0.5 + 0.5 * (time * rate * 2.7 + start * 1.7).sin();
+    0.35 + 0.65 * (wave * 0.7 + spark * 0.3).powf(1.5)
+}
+
+/// Gece yildizlari: gokle birlikte (Gunes'in yolu boyunca) doner, parildar;
+/// ufka ve aydinliga dogru soner. Parlak olanlar arti bicimli isildar.
+fn draw_stars(batch: &mut CubeBatch, camera: Vec3, hour: f32, time: f32) {
+    let night = 1.0 - daytime::daylight(hour);
+    if night < 0.05 {
+        return;
+    }
+    let (sin, cos) = ((hour - 5.0) / daytime::HOURS_PER_DAY * TAU).sin_cos();
+    for i in 0..STARS {
+        let (z, a) = (hash(i * 7) * 2.0 - 1.0, hash(i * 7 + 1) * TAU);
+        let flat = (1.0 - z * z).sqrt();
+        let (x, y) = (a.cos() * flat, a.sin() * flat);
+        let dir = vec3(x * cos + y * sin, y * cos - x * sin, z);
+        let height = (dir.y / 0.25).clamp(0.0, 1.0);
+        if height <= 0.0 {
+            continue;
+        }
+        let big = hash(i * 7 + 2).powi(5);
+        let shine = twinkle(i, time);
+        let alpha = night * night * height * shine * (0.45 + 0.55 * big);
+        let color = match i % 5 {
+            0 => Color::new(1.0, 0.86, 0.68, alpha),
+            1 | 2 => Color::new(0.72, 0.83, 1.0, alpha),
+            _ => Color::new(1.0, 1.0, 1.0, alpha),
+        };
+        let center = camera + dir * SKY_DISTANCE;
+        let right = dir.cross(Vec3::Z).normalize_or_zero();
+        let up = right.cross(dir);
+        let mut quad = |w: f32, h: f32, color: Color| {
+            let v = |x: f32, y: f32| macroquad::models::Vertex::new2(center + right * (x * w) + up * (y * h), vec2(0.0, 0.0), color);
+            batch.tri(None, [v(-1.0, -1.0), v(1.0, -1.0), v(1.0, 1.0)]);
+            batch.tri(None, [v(-1.0, -1.0), v(1.0, 1.0), v(-1.0, 1.0)]);
+        };
+        let size = 0.55 + 0.75 * big;
+        quad(size, size, color);
+        if big > 0.35 {
+            let ray = size * (1.5 + 2.2 * shine);
+            let faint = Color { a: alpha * 0.55, ..color };
+            quad(ray, size * 0.35, faint);
+            quad(size * 0.35, ray, faint);
+        }
+    }
+}
+
+/// Bulut hucresinin eni, kalinligi, tabaninin yuksekligi (blok)
+const CLOUD_CELL: f32 = 12.0;
+const CLOUD_THICK: f32 = 5.0;
+const CLOUD_BASE: f32 = 128.0;
+/// Bulutlar bu uzaklikta tamamen soner; ruzgarin hizi (blok / gercek sn)
+const CLOUD_REACH: f32 = 420.0;
+const CLOUD_WIND: f32 = 0.9;
+
+/// Bulut deseninin (x, z) hucresi dolu mu
+fn cloudy(x: i32, z: i32) -> bool {
+    let corner = |x: i32, z: i32, salt: u32| hash((x as u32).wrapping_mul(374_761_393) ^ (z as u32).wrapping_mul(668_265_263) ^ salt);
+    let noise = |size: f32, salt: u32| {
+        let (fx, fz) = (x as f32 / size, z as f32 / size);
+        let (ix, iz) = (fx.floor(), fz.floor());
+        let s = |t: f32| t * t * (3.0 - 2.0 * t);
+        let (tx, tz) = (s(fx - ix), s(fz - iz));
+        let (ix, iz) = (ix as i32, iz as i32);
+        let row = |dz: i32| corner(ix, iz + dz, salt) * (1.0 - tx) + corner(ix + 1, iz + dz, salt) * tx;
+        row(0) * (1.0 - tz) + row(1) * tz
+    };
+    noise(7.0, 11) * 0.62 + noise(2.6, 57) * 0.38 > 0.57
+}
+
+/// Bloklu bulutlar: ruzgarla yavasca kayar, uzakta soner. Arazinin ve
+/// oyuncularin ardindan cizilir (derinlige gore daglarin arkasinda kalir).
+/// `hours`: dunyanin basindan beri gecen oyun saati.
+pub fn draw_clouds(camera: Vec3, hour: f32, hours: f64) {
+    clear_light_tint();
+    // Bir oyun saati 120 sn; desen uzun oyunlarda da hassas kalsin diye f64
+    let drift = hours * 120.0 * CLOUD_WIND as f64;
+    let shift = (drift / CLOUD_CELL as f64).floor();
+    let slide = (drift - shift * CLOUD_CELL as f64) as f32;
+    let shift = shift as i64 as i32;
+    let sun = sun_direction(hour);
+    let day = daytime::daylight(hour);
+    let dusk = 1.0 - (sun.y.abs() / 0.4).clamp(0.0, 1.0);
+    let base = vec3(0.075, 0.10, 0.165).lerp(vec3(1.0, 1.0, 1.0), day);
+    let (low, high) = (CLOUD_BASE, CLOUD_BASE + CLOUD_THICK);
+    let vertex = |p: Vec3, shade: f32| {
+        let to = vec2(p.x - camera.x, p.z - camera.z);
+        let far = to.length() / CLOUD_REACH;
+        // Aksam Gunes'e bakan taraf turuncu, karsisi mor
+        let side = to.normalize_or_zero().dot(vec2(sun.x, sun.z).normalize_or_zero()) * 0.5 + 0.5;
+        let c = base.lerp(vec3(0.42, 0.36, 0.52).lerp(vec3(1.0, 0.62, 0.40), side), dusk * 0.75) * shade;
+        let a = 0.82 * (1.0 - ((far - 0.55) / 0.45).clamp(0.0, 1.0));
+        macroquad::models::Vertex::new2(p, vec2(0.0, 0.0), Color::new(c.x, c.y, c.z, a))
+    };
+    let reach = (CLOUD_REACH / CLOUD_CELL).ceil() as i32;
+    let (cx, cz) = (((camera.x - slide) / CLOUD_CELL).floor() as i32, (camera.z / CLOUD_CELL).floor() as i32);
+    let mut cells: Vec<(i32, i32)> = (-reach..=reach)
+        .flat_map(|dz| (-reach..=reach).map(move |dx| (dx, dz)))
+        .filter(|&(dx, dz)| dx * dx + dz * dz <= reach * reach && cloudy(cx + dx - shift, cz + dz))
+        .collect();
+    // Yakindan uzaga: saydam yuzler ust uste binmesin
+    cells.sort_by_key(|&(dx, dz)| dx * dx + dz * dz);
+    let mut batch = CubeBatch::new();
+    for (dx, dz) in cells {
+        let (x, z) = (cx + dx, cz + dz);
+        let (x0, z0) = (x as f32 * CLOUD_CELL + slide, z as f32 * CLOUD_CELL);
+        let (x1, z1) = (x0 + CLOUD_CELL, z0 + CLOUD_CELL);
+        let mut quad = |p: [Vec3; 4], shade: f32| {
+            let v = p.map(|p| vertex(p, shade));
+            batch.tri(None, [v[0], v[1], v[2]]);
+            batch.tri(None, [v[0], v[2], v[3]]);
+        };
+        // Yalnizca kameraya bakan dis yuzler
+        if camera.y > high {
+            quad([vec3(x0, high, z0), vec3(x1, high, z0), vec3(x1, high, z1), vec3(x0, high, z1)], 1.0);
+        } else if camera.y < low {
+            quad([vec3(x0, low, z0), vec3(x1, low, z0), vec3(x1, low, z1), vec3(x0, low, z1)], 0.84);
+        }
+        let open = |ox: i32, oz: i32| !cloudy(x + ox - shift, z + oz);
+        for (px, seen) in [(x0, camera.x < x0 && open(-1, 0)), (x1, camera.x > x1 && open(1, 0))] {
+            if seen {
+                quad([vec3(px, low, z0), vec3(px, low, z1), vec3(px, high, z1), vec3(px, high, z0)], 0.93);
+            }
+        }
+        for (pz, seen) in [(z0, camera.z < z0 && open(0, -1)), (z1, camera.z > z1 && open(0, 1))] {
+            if seen {
+                quad([vec3(x0, low, pz), vec3(x1, low, pz), vec3(x1, high, pz), vec3(x0, high, pz)], 0.89);
+            }
+        }
+    }
+    batch.flush();
+}
+
 /// Gokyuzu, Gunes ve Ay (arazinin arkasinda kalir: derinlige yazilmadan once cizilir)
-pub fn draw_sky_bodies(camera: Vec3, hour: f32) {
+pub fn draw_sky_bodies(camera: Vec3, hour: f32, time: f32) {
     clear_light_tint();
     let sun = sun_direction(hour);
     unsafe {
@@ -154,15 +303,25 @@ pub fn draw_sky_bodies(camera: Vec3, hour: f32) {
     let mut batch = CubeBatch::new();
     draw_sky_dome(&mut batch, camera, hour, sun);
     batch.flush();
+    draw_stars(&mut batch, camera, hour, time);
+    batch.flush();
     if sun.y > -0.2 {
         let low = 1.0 - (sun.y / 0.4).clamp(0.0, 1.0);
         let rise = ((sun.y + 0.2) / 0.2).clamp(0.0, 1.0);
         sky_halo(&mut batch, camera, sun, 0.55, Color::new(1.0, 0.95 - 0.27 * low, 0.80 - 0.42 * low, 0.55 * rise));
+        batch.flush();
+        // Gunes gozu alir: HDR'da bembeyaz parlar, cevresine tasar; ufukta
+        // yumusar ve turuncuya doner
+        let k = 1.0 - 0.45 * low;
+        let glow = |a: f32| Color::new(1.0, 0.93 - 0.30 * low, 0.78 - 0.50 * low, a * rise * k);
+        sky_halo(&mut batch, camera, sun, 0.50, glow(0.26));
+        sky_halo(&mut batch, camera, sun, 0.20, glow(0.85));
         sky_disc(&mut batch, camera, sun, SUN_SIZE, |v, _, _| match v {
-            1 => Color::from_rgba(255, 207, 71, 255),
-            2 => Color::from_rgba(255, 255, 164, 255),
-            _ => Color::from_rgba(255, 255, 224, 255),
+            1 => Color::new(1.0, 0.81 - 0.20 * low, 0.28 - 0.10 * low, k),
+            2 => Color::new(1.0, 1.0 - 0.22 * low, 0.64 - 0.30 * low, k),
+            _ => Color::new(1.0, 1.0 - 0.12 * low, 0.88 - 0.40 * low, k),
         });
+        crate::render::flush_glare(&mut batch);
     }
     let moon = -sun;
     if moon.y > -0.2 {
@@ -377,6 +536,18 @@ mod tests {
             assert!(l.dir.y > 0.04 || l.strength < 0.05, "ufukta golge soner");
         }
         assert!(sky_light(5.0).strength > 0.99 && sky_light(15.0).strength > 0.5);
+    }
+
+    #[test]
+    fn stars_twinkle_and_clouds_cover_part_of_the_sky() {
+        for star in 0..STARS {
+            let v: Vec<f32> = (0..200).map(|i| twinkle(star, i as f32 * 0.05)).collect();
+            let (lo, hi) = v.iter().fold((9.0f32, 0.0f32), |(a, b), &x| (a.min(x), b.max(x)));
+            assert!(lo > 0.3 && hi <= 1.0 && hi - lo > 0.3, "{star}: {lo}..{hi}");
+        }
+        let n = (-60..60).flat_map(|x| (-60..60).map(move |z| (x, z))).filter(|&(x, z)| cloudy(x, z)).count();
+        let share = n as f32 / 14400.0;
+        assert!((0.12..0.45).contains(&share), "bulut orani {share}");
     }
 
     #[test]

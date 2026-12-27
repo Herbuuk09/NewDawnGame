@@ -34,7 +34,7 @@ uniform vec4 Size;   // tam cozunurluk (piksel), 1 / tam cozunurluk
 uniform vec4 Flames[16]; // alevler (cizim kokune gore); w: guc
 
 const float AO_RADIUS = 1.1;
-const float RAY_LENGTH = 72.0;
+const float RAY_LENGTH = 48.0;
 
 // El, derinligin ilk %5'ine sikistirilir (character::draw_first_person_hand)
 const float HAND_DEPTH = 0.0501;
@@ -93,13 +93,14 @@ float light_shafts(vec3 dir, float len, float noise) {
         // Haritanin disi bilinmez: isik sayilmaz (kapali yere huzme sizmasin)
         if (max(e.x, e.y) < 0.495) lit += step(s.z - 0.0004, texture2D(ShadowMap, vec2(s.x * 0.5, s.y)).r);
     }
-    float amount = lit / 28.0 * limit / RAY_LENGTH;
+    // Us: golgeden gecen isinlar belirgin kararir, huzmeler birbirinden ayrilir
+    float amount = pow(lit / 28.0, 1.5) * (1.0 - exp(-limit / 12.0));
     // Isik kaynaktan gelir: ona dogru guclu (Henyey-Greenstein, g = 0.7), yanlarda yok denecek kadar
     float c = dot(dir, Sun.xyz);
     float phase = 0.51 / pow(max(1.49 - 1.4 * c, 0.02), 1.5) / 5.6;
     // Kaynagin tam onunde patlayip onu ortmesin: en cok ~0.4
     phase = max(phase - 0.02, 0.0);
-    return amount * phase / (1.0 + phase * 2.2);
+    return amount * (phase / (1.0 + phase * 1.3) * 1.5 + 0.045);
 }
 
 // Alevlerin havada biraktigi isik: 1 / (r^2 + e) yogunlugunun bakis isini
@@ -331,9 +332,9 @@ void main() {
     c *= exposure;
     if (rods > 0.0) {
         // Cubuk hucreler renk gormez: alisilan karanligin en los yerleri
-        // solar, hafif maviye kayar. Aydinlik yerler rengini korur.
-        float dim = rods * 0.85 * (1.0 - smoothstep(0.003, 0.05, raw));
-        c = mix(c, dot(c, vec3(0.12, 0.60, 0.28)) * vec3(0.84, 0.98, 1.22), dim);
+        // hafifce solar ve maviye kayar (cok olursa gece gri gorunur). Aydinlik yerler rengini korur.
+        float dim = rods * 0.22 * (1.0 - smoothstep(0.003, 0.05, raw));
+        c = mix(c, dot(c, vec3(0.12, 0.60, 0.28)) * vec3(0.70, 0.95, 1.45), dim);
     }
     if (Clip.w > 0.5) {
         // ACES'in en koyu ucu siyaha ezilir: gece agaclar secilsin diye orada
@@ -759,7 +760,10 @@ impl PostFx {
                 ctx.end_render_pass();
             }
         }
-        let shafts = if s.volumetric { frame.sky.color.powf(2.2) * frame.sky.scatter * frame.open } else { Vec3::ZERO };
+        let shafts = if s.volumetric { // Gunduz huzmeler sicak: gokyuzunun ve bulutun beyazindan ayrilir
+            let warm = if frame.sky.color.x > frame.sky.color.z { vec3(1.0, 0.86, 0.62) } else { Vec3::ONE };
+            frame.sky.color.powf(2.2) * warm * frame.sky.scatter * frame.open
+        } else { Vec3::ZERO };
         let uniforms = CompositeUniforms {
             half: inv(t.half.map_or((1, 1), |h| h.2)),
             clip: vec4(cam.z_near, cam.z_far, half.is_some() as u8 as f32, s.aces as u8 as f32),

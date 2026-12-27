@@ -24,11 +24,19 @@ void main() {
 }"#;
 
 thread_local! {
+    static SKY_MATERIAL: RefCell<Option<Option<Material>>> = const { RefCell::new(None) };
     static MATERIAL: RefCell<Option<Option<Material>>> = const { RefCell::new(None) };
     /// Cizim su an HDR sahneye mi gidiyor (degilse alev duz renkle cizilir)
     static HDR: Cell<bool> = const { Cell::new(false) };
     static DRAWN: Cell<bool> = const { Cell::new(false) };
 }
+
+const GLARE_FRAGMENT: &str = r#"#version 100
+precision mediump float;
+varying lowp vec4 color;
+void main() {
+    gl_FragColor = vec4(color.rgb * 4.0, color.a);
+}"#;
 
 /// Sahne cizimi baslarken `true` (hedef HDR ise), bitince `false`
 pub fn set_hdr(on: bool) {
@@ -57,6 +65,48 @@ pub fn flush_flames(batch: &mut CubeBatch) {
     if material.is_some() {
         gl_use_default_material();
     }
+}
+
+/// Gunes: gozu alacak kadar parlak, saydamligi olan, derinlige yazmayan cizim
+/// (bloom'da alev gibi yayilir). HDR yoksa duz renkle cizilir.
+pub fn flush_glare(batch: &mut CubeBatch) {
+    let material = HDR.with(|h| h.get()).then(sky_material).flatten();
+    if let Some(m) = &material {
+        gl_use_material(m);
+        DRAWN.with(|d| d.set(true));
+    }
+    batch.flush();
+    if material.is_some() {
+        gl_use_default_material();
+    }
+}
+
+fn sky_material() -> Option<Material> {
+    use miniquad::{BlendFactor, BlendState, BlendValue, Equation};
+    SKY_MATERIAL.with(|slot| {
+        slot.borrow_mut()
+            .get_or_insert_with(|| {
+                load_material(
+                    ShaderSource::Glsl { vertex: VERTEX, fragment: GLARE_FRAGMENT },
+                    MaterialParams {
+                        pipeline_params: PipelineParams {
+                            depth_test: miniquad::Comparison::Always,
+                            depth_write: false,
+                            color_blend: Some(BlendState::new(
+                                Equation::Add,
+                                BlendFactor::Value(BlendValue::SourceAlpha),
+                                BlendFactor::One,
+                            )),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                )
+                .map_err(|e| eprintln!("Gunes shader'i derlenemedi: {e:?}"))
+                .ok()
+            })
+            .clone()
+    })
 }
 
 fn material() -> Option<Material> {
