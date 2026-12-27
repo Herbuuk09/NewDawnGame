@@ -469,26 +469,43 @@ pub fn draw_sky_bodies(camera: Vec3, hour: f32, time: f32, scattering: bool) {
 /// `p`deki isik (gokyuzu, blok; 0..15): cevredeki sekiz hucrenin yumusak
 /// ortalamasi, yurudukce basamak basamak degismez. Opak hucreler sayilmaz.
 pub fn smooth_light(world: &World, p: Vec3) -> (f32, f32) {
+    let open = |c: Cell| {
+        let see_through = crate::world::light::opacity(world.get(c.0, c.1, c.2)).is_some();
+        see_through.then(|| world.light_at(c.0, c.1, c.2))
+    };
+    blend_light(p, open).unwrap_or_else(|| {
+        let c = cell_of(p);
+        let l = world.light_at(c.0, c.1, c.2);
+        (sky_of(l) as f32, block_of(l) as f32)
+    })
+}
+
+/// `open`: hucrenin isigi, opaksa None. Yalnizca `p`den acik hucrelerle
+/// ulasilanlar sayilir: kosenin caprazindaki dis hava iceriyi aydinlatmaz.
+fn blend_light(p: Vec3, open: impl Fn(Cell) -> Option<u8>) -> Option<(f32, f32)> {
     let base = p.floor();
     let f = p - base;
-    let (mut sky, mut blk, mut total) = (0.0, 0.0, 0.0);
-    for i in 0..8 {
-        let o = [i & 1, i >> 1 & 1, i >> 2];
-        let w = (0..3).fold(1.0, |w, k| w * if o[k] == 1 { f[k] } else { 1.0 - f[k] });
-        let c = (base.x as i32 + o[0], base.y as i32 + o[1], base.z as i32 + o[2]);
-        if w > 0.0 && crate::world::light::opacity(world.get(c.0, c.1, c.2)).is_some() {
-            let l = world.light_at(c.0, c.1, c.2);
-            sky += w * sky_of(l) as f32;
-            blk += w * block_of(l) as f32;
-            total += w;
+    let bit = |i: usize, k: usize| i >> k & 1;
+    let weight = |i: usize| (0..3).fold(1.0, |w, k| w * if bit(i, k) == 1 { f[k] } else { 1.0 - f[k] });
+    let light: [Option<u8>; 8] =
+        std::array::from_fn(|i| open((base.x as i32 + bit(i, 0) as i32, base.y as i32 + bit(i, 1) as i32, base.z as i32 + bit(i, 2) as i32)));
+    // Noktanin kendi hucresi; o doluysa en yakin acik hucre
+    let start = (0..8).filter(|&i| light[i].is_some()).max_by(|&a, &b| weight(a).total_cmp(&weight(b)))?;
+    let mut reached = [false; 8];
+    let mut queue = vec![start];
+    while let Some(i) = queue.pop() {
+        if !std::mem::replace(&mut reached[i], true) {
+            queue.extend((0..3).map(|k| i ^ 1 << k).filter(|&n| light[n].is_some()));
         }
     }
-    if total > 0.01 {
-        return (sky / total, blk / total);
+    let (mut sky, mut blk, mut total) = (0.0, 0.0, 0.0);
+    for i in (0..8).filter(|&i| reached[i]) {
+        let (l, w) = (light[i]?, weight(i));
+        sky += w * sky_of(l) as f32;
+        blk += w * block_of(l) as f32;
+        total += w;
     }
-    let c = cell_of(p);
-    let l = world.light_at(c.0, c.1, c.2);
-    (sky_of(l) as f32, block_of(l) as f32)
+    (total > 0.01).then(|| (sky / total, blk / total))
 }
 
 /// Elinde mesale olan oyuncunun cevreye yaydigi isik (bkz. SceneLight::held)
@@ -686,6 +703,21 @@ mod tests {
             let under = mid.with_y(CLOUD_MIDDLE) - dir * 50.0;
             assert!((cloud_cover(under, dir, hours) - cloud_cover(mid, Vec3::Y, hours)).abs() < 0.01);
         }
+    }
+
+    #[test]
+    fn corner_does_not_leak_outside_light() {
+        // Kosesi bos oda: duvarlar x = 1 ve z = 1'de, (1, _, 1) disarinin havasi
+        let room = |c: Cell| match (c.0 >= 1, c.2 >= 1) {
+            (false, false) => Some(crate::world::light::pack(0, 0)),
+            (true, true) => Some(crate::world::light::pack(15, 0)),
+            _ => None,
+        };
+        assert_eq!(super::blend_light(vec3(0.3, 5.2, 0.3), room), Some((0.0, 0.0)));
+        // Duvar yoksa isik eskisi gibi yumusak gecer
+        let field = |c: Cell| Some(crate::world::light::pack(if c.0 >= 1 { 10 } else { 0 }, 0));
+        let (sky, _) = super::blend_light(vec3(0.3, 5.2, 0.3), field).unwrap();
+        assert!((sky - 3.0).abs() < 0.01, "{sky}");
     }
 
     #[test]
