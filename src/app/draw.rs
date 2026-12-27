@@ -370,6 +370,7 @@ impl App {
             head_pitch: g.player.pitch,
             walk_phase: g.player_anim.phase,
             walk_amount: g.player_anim.amount,
+            run: g.player_anim.run,
             swing: g.player_anim.swing_progress(),
             crouch: g.player.crouching,
             crawl: g.player_anim.crawl(),

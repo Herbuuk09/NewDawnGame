@@ -179,7 +179,7 @@ pub fn sky_tones(hour: f32, scattering: bool) -> crate::render::SkyTones {
 /// Sisin cikabildigi en yuksek yer: daglarin tepesi
 const FOG_TOP: f32 = 66.0;
 
-/// Gunun saatine gore sis: safakta en yogun, oglen belli belirsiz
+/// Gunun saatine gore sis: safakta yogun, sonra yakinda neredeyse hic
 /// `eye`: kameranin yuksekligi; sis dagda da oyuncunun cevresinde kalir
 pub fn fog(hour: f32, time: f32, eye: f32) -> crate::render::FogFrame {
     let near = |at: f32, width: f32| {
@@ -187,8 +187,11 @@ pub fn fog(hour: f32, time: f32, eye: f32) -> crate::render::FogFrame {
         let d = d.min(daytime::HOURS_PER_DAY - d) / width;
         (-d * d).exp()
     };
-    let density = 0.0009 + 0.0075 * near(0.4, 1.4) + 0.003 * near(10.0, 1.2) + 0.0012 * (1.0 - daytime::daylight(hour));
-    crate::render::FogFrame { density, base: (eye - 2.0).clamp(crate::blocks::SEA as f32 + 3.0, FOG_TOP), time: time % 3600.0 }
+    let morning = 0.0085 * near(0.4, 1.3);
+    // Uzaktaki sis eski egrisinde: yalnizca 40 blok kadar yol kaldigi icin iki kati
+    let far = 2.0 * (0.0009 + 0.0075 * near(0.4, 1.4) + 0.003 * near(10.0, 1.2) + 0.0012 * (1.0 - daytime::daylight(hour)));
+    let density = 0.00012 + morning;
+    crate::render::FogFrame { density, far, base: (eye - 2.0).clamp(crate::blocks::SEA as f32 + 3.0, FOG_TOP), time: time % 3600.0 }
 }
 
 /// Yildiz sayisi
@@ -682,6 +685,16 @@ mod tests {
             let dir = vec3(0.6, 0.8, 0.0);
             let under = mid.with_y(CLOUD_MIDDLE) - dir * 50.0;
             assert!((cloud_cover(under, dir, hours) - cloud_cover(mid, Vec3::Y, hours)).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn near_fog_is_a_morning_thing() {
+        let fog = |hour: f32| super::fog(hour, 0.0, 30.0);
+        assert!(fog(0.4).density > 0.007);
+        for hour in [4.0, 5.0, 8.0, 10.0, 15.0] {
+            assert!(fog(hour).density < 0.0002, "{hour}: {}", fog(hour).density);
+            assert!(fog(hour).far > 0.0015, "uzakta hep var");
         }
     }
 

@@ -151,14 +151,10 @@ const BOUNCE_FRAGMENT: &str = r#"
 uniform sampler2D Scene;
 uniform vec4 Mode; // voxel GI, SSGI, contact shadow acik; w: gorus alani 1 / tan(dikey/2)
 
-vec3 radiance(vec3 cell_at, vec3 from, float level) {
-    vec4 c = texture2D(VoxColor, vox_uv(floor(cell_at + 0.5), level));
-    vec2 l = texture2D(VoxLight, vox_uv(floor(cell_at + 0.5), level)).rg;
-    return pow(c.rgb, vec3(2.2)) * lit_level(l, from, 0.62);
-}
-
 // Yarim kureye bes koni: hucreler uzaklastikca buyur
-vec3 cone_trace(vec3 p, vec3 n, float noise) {
+// Isik, carpilan blogun kendisinden degil koninin geldigi bos hucreden okunur
+// (`own`: yuzeyin onundeki hucre): ince duvarin disindaki gun isigi iceri sizmaz
+vec3 cone_trace(vec3 p, vec3 n, vec2 own, float noise) {
     vec3 a = normalize(abs(n.y) < 0.9 ? cross(n, vec3(0.0, 1.0, 0.0)) : vec3(1.0, 0.0, 0.0));
     vec3 b = cross(n, a);
     vec3 sum = vec3(0.0);
@@ -168,6 +164,8 @@ vec3 cone_trace(vec3 p, vec3 n, float noise) {
         float weight = i == 4 ? 0.28 : 0.18;
         float left = 1.0;
         float t = 0.55 + noise * 0.6;
+        vec3 last = floor(p + n * 0.5 + 0.5);
+        vec2 seen = own;
         for (int k = 0; k < 9; k++) {
             float width = t * 0.8;
             float level = width < 1.4 ? 0.0 : (width < 3.2 ? 1.0 : 2.0);
@@ -178,10 +176,20 @@ vec3 cone_trace(vec3 p, vec3 n, float noise) {
             vec3 at = p + n * 0.55 + d * t + spread * size;
             vec3 cell = floor(at + 0.5);
             if (left < 0.05 || !vox_inside(cell)) break;
-            float fill = texture2D(VoxColor, vox_uv(cell, level)).a;
-            if (fill > 0.02) {
-                sum += radiance(at, at - d * size, level) * (fill * left * weight);
-                left *= 1.0 - fill;
+            if (texture2D(VoxColor, vox_uv(cell, 0.0)).a < 0.5) {
+                // Isik blok basina en cok bir seviye (1/15) degisir; aradaki
+                // bloktan cok artiyorsa iki okuma arasinda bir duvar atlanmistir
+                vec2 here = texture2D(VoxLight, vox_uv(cell, 0.0)).rg;
+                if (max(here.x - seen.x, here.y - seen.y) > (dot(abs(cell - last), vec3(1.0)) + 0.5) / 15.0) break;
+                seen = here;
+                last = cell;
+            }
+            vec4 block = texture2D(VoxColor, vox_uv(cell, level));
+            if (block.a > 0.02) {
+                // Gunes bos hucrenin ortasindan sorulur: duvarla tavanin
+                // birlestigi yerde golge haritasi yanilir, kose parlardi
+                sum += pow(block.rgb, vec3(2.2)) * lit_level(seen, last, 0.62) * (block.a * left * weight);
+                left *= 1.0 - block.a;
             }
             t += max(0.8, width * 0.75);
         }
@@ -241,11 +249,11 @@ void main() {
     vec3 n = surface(t, p);
     vec3 at = p + Eye.xyz;
     vec3 light = vec3(0.0);
-    if (Mode.x > 0.5) light += cone_trace(at, n, noise);
     if (Mode.y > 0.5 && z < 60.0) light += screen_bounce(t, p, n, z, noise);
     // Yuzeyin kendi isigi: bolununce geriye yuzeyin rengiyle carpilacak oran kalir
     vec3 cell = floor(at + n * 0.5 + 0.5);
     vec2 own = vox_inside(cell) ? texture2D(VoxLight, vox_uv(cell, 0.0)).rg : vec2(1.0, 0.0);
+    if (Mode.x > 0.5) light += cone_trace(at, n, own, noise);
     // Golge burada hesaba katilmaz: haritadan sert okunan golge, cizilen yumusak
     // golgeyle ust uste gelmez ve kenarinda parlak bir cerceve birakirdi
     light /= lit_open(own, max(dot(n, Sun.xyz), 0.0) * 0.5) + 0.02;
@@ -266,7 +274,7 @@ void main() {
 /// rgb: sisten gelen isik (dogrusal), a: sisin gecirdigi
 const FOG_FRAGMENT: &str = r#"
 uniform vec4 Fog;    // yogunluk, taban yuksekligi, zaman (sn), Gunes'in gucu
-uniform vec4 FogSky; // gokyuzunun rengi (dogrusal)
+uniform vec4 FogSky; // gokyuzunun rengi (dogrusal); w: uzaktaki sisin yogunlugu
 
 const float FOG_END = 80.0;
 
@@ -301,7 +309,10 @@ void main() {
         before = edge;
         vec3 cell = floor(p + 0.5);
         vec2 l = vox_inside(cell) ? texture2D(VoxLight, vox_uv(cell, 0.0)).rg : vec2(p.y < 0.0 ? 0.0 : 1.0, 0.0);
-        float density = Fog.x * exp(-max(p.y - Fog.y, 0.0) / 11.0) * clumps(p) * mix(0.35, 1.0, l.r);
+        // Duvarin icine denk gelen okuma disarinin isigini tasimasin
+        if (vox_inside(cell) && texture2D(VoxColor, vox_uv(cell, 0.0)).a > 0.5) l = vec2(0.0);
+        // Yakindaki sis saate bagli, uzaktaki hep ayni
+        float density = max(Fog.x, FogSky.w * smoothstep(30.0, 55.0, length(p - Eye.xyz))) * exp(-max(p.y - Fog.y, 0.0) / 11.0) * clumps(p) * mix(0.35, 1.0, l.r);
         float pass = exp(-density * size);
         vec3 light = FogSky.rgb * pow(l.r, 2.0) + Torch.rgb * pow(l.g, 3.0) * 0.55;
         if (Fog.w > 0.0) light += SunLight.rgb * (sunny(p) * smoothstep(0.0, 0.5, l.r) * phase * Fog.w);
@@ -694,8 +705,10 @@ pub struct PostFrame {
 /// Bu karenin sisi
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FogFrame {
-    /// Blok basina yogunluk
+    /// Oyuncunun yakinindaki yogunluk (blok basina)
     pub density: f32,
+    /// Uzaktaki sisin yogunlugu: gun boyu surer
+    pub far: f32,
     /// Sisin en yogun oldugu yukseklik
     pub base: f32,
     pub time: f32,
@@ -1110,7 +1123,7 @@ impl PostFx {
             let fog_sky = frame.tones.far.lerp(frame.tones.top, 0.35).powf(2.2) * (0.35 + 0.65 * day);
             let jobs = [
                 (s.bounce(), self.bounce.as_ref(), [modes, Vec4::ZERO], true),
-                (s.fog, self.fog.as_ref(), [vec4(frame.fog.density, frame.fog.base, frame.fog.time, strength * day), fog_sky.extend(0.0)], false),
+                (s.fog, self.fog.as_ref(), [vec4(frame.fog.density, frame.fog.base, frame.fog.time, strength * day), fog_sky.extend(frame.fog.far)], false),
             ];
             for (i, (wanted, pipeline, own, needs_scene)) in jobs.into_iter().enumerate() {
                 let (true, Some(pipeline), Some(v), Some(&(pass, _))) = (wanted, pipeline, frame.voxels, t.lit.get(i)) else {
