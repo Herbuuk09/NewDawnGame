@@ -64,7 +64,7 @@ impl App {
                     }
                 }
             }
-            State::MainMenu => match self.menus.main_menu.draw(&self.settings.player_name, mouse, clicked) {
+            State::MainMenu => match self.menus.main_menu.draw(&self.settings.player_name, &self.gfx.textures.blocks, mouse, clicked) {
                 MainMenuAction::None => {}
                 MainMenuAction::Singleplayer => {
                     self.menus.world_list.refresh();
@@ -319,8 +319,8 @@ impl App {
         let menu_bg = |t: f64| crate::theme::draw_backdrop(t as f32);
         match which {
             "menu" => {
-                menu_bg(get_time());
-                let _ = self.menus.main_menu.draw("Şükrü_Çağ", away, false);
+                crate::theme::draw_menu_backdrop(get_time() as f32);
+                let _ = self.menus.main_menu.draw("Şükrü_Çağ", &self.gfx.textures.blocks, away, false);
             }
             "create" => {
                 menu_bg(get_time());

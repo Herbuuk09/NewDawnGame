@@ -175,6 +175,8 @@ pub enum Style {
     Normal,
     /// Turuncu ama altin cerceveli: ana eylem ("Oyna", "Kaydet")
     Primary,
+    /// Ana menunun buyuk dugmesi: daha acik yuz, daha buyuk yazi
+    Hero,
     /// Kirmizi: cikis / silme
     Danger,
 }
@@ -474,6 +476,42 @@ pub fn draw_skin_centered(key: &str, cx: f32, cy: f32) -> bool {
 /// ufukta batan gunes ve karanlik bloklu arazi silueti.
 /// Paket "backdrop" verdiyse o resim ekrani kaplayacak sekilde cizilir.
 pub fn draw_backdrop(time: f32) {
+    draw_backdrop_scene(time, None);
+}
+
+/// Ufuk cizgisinin ekrandaki yeri (yukseklige oran)
+const HORIZON: f32 = 0.80;
+
+/// Ana menude ufuktan dogan buyuk logo gunesi: taban ortasi ve yuksekligi
+#[derive(Clone, Copy)]
+pub struct MenuSun {
+    pub base: Vec2,
+    pub height: f32,
+}
+
+/// Menu olcegi: tasarim 1536x864 ekrana gore yapildi
+pub fn menu_scale() -> f32 {
+    (screen_width() / 1536.0).min(screen_height() / 864.0).clamp(0.55, 1.6)
+}
+
+pub fn menu_sun() -> MenuSun {
+    MenuSun {
+        base: vec2(screen_width() * 0.70, screen_height() * HORIZON),
+        height: 470.0 * menu_scale(),
+    }
+}
+
+/// Ana menunun arka plani: ayni manzara, gunesin yerinde oyunun logosu
+pub fn draw_menu_backdrop(time: f32) {
+    draw_backdrop_scene(time, Some(menu_sun()));
+}
+
+/// Logo gunesini tabani ufukta olacak sekilde cizer
+fn draw_menu_sun(sun: &MenuSun) {
+    draw_logo_image(sun.base.x, sun.base.y - sun.height * 0.985, sun.height);
+}
+
+fn draw_backdrop_scene(time: f32, menu: Option<MenuSun>) {
     let (w, h) = (screen_width(), screen_height());
     if let Some((_, p)) = skin_part("backdrop") {
         // Ekrani kaplar (tasan kisim kirpilir), en-boy orani korunur
@@ -481,9 +519,12 @@ pub fn draw_backdrop(time: f32) {
         let (sw, sh) = (w / k, h / k);
         let src = Rect::new((p.src.w - sw) / 2.0, (p.src.h - sh) / 2.0, sw, sh);
         blit(&p, src, Rect::new(0.0, 0.0, w, h), WHITE);
+        if let Some(sun) = &menu {
+            draw_menu_sun(sun);
+        }
         return;
     }
-    let horizon = h * 0.80;
+    let horizon = h * HORIZON;
 
     // Gokyuzu gecisi
     let stops = [
@@ -519,9 +560,12 @@ pub fn draw_backdrop(time: f32) {
     }
 
     // Gunes: ufukta yari batmis kare
-    let sun_x = w * 0.5;
-    for r in (1..7).rev() {
-        let rr = 40.0 + r as f32 * 26.0;
+    let sun_x = menu.map_or(w * 0.5, |s| s.base.x);
+    // Tepe ve agaclarin acik birakacagi yari genislik (sadece menu gunesinde)
+    let clear = menu.map_or(0.0, |s| s.height * 0.70);
+    let (rings, ring_step) = menu.map_or((7, 26.0), |s| (10, s.height * 0.11));
+    for r in (1..rings).rev() {
+        let rr = 40.0 + r as f32 * ring_step;
         draw_rectangle(
             sun_x - rr,
             horizon - rr * 0.55,
@@ -530,7 +574,9 @@ pub fn draw_backdrop(time: f32) {
             Color::new(1.0, 0.82, 0.55, 0.035),
         );
     }
-    draw_rectangle(sun_x - 46.0, horizon - 34.0, 92.0, 40.0, Color::new(1.0, 0.93, 0.72, 1.0));
+    if menu.is_none() {
+        draw_rectangle(sun_x - 46.0, horizon - 34.0, 92.0, 40.0, Color::new(1.0, 0.93, 0.72, 1.0));
+    }
 
     // Bloklu bulutlar (yavasca kayar)
     let cloud = Color::new(0.33, 0.24, 0.32, 0.55);
@@ -547,11 +593,19 @@ pub fn draw_backdrop(time: f32) {
         draw_rectangle(x, y + ch - 6.0, cw, 6.0, cloud_top);
     }
 
+    // Logo gunesi bulutlarin onunde: isinlari kapanmasin
+    if let Some(sun) = &menu {
+        draw_menu_sun(sun);
+    }
+
     // Uzak tepe silueti (sisli)
     let block = 16.0;
     let cols = (w / block) as i32 + 2;
     for i in 0..cols {
         let fx = i as f32;
+        if ((fx + 0.5) * block - sun_x).abs() < clear {
+            continue;
+        }
         let n = ((fx * 0.21).sin() * 1.6 + (fx * 0.07).cos() * 2.4).round().max(0.0);
         let top = horizon - n * block;
         draw_rectangle(fx * block, top, block, horizon - top + 1.0, Color::new(0.30, 0.22, 0.28, 1.0));
@@ -562,6 +616,9 @@ pub fn draw_backdrop(time: f32) {
     let tree_block = 22.0;
     for i in 0..9u32 {
         let tx = hash(i * 29 + 3) * w;
+        if (tx - sun_x).abs() < clear + tree_block {
+            continue;
+        }
         let trunk = 2.0 + (hash(i * 31) * 2.0).floor();
         let base = horizon;
         draw_rectangle(tx, base - trunk * tree_block, tree_block * 0.6, trunk * tree_block, ground);
@@ -586,7 +643,8 @@ pub fn draw_backdrop(time: f32) {
         draw_rectangle(0.0, horizon + k as f32 * 6.0, w, 6.0, Color::new(1.0, 0.70, 0.50, a));
     }
     // Hafif karartma: dugmeler one ciksin
-    draw_rectangle(0.0, 0.0, w, h, Color::new(0.05, 0.03, 0.08, 0.18));
+    let dim = if menu.is_some() { 0.08 } else { 0.18 };
+    draw_rectangle(0.0, 0.0, w, h, Color::new(0.05, 0.03, 0.08, dim));
 }
 
 // ======================= LOGO GORSELI / PENCERE IKONU =======================
@@ -1037,8 +1095,8 @@ pub fn button_key(prefix: &str, style: Style, enabled: bool, hover: bool, presse
         ("tab", _) => "tab",
         (_, Style::Danger) if hover => "button_danger_hover",
         (_, Style::Danger) => "button_danger",
-        (_, Style::Primary) if hover => "button_primary_hover",
-        (_, Style::Primary) => "button_primary",
+        (_, Style::Primary | Style::Hero) if hover => "button_primary_hover",
+        (_, Style::Primary | Style::Hero) => "button_primary",
         _ if pressed => "button_pressed",
         _ if hover => "button_hover",
         _ => "button",
@@ -1103,7 +1161,8 @@ fn draw_button_with(
         None => draw_button_shape(x, y, w, h, style, enabled, hover),
     }
     // Yazi dugmeye sigmazsa kuculur
-    let mut size = (h * 0.50).clamp(16.0, 32.0);
+    let largest = if style == Style::Hero { 60.0 } else { 32.0 };
+    let mut size = (h * 0.50).clamp(16.0, largest);
     let mut d = measure(label, size);
     while d.width > w - inset * 2.0 - 10.0 && size > 12.0 {
         size -= 1.0;
@@ -1138,8 +1197,8 @@ fn draw_flat_button(label: &str, x: f32, y: f32, w: f32, h: f32, style: Style, e
     let pressed = hover && is_mouse_button_down(MouseButton::Left);
     let face = match (style, enabled) {
         (_, false) => flat::BUTTON_DISABLED,
-        (Style::Primary, _) if hover => flat::ACCENT_HOVER,
-        (Style::Primary, _) => flat::ACCENT,
+        (Style::Primary | Style::Hero, _) if hover => flat::ACCENT_HOVER,
+        (Style::Primary | Style::Hero, _) => flat::ACCENT,
         (Style::Danger, _) if hover => flat::DANGER_HOVER,
         (Style::Danger, _) => flat::DANGER,
         _ if pressed => flat::BUTTON_PRESSED,
@@ -1160,6 +1219,7 @@ fn draw_button_shape(x: f32, y: f32, w: f32, h: f32, style: Style, enabled: bool
     let (face, face_hover, dark, line) = match style {
         Style::Danger => (RED, RED_HOVER, RED_DARK, RED_LINE),
         Style::Primary => (ORANGE, ORANGE_HOVER, ORANGE_DARK, GOLD),
+        Style::Hero => (ORANGE_HOVER, mix(ORANGE_HOVER, WHITE, 0.22), ORANGE_DARK, CREAM),
         Style::Normal => (ORANGE, ORANGE_HOVER, ORANGE_DARK, CREAM),
     };
     let (face, dark, line) = if !enabled {

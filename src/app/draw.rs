@@ -158,7 +158,12 @@ impl App {
         set_default_camera();
 
         if !f.show_world {
-            theme::draw_backdrop(get_time() as f32);
+            let time = get_time() as f32;
+            if self.state == State::MainMenu {
+                theme::draw_menu_backdrop(time);
+            } else {
+                theme::draw_backdrop(time);
+            }
             return;
         }
         // Sahne ekrana: MSAA indirme / FXAA (Dev-A, render/target.rs)

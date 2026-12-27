@@ -7,7 +7,8 @@ use crate::survival::{
     slot_accepts, xp_level, Chest, Corpse, CraftGrid, Furnace, Inventory, Recipe, Stack, HOTBAR_SLOTS, INVENTORY_SLOTS,
     MAX_HEALTH, recipes, SMELT_TIME,
 };
-use crate::character::{draw_character, draw_held_item, head_yaw_for, Look, Pose};
+use super::portrait::{draw_portrait, PortraitCamera};
+use crate::character::{head_yaw_for, Pose};
 use crate::theme;
 use crate::world::block_name;
 use crate::{PLANKS, WOODEN_PICKAXE};
@@ -140,8 +141,6 @@ fn draw_shield(x: f32, y: f32, color: Color, outline: Color) {
 // ---- Karakter onizlemesi (3B model, kendi render hedefine cizilir) ----
 /// Onizleme alaninin yuksekligi (altinda oyuncu adi icin yer kalir)
 const PREVIEW_H: f32 = 190.0;
-/// Netlik icin render hedefi ekrandaki alanin bu kati cozunurlukte
-const PREVIEW_SUPERSAMPLE: f32 = 2.0;
 /// Kamera: modelin onunde, yuz hizasinin biraz altinda, karsidan bakar
 const PREVIEW_CAM_DIST: f32 = 5.0;
 const PREVIEW_CAM_Y: f32 = 0.95;
@@ -154,38 +153,6 @@ const PREVIEW_MAX_YAW: f32 = 1.0;
 const PREVIEW_MAX_PITCH: f32 = 0.6;
 /// Fareye donuste govdenin payi (gerisini kafa yapar)
 const PREVIEW_BODY_SHARE: f32 = 0.35;
-
-thread_local! {
-    /// Onizleme render hedefi: bir kez olusur, her karede yeniden kullanilir.
-    /// Bilerek birakilir (leak): program kapanirken macroquad baglami yokken
-    /// Drop calisip cokmesin.
-    static PREVIEW_TARGET: std::cell::RefCell<Option<(&'static RenderTarget, (u32, u32))>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Onizleme render hedefi (boyut degisirse yenisi olusur; boyut sabit)
-fn preview_target(w: u32, h: u32) -> &'static RenderTarget {
-    PREVIEW_TARGET.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        match *slot {
-            Some((rt, size)) if size == (w, h) => rt,
-            _ => {
-                let rt = render_target_ex(
-                    w,
-                    h,
-                    RenderTargetParams {
-                        sample_count: 1,
-                        depth: true,
-                    },
-                );
-                rt.texture.set_filter(FilterMode::Linear);
-                let rt: &'static RenderTarget = Box::leak(Box::new(rt));
-                *slot = Some((rt, (w, h)));
-                rt
-            }
-        }
-    })
-}
 
 /// Fare imlecinin kafaya gore konumundan (piksel; sag ve asagi pozitif)
 /// modelin pozu: (govde yaw, kafa yaw, kafa pitch). Model karsiya (+Z, bize)
@@ -210,35 +177,15 @@ pub fn bench_preview_mouse() -> Vec2 {
     vec2(x + INV_LEFT_W - 20.0, y + 30.0)
 }
 
-/// Oyundaki 3B oyuncu modelini (eldeki esyayla) (x, y, w, h) alanina cizer.
-/// Kendi derinlikli render hedefini kullanir; sonra 2B arayuz kamerasina doner.
-fn draw_character_preview(
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    held: Option<u8>,
-    textures: &HashMap<(u8, u8), Texture2D>,
-    mouse: Vec2,
-) {
-    let tw = (w * PREVIEW_SUPERSAMPLE).round().max(1.0) as u32;
-    let th = (h * PREVIEW_SUPERSAMPLE).round().max(1.0) as u32;
-    let target = preview_target(tw, th);
-    let camera = Camera3D {
-        position: vec3(0.0, PREVIEW_CAM_Y, PREVIEW_CAM_DIST),
-        target: vec3(0.0, PREVIEW_CAM_Y, 0.0),
-        up: Vec3::Y,
-        fovy: PREVIEW_FOV_DEG.to_radians(),
-        aspect: Some(tw as f32 / th as f32),
-        render_target: Some(target.clone()),
-        z_near: 0.5,
-        z_far: 20.0,
-        ..Default::default()
+/// Oyundaki 3B oyuncu modelini (eldeki esyayla) `area` alanina cizer.
+fn draw_character_preview(area: Rect, held: Option<u8>, textures: &HashMap<(u8, u8), Texture2D>, mouse: Vec2) {
+    let view = PortraitCamera {
+        distance: PREVIEW_CAM_DIST,
+        center_y: PREVIEW_CAM_Y,
+        fov_deg: PREVIEW_FOV_DEG,
     };
     // Kafanin ekrandaki yeri: fare ona gore yorumlanir
-    let clip = camera.matrix() * vec4(0.0, PREVIEW_HEAD_Y, 0.0, 1.0);
-    let ndc = clip.truncate() / clip.w.max(1e-4);
-    let head = vec2(x + (ndc.x * 0.5 + 0.5) * w, y + (0.5 - ndc.y * 0.5) * h);
+    let head = view.project(area, PREVIEW_HEAD_Y);
     let (body_yaw, head_yaw, head_pitch) = preview_look(mouse.x - head.x, mouse.y - head.y);
     let pose = Pose {
         body_yaw,
@@ -248,28 +195,7 @@ fn draw_character_preview(
         held,
         ..Default::default()
     };
-
-    // set_camera onceki 2B cizimleri hedefe (ekrana) bosaltir; sonra temizlik
-    // sadece onizleme hedefinin renk + derinligini siler.
-    set_camera(&camera);
-    clear_background(Color::new(0.0, 0.0, 0.0, 0.0));
-    let hand = draw_character(Vec3::ZERO, &pose, &Look::local(), 1.0);
-    if let Some(id) = held {
-        draw_held_item(hand, id, textures);
-    }
-    // 2B arayuze geri don (derinlik testi ve hedef burada kapanir)
-    set_default_camera();
-    draw_texture_ex(
-        &target.texture,
-        x,
-        y,
-        WHITE,
-        DrawTextureParams {
-            dest_size: Some(vec2(w, h)),
-            flip_y: true,
-            ..Default::default()
-        },
-    );
+    draw_portrait(area, view, &pose, textures);
 }
 
 fn draw_left_column(
@@ -288,10 +214,7 @@ fn draw_left_column(
     draw_inner_box(lx, y + 20.0, lw, 222.0);
     let cx = lx + lw / 2.0;
     draw_character_preview(
-        lx + 3.0,
-        y + 23.0,
-        lw - 6.0,
-        PREVIEW_H,
+        Rect::new(lx + 3.0, y + 23.0, lw - 6.0, PREVIEW_H),
         held,
         textures,
         mouse,
