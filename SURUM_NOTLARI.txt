@@ -5,6 +5,28 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.24.0 ===
+
+Yeni
+- Isik bloklardan seker: aydinlik yuzeyler cevresini de aydinlatir.
+- Volumetrik sis: sabah erken saatlerde yogun, sonra yakinda neredeyse yok; uzaklarda hep surer.
+- Su, cevresindeki bloklari, bulutlari ve gokyuzunu yansitir.
+- Uzak daglar havanin rengine karisir. Kucuk temas yerlerinde de golge olusur.
+- Bulutlar yere golge dusurur ve daha yuksekte durur.
+- Yonetici paneli (F12): oyun modu, zaman ve canli dogurma.
+- Karakter goz kirpar, birinci sahista dururken hafifce nefes alir.
+- Yere yatma ve kalkma artik animasyonlu.
+
+Degisiklik
+- Kosarken govde ve kafa hafifce one egilir.
+- Ziplarken bacaklar sirayla one gecer.
+- Iskeletler bir oyun gunu sonra icindeki esyalarla birlikte tozlasip yok olur.
+- Isik yapraklarin icinden gecmez.
+
+Duzeltme
+- Kapali odalara disarinin isigi sizmaz; koselerdeki turuncu isik giderildi.
+- Kapali odanin kosesinde el ve karakter disarinin isigini almaz.
+
 === Pre-Alpha v0.23.0 ===
 
 Yeni
