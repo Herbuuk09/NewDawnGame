@@ -59,7 +59,9 @@ pub struct BenchArgs {
     pub hour: Option<f32>,
     /// `--bench-fx N`: isik efektleri, toplam: golge 1 (dusuk) / 2 (yuksek),
     /// AO 4, volumetrik 8, isik gecirgenligi 16, ACES 32, bloom 64, glow 128,
-    /// auto exposure 256, eye / light / dark adaptation 512 / 1024 / 2048. Varsayilan 0 (eski olcumler).
+    /// auto exposure 256, eye / light / dark adaptation 512 / 1024 / 2048,
+    /// voxel GI 4096, SSGI 8192, contact shadows 16384, sis 32768, atmosfer 65536,
+    /// isin izleme 131072. Varsayilan 0 (eski olcumler).
     pub fx: u32,
     /// `--bench-shot-at <sn>`: ekran goruntusunun alinacagi saniye (uzak arazinin
     /// yuklenmesini beklemek icin; varsayilan isinma icinde)
@@ -98,7 +100,7 @@ pub enum BenchShot {
 }
 
 /// Butun isik efektleri en yuksekte (bkz. BenchArgs::fx)
-pub const FX_ALL: u32 = 2 + 4 + 8 + 16 + 32 + 64 + 128 + 256 + 512 + 1024 + 2048;
+pub const FX_ALL: u32 = 2 + 4 + 8 + 16 + 32 + 64 + 128 + 256 + 512 + 1024 + 2048 + 4096 * 63;
 
 impl BenchShot {
     pub fn parse(s: &str) -> Option<BenchShot> {

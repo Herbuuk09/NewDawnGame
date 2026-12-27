@@ -8,12 +8,14 @@ mod mesh;
 mod postfx;
 mod shadow;
 mod target;
+mod voxels;
 pub use atlas::*;
 pub use flame::*;
 pub use mesh::*;
 pub use postfx::*;
 pub use shadow::*;
 pub use target::*;
+pub use voxels::*;
 
 const CHUNK_VERTEX: &str = r#"#version 100
 // [World-RAM] 8 bayt, dort 16 bit alan (bkz. render/mesh.rs ChunkVertex):
@@ -83,6 +85,12 @@ uniform highp vec4 Eye;
 // Bulut haritasi (hucre basina bir piksel); xy: baslangici, z: 1 / hucre eni, w: golgenin gucu
 uniform sampler2D Clouds;
 uniform highp vec4 Cloud;
+// Sudaki yansima (isin izleme): gokyuzunun rengi ufukta (Gunes'in tarafi ve
+// karsisi) ve tepede. SkySun.w: acik, SkyFar.w: bulutun parlakligi, SkyTop.w: zaman (sn)
+uniform mediump vec4 SkySun;
+uniform mediump vec4 SkyFar;
+uniform highp vec4 SkyTop;
+//VOXELS
 
 // Hucrenin isigi: rgb = renk * parlaklik, a = isigin gokyuzunden gelen payi.
 // Ayni formul: SceneLight::tint. `n` = yuzun yonu (bilinmiyorsa 0)
@@ -185,6 +193,75 @@ vec3 face_normal() {
     return dot(n, Eye.xyz - wpos) < 0.0 ? -n : n;
 }
 
+// Isinin gordugu gokyuzu (daytime::sky_color_at'in ozeti), bulutlar ve Gunes
+vec3 sky_seen(vec3 p, vec3 d) {
+    float side = dot(d.xz, normalize(Sun.xz + 0.0001)) * 0.5 + 0.5;
+    vec3 c = mix(mix(SkyFar.rgb, SkySun.rgb, side), SkyTop.rgb, pow(clamp(d.y, 0.0, 1.0), 0.55));
+    c += SunColor.rgb * (pow(max(dot(d, Sun.xyz), 0.0), 500.0) * 1.2 * Sun.w);
+    if (Cloud.z > 0.0 && d.y > 0.03) {
+        highp vec2 t = (p.xz + d.xz * ((Eye.w - p.y) / d.y) - Cloud.xy) * Cloud.z;
+        vec2 e = abs(t / 128.0 - 0.5);
+        float there = 1.0 - smoothstep(0.35, 0.48, max(e.x, e.y));
+        if (there > 0.0) c = mix(c, vec3(SkyFar.w), there * 0.9 * step(0.5, texture2D(Clouds, (floor(t) + 0.5) / 128.0).r));
+    }
+    return c;
+}
+
+// Isin izleme: bloktan bloga ilerler, ilk dolu blogun isikli rengi; yoksa gokyuzu
+vec3 trace(vec3 p, vec3 d) {
+    highp vec3 o = p + 0.5;
+    highp vec3 cell = floor(o);
+    vec3 s = vec3(d.x < 0.0 ? -1.0 : 1.0, d.y < 0.0 ? -1.0 : 1.0, d.z < 0.0 ? -1.0 : 1.0);
+    vec3 dd = 1.0 / max(abs(d), vec3(0.0001));
+    highp vec3 next = (s * (cell - o) + s * 0.5 + 0.5) * dd;
+    for (int i = 0; i < 96; i++) {
+        vec3 m = next.x < next.y ? (next.x < next.z ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0))
+                                 : (next.y < next.z ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0));
+        next += m * dd;
+        cell += m * s;
+        if (!vox_inside(cell)) break;
+        vec4 v = texture2D(VoxColor, vox_uv(cell, 0.0));
+        if (v.a < 0.5) continue;
+        vec3 front = cell - m * s;
+        vec2 l = texture2D(VoxLight, vox_uv(front, 0.0)).rg;
+        float sky = l.r * Light.x;
+        float blk = l.g * LightColor.a;
+        float bright = Light.y + (1.0 - Light.y) * pow(max(sky, blk), Light.z);
+        float face = m.y > 0.5 ? (s.y < 0.0 ? 1.0 : 0.5) : (m.x > 0.5 ? 0.8 : 0.65);
+        vec3 lit = vec3(face);
+        if (Sun.w > 0.0) {
+            vec3 at = (ShadowMat * vec4(front, 1.0)).xyz * 0.5 + 0.5;
+            vec2 e = abs(at.xy - 0.5);
+            float vis = max(e.x, e.y) > 0.495 ? step(0.9, l.r)
+                : step(at.z - 0.002, texture2D(ShadowMap, vec2(at.x * 0.5, at.y)).r);
+            lit = mix(lit, face * AMBIENT + SunColor.rgb * (DIRECT * vis * max(dot(-m * s, Sun.xyz), 0.0)), Sun.w * sky / max(sky + blk, 0.001));
+        }
+        vec3 warm = mix(vec3(1.0), LightColor.rgb, clamp((blk - sky) * 2.0, 0.0, 1.0));
+        return v.rgb * warm * bright * lit;
+    }
+    return sky_seen(p, d);
+}
+
+// Suyun yuzu: hafif dalgali ayna. Dik bakinca dibi, yatay bakinca yansimayi gosterir
+vec4 water_mirror(vec4 water) {
+    vec3 to = wpos - Eye.xyz;
+    float far = length(to);
+    // Dalga desenin 128 blokta bir tekrarlanir: cizim koku kayinca ziplamaz
+    highp vec2 w = (floor((wpos.xz + Vox.zw) * 8.0) + 0.5) / 8.0 * (6.28318 / 128.0);
+    float t = SkyTop.w;
+    vec2 tilt = vec2(sin(w.x * 23.0 + w.y * 11.0 + t * 1.3) + sin(w.x * 41.0 - w.y * 29.0 - t * 1.9),
+                     sin(w.y * 27.0 - w.x * 13.0 + t * 1.1) + sin(w.y * 47.0 + w.x * 31.0 + t * 1.7));
+    vec3 n = normalize(vec3(tilt * 0.012 / (1.0 + far * 0.02), 1.0).xzy);
+    vec3 d = reflect(to / far, n);
+    d = normalize(vec3(d.x, max(d.y, 0.01), d.z));
+    float f = 0.04 + 0.96 * pow(1.0 - clamp(dot(-to / far, n), 0.0, 1.0), 5.0);
+    // Kapali yerde (magara) gokyuzu yansimaz
+    vec3 seen = trace(vec3(wpos.x, wpos.y, wpos.z), d) * mix(0.15, 1.0, smoothstep(0.1, 0.7, lit.y));
+    f = clamp(f * 1.15, 0.0, 0.92);
+    float a = water.a + (1.0 - water.a) * f;
+    return vec4((water.rgb * water.a * (1.0 - f) + seen * f) / max(a, 0.001), a);
+}
+
 vec3 sunlight(vec3 albedo) {
     vec3 n = face_normal();
     vec4 around = cell_light(n);
@@ -219,13 +296,14 @@ void main() {
 #ifdef ND_DERIV
     if (Sun.w + SunColor.w > 0.0) {
         gl_FragColor.rgb = sunlight(gl_FragColor.rgb);
-        return;
+    } else {
+        gl_FragColor.rgb *= cell_light(face_normal()).rgb * lit.x;
     }
-    vec3 normal = face_normal();
+    // Suyun ust yuzu (su gecisinde Light.w 0)
+    if (SkySun.w > 0.5 && Light.w < 0.25 && Eye.y > wpos.y && lit.x > 0.95) gl_FragColor = water_mirror(gl_FragColor);
 #else
-    vec3 normal = vec3(0.0);
+    gl_FragColor.rgb *= cell_light(vec3(0.0)).rgb * lit.x;
 #endif
-    gl_FragColor.rgb *= cell_light(normal).rgb * lit.x;
 }"#;
 
 /// Golge haritasi: ayni vertex cozumu, sadece derinlik (delikli doku haric)
@@ -280,6 +358,10 @@ struct ChunkUniforms {
     near: Vec4,
     held: Mat4,
     cloud: Vec4,
+    sky_sun: Vec4,
+    sky_far: Vec4,
+    sky_top: Vec4,
+    vox: Vec4,
 }
 
 /// Sahnenin isik ayarlari (her kare; bkz. app/draw.rs)
@@ -304,6 +386,26 @@ pub struct SceneLight {
     /// Oyuncularin elindeki mesaleler: dunya konumu, w: isik 0..1 (0 = yok)
     pub held: [Vec4; MAX_HELD],
     pub clouds: CloudShade,
+    /// Sudaki yansima; None: kapali
+    pub mirror: Option<Mirror>,
+}
+
+/// Sudaki yansimanin gordugu gokyuzu ve bloklar
+#[derive(Clone, Copy, Debug)]
+pub struct Mirror {
+    pub voxels: VoxelFrame,
+    pub sky: SkyTones,
+    /// Bulutlarin parlakligi 0..1
+    pub cloud: f32,
+    pub time: f32,
+}
+
+/// Gokyuzunun rengi: ufukta Gunes'in tarafi ve karsisi, tepe
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SkyTones {
+    pub sun: Vec3,
+    pub far: Vec3,
+    pub top: Vec3,
 }
 
 /// Bulutlarin yere dusurdugu golge (bkz. app/sky.rs `CloudMap`)
@@ -376,6 +478,7 @@ impl Default for SceneLight {
             sky: SkyLight { dir: Vec3::Y, strength: 0.0, color: Vec3::ONE, scatter: 0.0 },
             shadow: 0.0,
             subsurface: 0.0,
+            mirror: None,
             held: [Vec4::ZERO; MAX_HELD],
             clouds: CloudShade::default(),
         }
@@ -403,8 +506,8 @@ impl ChunkRenderer {
         let ctx = unsafe { get_internal_gl() }.quad_context;
         // MIPMAP (Dev-A): GLSL surumune gore aday shader'lar (atlas.rs);
         // hicbiri turev desteklemezse mipmap kapali kalir (mip_ok = false).
-        let (shader, mip_ok) = new_chunk_shader(ctx, CHUNK_VERTEX, CHUNK_FRAGMENT, || ShaderMeta {
-            images: vec!["Texture".to_string(), "ShadowMap".to_string(), "Clouds".to_string()],
+        let (shader, mip_ok) = new_chunk_shader(ctx, CHUNK_VERTEX, &CHUNK_FRAGMENT.replace("//VOXELS", VOXEL_GLSL), || ShaderMeta {
+            images: vec!["Texture".to_string(), "ShadowMap".to_string(), "Clouds".to_string(), "VoxColor".to_string(), "VoxLight".to_string()],
             uniforms: UniformBlockLayout {
                 uniforms: vec![
                     UniformDesc::new("Projection", UniformType::Mat4),
@@ -420,6 +523,10 @@ impl ChunkRenderer {
                     UniformDesc::new("Near", UniformType::Float4),
                     UniformDesc::new("Held", UniformType::Mat4),
                     UniformDesc::new("Cloud", UniformType::Float4),
+                    UniformDesc::new("SkySun", UniformType::Float4),
+                    UniformDesc::new("SkyFar", UniformType::Float4),
+                    UniformDesc::new("SkyTop", UniformType::Float4),
+                    UniformDesc::new("Vox", UniformType::Float4),
                 ],
             },
         })
@@ -583,9 +690,14 @@ impl ChunkRenderer {
                 1.0 / light.clouds.cell.max(1.0),
                 if light.clouds.texture.is_some() { light.clouds.strength } else { 0.0 },
             ),
+            sky_sun: light.mirror.map_or(Vec4::ZERO, |m| m.sky.sun.extend(1.0)),
+            sky_far: light.mirror.map_or(Vec4::ZERO, |m| m.sky.far.extend(m.cloud)),
+            sky_top: light.mirror.map_or(Vec4::ZERO, |m| m.sky.top.extend(m.time)),
+            vox: light.mirror.map_or(Vec4::ZERO, |m| m.voxels.vox),
         };
         let tex = atlas.texture.raw_miniquad_id();
         let clouds = light.clouds.texture.unwrap_or(shadow.texture);
+        let (vox_color, vox_light) = light.mirror.map_or((shadow.texture, shadow.texture), |m| (m.voxels.color, m.voxels.light));
         let is_gl = matches!(ctx.info().backend, miniquad::Backend::OpenGl);
         for (is_water, pipeline, items) in
             [(false, &self.opaque, opaque), (true, &self.water, water)]
@@ -614,7 +726,7 @@ impl ChunkRenderer {
                 let Some(buffers) = first.mesh.buffers else {
                     continue;
                 };
-                ctx.apply_bindings_from_slice(&[buffers.0], buffers.1, &[tex, shadow.texture, clouds]);
+                ctx.apply_bindings_from_slice(&[buffers.0], buffers.1, &[tex, shadow.texture, clouds, vox_color, vox_light]);
                 // [World-RAM] vertex konumlari mesh kokune gore
                 // Kokler tam sayi (16'nin katlari), `rel` de tam sayi: fark kayipsiz
                 let o = [first.mesh.origin[0] - rel.x, first.mesh.origin[1] - rel.y, first.mesh.origin[2] - rel.z];

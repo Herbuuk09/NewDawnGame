@@ -606,11 +606,14 @@ impl SettingsScreen {
         let gap = 12.0f32;
         let panel_w = ((screen_width() - gap * 4.0) / 3.0).min(310.0);
         let left = (screen_width() - panel_w * 3.0 - gap * 2.0) / 2.0;
-        let cell = |i: usize| (left + (i % 3) as f32 * (panel_w + gap), content_y + (i / 3) as f32 * 62.0);
+        // Alti satir: kucuk pencerede "Geri" dugmesinin ustunde bitsin
+        let pitch = ((screen_height() - 94.0 - content_y) / 6.0).clamp(34.0, 62.0);
+        let bh = pitch - 10.0;
+        let cell = |i: usize| (left + (i % 3) as f32 * (panel_w + gap), content_y + (i / 3) as f32 * pitch);
         let (px, py) = cell(0);
-        hover.track(mouse, px, py, panel_w, 52.0, tips::SHADOWS);
+        hover.track(mouse, px, py, panel_w, bh, tips::SHADOWS);
         let label = format!("Gölgeler: {}", SHADOW_NAMES[settings.shadows.min(SHADOW_MAX)]);
-        if button(&label, px, py, panel_w, 52.0, mouse, clicked) {
+        if button(&label, px, py, panel_w, bh, mouse, clicked) {
             settings.shadows = (settings.shadows + 1) % (SHADOW_MAX + 1);
             settings.request_save();
         }
@@ -628,13 +631,19 @@ impl SettingsScreen {
             ("Eye adaptation", tips::EYE_ADAPTATION, &mut settings.eye_adaptation, auto),
             ("Light adaptation", tips::LIGHT_ADAPTATION, &mut settings.light_adaptation, eye),
             ("Dark adaptation", tips::DARK_ADAPTATION, &mut settings.dark_adaptation, eye),
+            ("Global illumination", tips::GLOBAL_ILLUMINATION, &mut settings.global_illumination, true),
+            ("SSGI", tips::SSGI, &mut settings.ssgi, true),
+            ("Contact shadows", tips::CONTACT_SHADOWS, &mut settings.contact_shadows, true),
+            ("Volumetrik sis", tips::VOLUMETRIC_FOG, &mut settings.volumetric_fog, true),
+            ("Atmospheric scattering", tips::SCATTERING, &mut settings.atmospheric_scattering, true),
+            ("Ray tracing (su)", tips::RAY_TRACING, &mut settings.ray_tracing, true),
         ];
         let mut changed = false;
         for (i, (name, tip, on, enabled)) in toggles.into_iter().enumerate() {
             let (px, y) = cell(i + 1);
-            hover.track(mouse, px, y, panel_w, 52.0, tip);
+            hover.track(mouse, px, y, panel_w, bh, tip);
             let label = format!("{}: {}", name, if *on && enabled { "Açık" } else { "Kapalı" });
-            if theme::draw_button(&label, px, y, panel_w, 52.0, mouse, clicked, theme::Style::Normal, enabled) {
+            if theme::draw_button(&label, px, y, panel_w, bh, mouse, clicked, theme::Style::Normal, enabled) {
                 *on = !*on;
                 changed = true;
             }

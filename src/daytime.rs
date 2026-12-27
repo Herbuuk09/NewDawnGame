@@ -119,6 +119,64 @@ pub fn sky_color_at(hour: f32, dir: Vec3, sun: Vec3) -> Color {
     Color::new(c.x.min(1.0), c.y.min(1.0), c.z.min(1.0), 1.0)
 }
 
+/// Atmosferde tek sacilma: Rayleigh (mavi gok, kizil aksam) + Mie (Gunes'in
+/// cevresindeki ak pus). `dir` yonunde gorunen isik (ekran uzayi).
+fn scattered(dir: Vec3, sun: Vec3) -> Vec3 {
+    const GROUND: f32 = 6_360.0;
+    const TOP: f32 = 6_420.0;
+    const RAYLEIGH: Vec3 = Vec3::new(5.8e-3, 13.5e-3, 33.1e-3);
+    const MIE: f32 = 5.0e-3;
+    const STEPS: usize = 14;
+    const SUN_STEPS: usize = 6;
+    // Kureden cikisa kadar yol; yere carpiyorsa None
+    let leave = |p: Vec3, d: Vec3| {
+        let b = p.dot(d);
+        let ground = b * b - p.length_squared() + GROUND * GROUND;
+        if b < 0.0 && ground > 0.0 {
+            return None;
+        }
+        Some(-b + (b * b - p.length_squared() + TOP * TOP).max(0.0).sqrt())
+    };
+    let air = |p: Vec3| {
+        let h = (p.length() - GROUND).max(0.0);
+        vec2((-h / 8.0).exp(), (-h / 1.2).exp())
+    };
+    let eye = vec3(0.0, GROUND + 0.3, 0.0);
+    let dir = vec3(dir.x, dir.y.max(0.012), dir.z).normalize();
+    let far = leave(eye, dir).unwrap_or(0.0);
+    let (mut depth, mut rayleigh, mut mie) = (Vec2::ZERO, Vec3::ZERO, Vec3::ZERO);
+    for i in 0..STEPS {
+        // Yakinda sik: hava yere yakin yogun
+        let edge = |i: usize| far * (i as f32 / STEPS as f32).powi(2);
+        let step = edge(i + 1) - edge(i);
+        let p = eye + dir * (edge(i) + step * 0.5);
+        let here = air(p) * step;
+        depth += here;
+        let Some(out) = leave(p, sun) else { continue };
+        let ds = out / SUN_STEPS as f32;
+        let through = (0..SUN_STEPS).fold(Vec2::ZERO, |sum, k| sum + air(p + sun * (ds * (k as f32 + 0.5))) * ds);
+        let all = depth + through;
+        let left = (-(RAYLEIGH * all.x + Vec3::splat(MIE * 1.1 * all.y))).to_array().map(f32::exp);
+        rayleigh += Vec3::from(left) * here.x;
+        mie += Vec3::from(left) * here.y;
+    }
+    let c = dir.dot(sun);
+    let phase = 0.0597 * (1.0 + c * c);
+    let g = 0.76f32;
+    let haze = 0.1194 * (1.0 - g * g) * (1.0 + c * c) / ((2.0 + g * g) * (1.0 + g * g - 2.0 * g * c).powf(1.5));
+    let light = (rayleigh * RAYLEIGH * phase + mie * MIE * haze) * 17.0;
+    Vec3::from(light.to_array().map(|v| (1.0 - (-v).exp()).max(0.0).powf(1.0 / 2.2)))
+}
+
+/// `sky_color_at` + atmosfer sacilmasi: Gunes yukseldikce hesaplanan gok
+/// karisir; alacakaranlikta turuncu, gece eski renk kalir
+pub fn sky_color_scattered(hour: f32, dir: Vec3, sun: Vec3) -> Color {
+    let base = sky_color_at(hour, dir, sun);
+    let t = ((sun.y + 0.10) / 0.60).clamp(0.0, 1.0);
+    let c = vec3(base.r, base.g, base.b).lerp(scattered(dir, sun), 0.45 * t * t * (3.0 - 2.0 * t));
+    Color::new(c.x, c.y, c.z, 1.0)
+}
+
 /// Dunyanin uzerine cizilen gece karartmasi (0 gunduz, ~0.6 gece yarisi)
 pub fn darkness(hour: f32) -> f32 {
     (1.0 - daylight(hour)) * 0.6
@@ -163,6 +221,28 @@ pub fn parse_time_arg(arg: &str) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scattered_sky_is_blue_at_noon_and_red_at_sunset() {
+        let sun = |hour: f32| {
+            let a = (hour - 5.0) / HOURS_PER_DAY * std::f32::consts::TAU;
+            vec3(a.sin(), a.cos(), 0.18).normalize()
+        };
+        let noon = sky_color_scattered(5.0, Vec3::Z, sun(5.0));
+        let top = sky_color_scattered(3.0, Vec3::Y, sun(3.0));
+        assert!(top.b > top.r * 1.4 && top.b > 0.5, "{top:?}");
+        assert!(noon.b >= noon.r && noon.g > 0.5, "ufuk {noon:?}");
+        let low = sky_color_scattered(9.8, vec3(1.0, 0.03, 0.0).normalize(), sun(9.8));
+        assert!(low.r > low.b * 1.4, "{low:?}");
+        for h in 0..200 {
+            for d in [Vec3::Y, Vec3::X, -Vec3::X, -Vec3::Y, vec3(0.3, 0.2, 0.9).normalize()] {
+                let c = sky_color_scattered(h as f32 * 0.1, d, sun(h as f32 * 0.1));
+                assert!([c.r, c.g, c.b].iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)), "{h} {d}: {c:?}");
+            }
+        }
+        // Gece eski renk kalir
+        assert_eq!(sky_color_scattered(15.0, Vec3::Y, sun(15.0)), sky_color_at(15.0, Vec3::Y, sun(15.0)));
+    }
 
     #[test]
     fn dusk_is_orange_at_the_sun_and_blue_at_the_moon() {

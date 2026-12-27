@@ -4,7 +4,7 @@
 //! Filmic ton esleme -> ekrana giden 8 bit doku.
 //! Otomatik pozlama ve goz uyumu 1x1'lik bir dokuda, tamamen GPU'da hesaplanir
 //! (islemci goruntuyu geri okumaz, kare beklemez).
-use super::{pass_complete, ShadowFrame, SkyLight};
+use super::{pass_complete, SceneLight, ShadowFrame, SkyLight, SkyTones, VoxelFrame, VOXEL_GLSL};
 use macroquad::miniquad;
 use macroquad::prelude::*;
 
@@ -144,6 +144,225 @@ void main() {
     gl_FragColor = vec4(ao, shafts, min(z, 60000.0), glow);
 }"#;
 
+/// Yarim cozunurluk. rgb: bloklardan (voxel cone tracing) ve ekrandaki komsu
+/// yuzeylerden (SSGI) seken isik, yuzeyin kendi isigina orani; a: temas
+/// golgesinde kalan dogrudan isik (1 = golge yok)
+const BOUNCE_FRAGMENT: &str = r#"
+uniform sampler2D Scene;
+uniform vec4 Mode; // voxel GI, SSGI, contact shadow acik; w: gorus alani 1 / tan(dikey/2)
+
+vec3 radiance(vec3 cell_at, vec3 from, float level) {
+    vec4 c = texture2D(VoxColor, vox_uv(floor(cell_at + 0.5), level));
+    vec2 l = texture2D(VoxLight, vox_uv(floor(cell_at + 0.5), level)).rg;
+    return pow(c.rgb, vec3(2.2)) * lit_level(l, from, 0.62);
+}
+
+// Yarim kureye bes koni: hucreler uzaklastikca buyur
+vec3 cone_trace(vec3 p, vec3 n, float noise) {
+    vec3 a = normalize(abs(n.y) < 0.9 ? cross(n, vec3(0.0, 1.0, 0.0)) : vec3(1.0, 0.0, 0.0));
+    vec3 b = cross(n, a);
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < 5; i++) {
+        float turn = (float(i) + noise) * 1.5708;
+        vec3 d = i == 4 ? n : normalize(n * 0.62 + (a * cos(turn) + b * sin(turn)) * 0.78);
+        float weight = i == 4 ? 0.28 : 0.18;
+        float left = 1.0;
+        float t = 0.55 + noise * 0.6;
+        for (int k = 0; k < 9; k++) {
+            vec3 at = p + n * 0.55 + d * t;
+            vec3 cell = floor(at + 0.5);
+            if (left < 0.05 || !vox_inside(cell)) break;
+            float width = t * 0.8;
+            float level = width < 1.4 ? 0.0 : (width < 3.2 ? 1.0 : 2.0);
+            float size = level < 0.5 ? 1.0 : (level < 1.5 ? 2.0 : 4.0);
+            float fill = texture2D(VoxColor, vox_uv(cell, level)).a;
+            if (fill > 0.02) {
+                sum += radiance(at, at - d * size, level) * (fill * left * weight);
+                left *= 1.0 - fill;
+            }
+            t += max(0.8, width * 0.75);
+        }
+    }
+    return sum;
+}
+
+// Ekranda gorunen komsu yuzeylerden seken isik (canlilar ve esyalar dahil)
+vec3 screen_bounce(vec2 t, vec3 p, vec3 n, float z, float noise) {
+    const float REACH = 2.4;
+    vec2 reach = min(vec2(REACH) / (z * 2.0 * Proj.xy), vec2(0.22));
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < 12; i++) {
+        float f = (float(i) + 0.3 + noise * 0.7) / 12.0;
+        float a = float(i) * 2.39996 + noise * 6.28318;
+        vec2 s = t + vec2(cos(a), sin(a)) * reach * f;
+        if (s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) continue;
+        s = (floor(s * Size.xy) + 0.5) * Size.zw;
+        float d = texture2D(Depth, s).r;
+        if (d < HAND_DEPTH || d > 0.99999) continue;
+        vec3 v = ray(s) * linear_z(d) - p;
+        float vv = dot(v, v);
+        float w = max(1.0 - vv / (REACH * REACH), 0.0) * max(dot(v, n) / sqrt(vv + 0.01) - 0.08, 0.0);
+        sum += pow(clamp(texture2D(Scene, s).rgb, 0.0, 1.6), vec3(2.2)) * w;
+    }
+    return sum / 12.0 * 1.3;
+}
+
+// Isiga dogru kisa bir yol: golge haritasinin kacirdigi temas yerleri
+float contact(vec3 p, vec3 n, float z, float noise) {
+    if (Sun.w <= 0.0 || z > 40.0 || dot(n, Sun.xyz) < 0.05) return 1.0;
+    float reach = 0.28 + 0.012 * z;
+    vec3 from = p + n * (0.012 + 0.002 * z);
+    for (int i = 0; i < 12; i++) {
+        vec3 at = from + Sun.xyz * (reach * (float(i) + noise) / 12.0);
+        float depth = dot(at, Front.xyz);
+        vec2 s = vec2(dot(at, Right.xyz) / Proj.x, dot(at, Up.xyz) / Proj.y) / depth * 0.5 + 0.5;
+        if (s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) return 1.0;
+        float d = texture2D(Depth, s).r;
+        if (d < HAND_DEPTH) return 1.0;
+        float behind = depth - linear_z(d);
+        if (behind > 0.012 + 0.0015 * z && behind < 0.22) {
+            return 1.0 - (1.0 - float(i) / 14.0) * (1.0 - smoothstep(25.0, 40.0, z));
+        }
+    }
+    return 1.0;
+}
+
+void main() {
+    vec2 t = (floor(uv * Size.xy) + 0.5) * Size.zw;
+    float d = texture2D(Depth, t).r;
+    gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+    if (d < HAND_DEPTH || d > 0.99999) return;
+    float noise = noise4();
+    float z = linear_z(d);
+    vec3 p = ray(t) * z;
+    vec3 n = surface(t, p);
+    vec3 at = p + Eye.xyz;
+    vec3 light = vec3(0.0);
+    if (Mode.x > 0.5) light += cone_trace(at, n, noise);
+    if (Mode.y > 0.5 && z < 60.0) light += screen_bounce(t, p, n, z, noise);
+    // Yuzeyin kendi isigi: bolununce geriye yuzeyin rengiyle carpilacak oran kalir
+    vec3 cell = floor(at + n * 0.5 + 0.5);
+    vec2 own = vox_inside(cell) ? texture2D(VoxLight, vox_uv(cell, 0.0)).rg : vec2(1.0, 0.0);
+    light /= lit_level(own, at + n * 0.1, max(dot(n, Sun.xyz), 0.0)) + 0.02;
+    float shade = 1.0;
+    if (Mode.z > 0.5 && sunny(at + n * 0.1) > 0.5) shade = contact(p, n, z, noise);
+    gl_FragColor = vec4(min(light, vec3(1.6)), shade);
+}"#;
+
+/// Yarim cozunurluk, volumetrik sis: bakis isini boyunca Gunes'i (golge
+/// haritasiyla), gokyuzunu ve mesaleleri (voxel isigiyla) toplar.
+/// rgb: sisten gelen isik (dogrusal), a: sisin gecirdigi
+const FOG_FRAGMENT: &str = r#"
+uniform vec4 Fog;    // yogunluk, taban yuksekligi, zaman (sn), Gunes'in gucu
+uniform vec4 FogSky; // gokyuzunun rengi (dogrusal)
+
+const float FOG_END = 80.0;
+
+// Ruzgarla suzulen yumusak obekler
+float clumps(vec3 p) {
+    vec3 q = vec3(p.x + Vox.z + Fog.z * 0.45, p.y, p.z + Vox.w) * 0.0490874; // 128 blokta tekrar
+    float a = sin(q.x * 2.0 + sin(q.z * 3.0 + Fog.z * 0.05) * 1.3) * sin(q.z * 2.0 + sin(q.x) * 1.7);
+    float b = sin(q.x * 5.0 - q.z * 4.0 + q.y * 6.0 + Fog.z * 0.11);
+    return clamp(0.75 + 0.55 * a + 0.25 * b, 0.05, 1.6);
+}
+
+void main() {
+    vec2 t = (floor(uv * Size.xy) + 0.5) * Size.zw;
+    float d = texture2D(Depth, t).r;
+    gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+    if (d < HAND_DEPTH) return;
+    vec3 r = ray(t);
+    float len = length(r);
+    r /= len;
+    float limit = min(linear_z(d) * len, FOG_END);
+    float noise = noise4();
+    float c = dot(r, Sun.xyz);
+    float phase = 0.35 + 0.51 / pow(max(1.49 - 1.4 * c, 0.02), 1.5) * 0.35;
+    vec3 sum = vec3(0.0);
+    float left = 1.0;
+    float before = 0.0;
+    for (int i = 0; i < 18; i++) {
+        float k = (float(i) + 1.0) / 18.0;
+        float edge = limit * k * k;
+        float size = edge - before;
+        vec3 p = Eye.xyz + r * (before + size * noise);
+        before = edge;
+        vec3 cell = floor(p + 0.5);
+        vec2 l = vox_inside(cell) ? texture2D(VoxLight, vox_uv(cell, 0.0)).rg : vec2(p.y < 0.0 ? 0.0 : 1.0, 0.0);
+        float density = Fog.x * exp(-max(p.y - Fog.y, 0.0) / 11.0) * clumps(p) * mix(0.35, 1.0, l.r);
+        float pass = exp(-density * size);
+        vec3 light = FogSky.rgb * pow(l.r, 2.0) + Torch.rgb * pow(l.g, 3.0) * 0.55;
+        if (Fog.w > 0.0) light += SunLight.rgb * (sunny(p) * smoothstep(0.0, 0.5, l.r) * phase * Fog.w);
+        sum += light * (left * (1.0 - pass));
+        left *= pass;
+    }
+    // Uzakta birden bitmez: pus devralir
+    gl_FragColor = vec4(sum, left);
+}"#;
+
+/// Yukaridaki iki gecisin ortak basi: derinlik, golge haritasi, voxel hacmi
+const LIT_HEADER: &str = r#"#version 100
+precision highp float;
+varying highp vec2 uv;
+uniform sampler2D Depth;
+uniform sampler2D ShadowMap;
+uniform mat4 ShadowMat;
+uniform vec4 Proj;     // tan(yatay/2), tan(dikey/2), yakin, uzak
+uniform vec4 Eye;
+uniform vec4 Right;
+uniform vec4 Up;
+uniform vec4 Front;
+uniform vec4 Sun;      // isiga dogru; w: golge haritasi var ve kaynagin gucu
+uniform vec4 Size;
+uniform vec4 SunLight; // dogrudan isigin rengi (dogrusal)
+uniform vec4 Level;    // SceneLight: gun isigi, en karanlik, egri, mesale gucu
+uniform vec4 Torch;    // mesale rengi (dogrusal)
+//VOXELS
+
+const float HAND_DEPTH = 0.0501;
+
+float linear_z(float d) {
+    return Proj.z * Proj.w / (Proj.w - d * (Proj.w - Proj.z));
+}
+vec3 ray(vec2 t) {
+    vec2 n = t * 2.0 - 1.0;
+    return Front.xyz + Right.xyz * (n.x * Proj.x) + Up.xyz * (n.y * Proj.y);
+}
+vec3 at_depth(vec2 t) {
+    return ray(t) * linear_z(texture2D(Depth, t).r);
+}
+float noise4() {
+    vec2 p = mod(floor(gl_FragCoord.xy), 4.0);
+    return fract(mod(p.x * 5.0 + p.y * 7.0 + p.x * p.y * 3.0, 16.0) / 16.0 + 0.03125);
+}
+// Yuzeyin yonu; her eksende derinligi yakin olan komsudan (kenarda bozulmaz)
+vec3 surface(vec2 t, vec3 p) {
+    vec3 l = p - at_depth(t - vec2(Size.z, 0.0));
+    vec3 r = at_depth(t + vec2(Size.z, 0.0)) - p;
+    vec3 b = p - at_depth(t - vec2(0.0, Size.w));
+    vec3 u = at_depth(t + vec2(0.0, Size.w)) - p;
+    return normalize(cross(dot(l, l) < dot(r, r) ? l : r, dot(b, b) < dot(u, u) ? b : u));
+}
+// Golge haritasindan tek okuma; haritanin disi golgeli sayilir
+float sunny(vec3 p) {
+    if (Sun.w <= 0.0) return 0.0;
+    vec3 s = (ShadowMat * vec4(p, 1.0)).xyz * 0.5 + 0.5;
+    vec2 e = abs(s.xy - 0.5);
+    if (max(e.x, e.y) > 0.495) return 0.0;
+    return step(s.z - 0.0006, texture2D(ShadowMap, vec2(s.x * 0.5, s.y)).r);
+}
+// Bir yere dusen isik (dogrusal). Ayni egri: chunk shader'inda cell_light + sunlight
+vec3 lit_level(vec2 l, vec3 p, float facing) {
+    float sky = l.x * Level.x;
+    float blk = l.y * Level.w;
+    float bright = Level.y + (1.0 - Level.y) * pow(max(sky, blk), Level.z);
+    float share = sky / max(sky + blk, 0.001);
+    float e = pow(bright * mix(1.0, 0.62, Sun.w * share), 2.2);
+    vec3 warm = mix(vec3(1.0), Torch.rgb, clamp((blk - sky) * 2.0, 0.0, 1.0));
+    return e * warm + SunLight.rgb * (pow(bright, 2.2) * 1.4 * facing * share * Sun.w * (l.x > 0.1 ? sunny(p) : 0.0));
+}
+"#;
+
 /// Bloom kucultme: 13 ornekli yumusak suzgec. Ilk gecis (Texel.z) sahneden
 /// yalnizca alevleri (flame.rs: 1'den cok parlak) alir.
 const BLOOM_DOWN: &str = r#"#version 100
@@ -270,7 +489,13 @@ uniform vec4 Half;   // yarim cozunurluk (piksel), 1 / yarim cozunurluk
 uniform vec4 Clip;   // yakin, uzak, yarim gecis hazir, ACES acik
 uniform vec4 Shafts; // havadaki isigin rengi (dogrusal); w: pozlama
 uniform vec4 Glow;   // mesale halesinin rengi (dogrusal); w: bloom gucu
-uniform vec4 Eye;    // otomatik pozlama acik
+uniform vec4 Eye;    // otomatik pozlama acik; yzw: seken isik, sis, temas golgesi acik
+uniform sampler2D Bounce;
+uniform sampler2D FogMap;
+uniform vec4 HazeSun; // ufkun Gunes tarafindaki rengi (dogrusal); w: pusun gucu (0 kapali)
+uniform vec4 HazeFar; // karsi taraf; w: acik gokyuzu 0..1
+uniform vec4 View;    // tan(yatay/2), tan(dikey/2), bakisin yukseltisi (sin, cos)
+uniform vec4 ToSun;   // Gunes'in yatay yonu: saga, yukari, one
 
 const float HAND_DEPTH = 0.0501;
 
@@ -315,16 +540,38 @@ void main() {
         vec2 base = floor(uv * Half.xy - 0.5);
         vec3 sum = vec3(0.0);
         float total = 0.0;
+        vec4 bounce = vec4(0.0);
+        vec4 fog = vec4(0.0);
         for (int y = -1; y <= 2; y++) {
             for (int x = -1; x <= 2; x++) {
-                vec4 g = texture2D(Gather, (base + vec2(float(x), float(y)) + 0.5) * Half.zw);
+                vec2 near = (base + vec2(float(x), float(y)) + 0.5) * Half.zw;
+                vec4 g = texture2D(Gather, near);
                 float w = exp(-abs(g.b - z) / (0.05 + 0.03 * z)) + 0.00001;
                 sum += g.rga * w;
+                if (Eye.y + Eye.w > 0.5) bounce += texture2D(Bounce, near) * w;
+                if (Eye.z > 0.5) fog += texture2D(FogMap, near) * w;
                 total += w;
             }
         }
         sum /= total;
         c *= pow(sum.x, 1.6);
+        if (Eye.y + Eye.w > 0.5) {
+            bounce /= total;
+            c *= (1.0 + bounce.rgb * 0.6) * mix(1.0, 0.42, 1.0 - bounce.a);
+        }
+        if (HazeSun.w > 0.0 && d < 0.999999 && z > 0.0) {
+            // Atmosfer sacilmasi: uzaktaki dagdan gelen isigin mavisi once
+            // kaybolur, yerine havanin kendi rengi gelir
+            vec3 dir = vec3((uv * 2.0 - 1.0) * View.xy, 1.0);
+            float far = length(dir) * z;
+            float side = dot(dir, ToSun.xyz) / length(dir) * 0.5 + 0.5;
+            vec3 pass = exp(-vec3(0.55, 0.85, 1.5) * (HazeSun.w * max(far - 12.0, 0.0)));
+            c = c * pass + mix(HazeFar.rgb, HazeSun.rgb, side * side) * (1.0 - pass) * HazeFar.w;
+        }
+        if (Eye.z > 0.5) {
+            fog /= total;
+            c = c * fog.a + fog.rgb;
+        }
         // Parlak yere (Gunes'in kendisi) eklenen pus onu soldurmasin
         c += Shafts.rgb * sum.y * (1.0 - 0.95 * clamp(c, 0.0, 1.0)) + Glow.rgb * sum.z * flame;
     }
@@ -350,6 +597,8 @@ void main() {
 
 const BLOOM_STRENGTH: f32 = 0.35;
 const GLOW_STRENGTH: f32 = 0.045;
+/// Uzaktaki arazinin havaya karismasi (blok basina)
+const HAZE: f32 = 0.0005;
 
 /// Hangi son islemler acik
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -369,11 +618,28 @@ pub struct PostSettings {
     pub light_adaptation: bool,
     /// Karanlikta goz yavas yavas daha iyi gorur, renkler solar
     pub dark_adaptation: bool,
+    /// Isigin bloklardan sekmesi (voxel cone tracing)
+    pub gi: bool,
+    /// Ekrandaki yuzeylerden seken isik
+    pub ssgi: bool,
+    pub contact_shadows: bool,
+    pub fog: bool,
+    /// Uzak arazi havanin rengine karisir
+    pub scattering: bool,
 }
 
 impl PostSettings {
+    /// Seken isik ya da temas golgesi gecisi gerekli mi
+    fn bounce(&self) -> bool {
+        self.gi || self.ssgi || self.contact_shadows
+    }
+
+    fn half(&self) -> bool {
+        self.ao || self.volumetric || self.bounce() || self.fog || self.scattering
+    }
+
     pub fn any(&self) -> bool {
-        self.ao || self.volumetric || self.aces || self.bloom || self.glow || self.auto_exposure
+        self.half() || self.aces || self.bloom || self.glow || self.auto_exposure
     }
 }
 
@@ -391,6 +657,24 @@ pub struct PostFrame {
     pub dt: f32,
     /// Gorunen mesaleler (cizim kokune gore, w: guc), en fazla MAX_FLAMES
     pub flames: Vec<Vec4>,
+    /// Sahnenin isigi; seken isik ve sis ayni degerleri kullanir
+    pub light: SceneLight,
+    /// Voxel isik hacmi (yoksa seken isik ve sis cizilmez)
+    pub voxels: Option<VoxelFrame>,
+    pub tones: SkyTones,
+    /// Golge haritasi bu karede cizildi mi
+    pub sunlit: bool,
+    pub fog: FogFrame,
+}
+
+/// Bu karenin sisi
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FogFrame {
+    /// Blok basina yogunluk
+    pub density: f32,
+    /// Sisin en yogun oldugu yukseklik
+    pub base: f32,
+    pub time: f32,
 }
 
 /// Gozun alisacagi pozlama: `light` = goz hizasindaki isigin parlakligi (0..1).
@@ -412,6 +696,24 @@ struct GatherUniforms {
     flames: [Vec4; MAX_FLAMES],
 }
 
+/// LIT_HEADER'in uniform'lari + gecisin kendi iki vektoru
+#[repr(C)]
+struct LitUniforms {
+    shadow: Mat4,
+    proj: Vec4,
+    eye: Vec4,
+    right: Vec4,
+    up: Vec4,
+    front: Vec4,
+    sun: Vec4,
+    size: Vec4,
+    sun_light: Vec4,
+    level: Vec4,
+    torch: Vec4,
+    vox: Vec4,
+    own: [Vec4; 2],
+}
+
 #[repr(C)]
 struct CompositeUniforms {
     half: Vec4,
@@ -419,6 +721,10 @@ struct CompositeUniforms {
     shafts: Vec4,
     glow: Vec4,
     eye: Vec4,
+    haze_sun: Vec4,
+    haze_far: Vec4,
+    view: Vec4,
+    to_sun: Vec4,
 }
 
 /// Goz uyumunun durumu: sirayla yazilan iki 1x1 doku (biri onceki kare)
@@ -437,6 +743,8 @@ struct Targets {
     size: (u32, u32),
     /// Yarim cozunurluk (kayan noktali hedef desteklenmiyorsa None)
     half: Option<(miniquad::RenderPass, miniquad::TextureId, (u32, u32))>,
+    /// Seken isik ve sis (yarim cozunurluk; `half` ile birlikte)
+    lit: Vec<(miniquad::RenderPass, miniquad::TextureId)>,
     /// Bloom seviyeleri (desteklenmiyorsa bos)
     bloom: Vec<(miniquad::RenderPass, miniquad::TextureId, (u32, u32))>,
     output: miniquad::RenderPass,
@@ -445,6 +753,9 @@ struct Targets {
 
 pub struct PostFx {
     gather: miniquad::Pipeline,
+    /// Derlenmezse None: o etki cizilmez
+    bounce: Option<miniquad::Pipeline>,
+    fog: Option<miniquad::Pipeline>,
     composite: miniquad::Pipeline,
     bloom_down: miniquad::Pipeline,
     bloom_up: miniquad::Pipeline,
@@ -528,16 +839,30 @@ impl PostFx {
             ],
             Default::default(),
         )?;
+        let lit = |ctx: &mut dyn miniquad::RenderingBackend, body: &str, image: &[&str], own: [&str; 2]| {
+            let source = format!("{}{}", LIT_HEADER.replace("//VOXELS", VOXEL_GLSL), body);
+            let names = ["Proj", "Eye", "Right", "Up", "Front", "Sun", "Size", "SunLight", "Level", "Torch", "Vox", own[0], own[1]];
+            let mut uniforms = vec![U::new("ShadowMat", Mat4)];
+            uniforms.extend(names.map(|n| U::new(n, Float4)));
+            let images = [&["Depth", "ShadowMap", "VoxColor", "VoxLight"], image].concat();
+            pipeline(ctx, &source, &images, uniforms, Default::default())
+        };
+        let bounce = lit(ctx, BOUNCE_FRAGMENT, &["Scene"], ["Mode", "Unused"]);
+        let fog = lit(ctx, FOG_FRAGMENT, &[], ["Fog", "FogSky"]);
         let composite = pipeline(
             ctx,
             COMPOSITE_FRAGMENT,
-            &["Scene", "Depth", "Gather", "Bloom", "Adapted"],
+            &["Scene", "Depth", "Gather", "Bloom", "Adapted", "Bounce", "FogMap"],
             vec![
                 U::new("Half", Float4),
                 U::new("Clip", Float4),
                 U::new("Shafts", Float4),
                 U::new("Glow", Float4),
                 U::new("Eye", Float4),
+                U::new("HazeSun", Float4),
+                U::new("HazeFar", Float4),
+                U::new("View", Float4),
+                U::new("ToSun", Float4),
             ],
             Default::default(),
         )?;
@@ -574,6 +899,8 @@ impl PostFx {
         );
         Some(PostFx {
             gather,
+            bounce,
+            fog,
             composite,
             bloom_down,
             bloom_up,
@@ -593,6 +920,9 @@ impl PostFx {
             let ctx = unsafe { get_internal_gl() }.quad_context;
             ctx.delete_render_pass(t.output);
             if let Some((pass, ..)) = t.half {
+                ctx.delete_render_pass(pass);
+            }
+            for (pass, _) in t.lit {
                 ctx.delete_render_pass(pass);
             }
             for (pass, ..) in t.bloom {
@@ -629,6 +959,19 @@ impl PostFx {
             unsafe { get_internal_gl() }.quad_context.delete_render_pass(half_pass);
             None
         };
+        let mut lit = Vec::new();
+        for _ in 0..if half.is_some() { 2 } else { 0 } {
+            let ctx = unsafe { get_internal_gl() }.quad_context;
+            let texture = ctx.new_render_texture(miniquad::TextureParams {
+                width: hs.0,
+                height: hs.1,
+                format: miniquad::TextureFormat::RGBA16F,
+                min_filter: miniquad::FilterMode::Nearest,
+                mag_filter: miniquad::FilterMode::Nearest,
+                ..Default::default()
+            });
+            lit.push((ctx.new_render_pass(texture, None), texture));
+        }
         let mut bloom = Vec::new();
         let mut level = size;
         for _ in 0..BLOOM_LEVELS {
@@ -652,7 +995,7 @@ impl PostFx {
             }
             bloom.push((pass, texture, level));
         }
-        self.targets = Some(Targets { size, half, bloom, output, texture: Texture2D::from_miniquad_texture(output_tex) });
+        self.targets = Some(Targets { size, half, lit, bloom, output, texture: Texture2D::from_miniquad_texture(output_tex) });
     }
 
     /// Otomatik pozlama ve goz uyumunu bir kare ilerletir; kapaliysa ya da
@@ -708,7 +1051,8 @@ impl PostFx {
         let inv = |s: (u32, u32)| vec4(s.0 as f32, s.1 as f32, 1.0 / s.0.max(1) as f32, 1.0 / s.1.max(1) as f32);
         let flames = if s.glow { frame.flames.len().min(MAX_FLAMES) } else { 0 };
         let bloom = super::flame::take_drawn() && s.bloom && !t.bloom.is_empty();
-        let half = t.half.filter(|_| s.ao || s.volumetric || flames > 0).zip(depth);
+        let half = t.half.filter(|_| s.half() || flames > 0).zip(depth);
+        let mut drawn = [false; 2];
         if let Some(((pass, _, _), depth)) = half {
             let front = (cam.target - cam.position).normalize();
             let right = front.cross(cam.up).normalize_or_zero();
@@ -732,6 +1076,49 @@ impl PostFx {
             ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
             ctx.draw(0, 3, 1);
             ctx.end_render_pass();
+            // Seken isik + temas golgesi, sonra sis
+            let l = &frame.light;
+            let torch = Vec3::from(l.torch_color).powf(2.2);
+            let on = |b: bool| b as u8 as f32;
+            let strength = if frame.sunlit { frame.sky.strength } else { 0.0 };
+            let day = l.daylight.max(l.min);
+            let modes = vec4(on(s.gi), on(s.ssgi), on(s.contact_shadows), 1.0 / tan);
+            let fog_sky = frame.tones.far.lerp(frame.tones.top, 0.35).powf(2.2) * (0.35 + 0.65 * day);
+            let jobs = [
+                (s.bounce(), self.bounce.as_ref(), [modes, Vec4::ZERO], true),
+                (s.fog, self.fog.as_ref(), [vec4(frame.fog.density, frame.fog.base, frame.fog.time, strength * day), fog_sky.extend(0.0)], false),
+            ];
+            for (i, (wanted, pipeline, own, needs_scene)) in jobs.into_iter().enumerate() {
+                let (true, Some(pipeline), Some(v), Some(&(pass, _))) = (wanted, pipeline, frame.voxels, t.lit.get(i)) else {
+                    continue;
+                };
+                let uniforms = LitUniforms {
+                    shadow: frame.shadow.matrix,
+                    proj: vec4(tan * cam.aspect.unwrap_or(1.0), tan, cam.z_near, cam.z_far),
+                    eye: cam.position.extend(0.0),
+                    right: right.extend(0.0),
+                    up: up.extend(0.0),
+                    front: front.extend(0.0),
+                    sun: frame.sky.dir.extend(strength),
+                    size: inv(size),
+                    sun_light: frame.sky.color.powf(2.2).extend(0.0),
+                    level: vec4(l.daylight, l.min, l.curve, l.torch),
+                    torch: torch.extend(0.0),
+                    vox: v.vox,
+                    own,
+                };
+                self.quad.images = vec![depth, frame.shadow.texture, v.color, v.light];
+                if needs_scene {
+                    self.quad.images.push(scene);
+                }
+                ctx.begin_pass(Some(pass), miniquad::PassAction::Nothing);
+                ctx.apply_pipeline(pipeline);
+                ctx.apply_bindings(&self.quad);
+                ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
+                ctx.draw(0, 3, 1);
+                ctx.end_render_pass();
+                drawn[i] = true;
+            }
         }
         if bloom {
             // Asagi: sahne -> 1/2 -> 1/4 ...; sonra yukari dogru toplanir
@@ -770,7 +1157,24 @@ impl PostFx {
             // Ne ACES ne otomatik pozlama: goruntunun parlakligi degismez
             shafts: shafts.extend(if s.aces { frame.exposure } else { 1.0 }),
             glow: (vec3(1.0, 0.46, 0.13) * GLOW_STRENGTH).extend(if bloom { BLOOM_STRENGTH } else { 0.0 }),
-            eye: vec4(adapted.is_some() as u8 as f32, 0.0, 0.0, 0.0),
+            eye: vec4(
+                adapted.is_some() as u8 as f32,
+                (drawn[0] && (s.gi || s.ssgi)) as u8 as f32,
+                drawn[1] as u8 as f32,
+                (drawn[0] && s.contact_shadows) as u8 as f32,
+            ),
+            haze_sun: frame.tones.sun.powf(2.2).extend(if s.scattering { HAZE } else { 0.0 }),
+            haze_far: frame.tones.far.powf(2.2).extend(frame.open),
+            view: {
+                let tan = (cam.fovy * 0.5).tan();
+                vec4(tan * cam.aspect.unwrap_or(1.0), tan, 0.0, 0.0)
+            },
+            to_sun: {
+                let front = (cam.target - cam.position).normalize();
+                let right = front.cross(cam.up).normalize_or_zero();
+                let side = vec3(frame.sky.dir.x, 0.0, frame.sky.dir.z).normalize_or_zero();
+                vec4(side.dot(right), side.dot(right.cross(front)), side.dot(front), 0.0)
+            },
         };
         // Yarim gecis yoksa okunmaz; yine de gecerli bir doku baglanmali
         let gather = half.map_or(frame.shadow.texture, |((_, g, _), _)| g);
@@ -780,6 +1184,8 @@ impl PostFx {
             gather,
             if bloom { t.bloom[0].1 } else { frame.shadow.texture },
             adapted.unwrap_or(frame.shadow.texture),
+            if drawn[0] { t.lit[0].1 } else { frame.shadow.texture },
+            if drawn[1] { t.lit[1].1 } else { frame.shadow.texture },
         ];
         ctx.begin_pass(Some(t.output), miniquad::PassAction::Nothing);
         ctx.apply_pipeline(&self.composite);

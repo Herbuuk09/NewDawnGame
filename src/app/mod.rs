@@ -425,6 +425,8 @@ pub struct Gfx {
     /// Kameranin gokyuzunu gormesi 0..1 (yumusatilmis): kapali yerde huzme yok
     pub sky_open: f32,
     pub clouds: super::app::sky::CloudMap,
+    /// Cevredeki bloklarin rengi ve isigi: seken isik, sis, sudaki yansima
+    pub voxels: crate::render::VoxelVolume,
     pub view_proj: Mat4,
     pub render_stats: RenderStats,
     pub diagnostics: Diagnostics,
@@ -554,6 +556,7 @@ impl App {
             flame_fade: Default::default(),
             sky_open: 0.0,
             clouds: Default::default(),
+            voxels: Default::default(),
             view_proj: Mat4::IDENTITY,
             render_stats: RenderStats::default(),
             diagnostics: Diagnostics::new(),

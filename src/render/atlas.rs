@@ -209,6 +209,25 @@ impl BlockAtlas {
         vec4(0.5 / self.tile_px.max(1) as f32, 1.0 / self.grid.max(1) as f32, scale, offset)
     }
 
+    /// Bloklarin ortalama rengi (ustu agir basar); blok numarasina gore
+    pub fn block_colors(&self) -> Vec<[u8; 3]> {
+        let tiles = extract_tiles(&self.texture.get_texture_data(), self.grid, self.tile_px, self.padded);
+        (0..=255u8)
+            .map(|b| {
+                let (mut sum, mut total) = ([0u64; 3], 0u64);
+                for face in 0..ATLAS_FACES as u8 {
+                    let Some(img) = atlas_slot((b, face)).and_then(|s| tiles.get(s)) else { continue };
+                    let weight = if face == 0 { 3 } else { 1 };
+                    for p in img.bytes.chunks_exact(4).filter(|p| p[3] > 127) {
+                        (0..3).for_each(|i| sum[i] += p[i] as u64 * weight);
+                        total += weight;
+                    }
+                }
+                sum.map(|s| if total > 0 { (s / total) as u8 } else { 128 })
+            })
+            .collect()
+    }
+
     /// Yuklu kucultulmus seviye sayisi (0 = mipmap yok)
     #[allow(dead_code)] // olcum / tani ciktisi icin
     pub fn mip_levels(&self) -> u32 {

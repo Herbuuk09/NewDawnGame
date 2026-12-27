@@ -341,13 +341,23 @@ impl App {
         let hours = g.world.day as f64 * daytime::HOURS_PER_DAY as f64 + g.world.time_of_day as f64;
         let clouds = gfx.clouds.update(camera_position, &sky, hours);
         let sun_ok = gfx.chunk_renderer.sunlight_ok();
-        let needs_map = sun_ok && sky.strength > 0.0 && (s.shadows > 0 || s.volumetric || s.subsurface);
+        // Voxel hacmini ve golge haritasini kullanan etkiler
+        let voxel_light = s.global_illumination || s.ssgi || s.contact_shadows || s.volumetric_fog;
+        let map_used = s.shadows > 0 || s.volumetric || s.subsurface || voxel_light || s.ray_tracing;
+        let needs_map = sun_ok && sky.strength > 0.0 && map_used;
         // Yeni gelen mesh'ler GPU'ya bir kez yuklenir, sonra her karede sadece cizilir
         g.world.upload_pending();
         let map = needs_map.then(|| gfx.shadow_map.begin(s.shadows, sky.dir, camera_position, rel)).flatten();
-        if !(s.shadows > 0 || s.volumetric || s.subsurface) {
+        if !map_used {
             gfx.shadow_map.release();
         }
+        let voxels = if voxel_light || s.ray_tracing {
+            Some(gfx.voxels.update(&g.world, &gfx.textures.atlas, camera_position, rel))
+        } else {
+            gfx.voxels.release();
+            None
+        };
+        let tones = sky::sky_tones(g.world.time_of_day, s.atmospheric_scattering);
         let shadow = map.unwrap_or_else(|| gfx.shadow_map.disabled());
         let (jump, lead) = g.player_anim.jump(g.body_yaw);
         let pose = Pose {
@@ -415,6 +425,11 @@ impl App {
             // Bulut Gunes'i kapatinca huzmeler de soner
             open: gfx.sky_open * (1.0 - clouds.strength * sky::cloud_cover(camera_position, sky.dir, hours)),
             exposure: 1.0,
+            light: Default::default(),
+            voxels,
+            tones,
+            sunlit: map.is_some(),
+            fog: sky::fog(g.world.time_of_day, get_time() as f32),
             dt: f.dt,
             flames: if s.glow {
                 sky::visible_flames(&g.world, &mut gfx.flame_fade, camera_position, f.front, rel, get_time() as f32, f.dt)
@@ -431,7 +446,7 @@ impl App {
         }
         gfx.scene_target.bind();
         clear_background(daytime::sky_color(g.world.time_of_day));
-        sky::draw_sky_bodies(camera_position, g.world.time_of_day, get_time() as f32);
+        sky::draw_sky_bodies(camera_position, g.world.time_of_day, get_time() as f32, s.atmospheric_scattering);
         // Isik: gokyuzu isigi gun isigiyla (gece ay isigi kadar), mesale rengi
         let day = daytime::daylight(g.world.time_of_day);
         let warm = t.light_warm;
@@ -465,6 +480,12 @@ impl App {
             sky,
             shadow: if s.shadows > 0 && map.is_some() { sky.strength } else { 0.0 },
             subsurface: if s.subsurface && map.is_some() { sky.strength } else { 0.0 },
+            mirror: voxels.filter(|_| s.ray_tracing).map(|voxels| crate::render::Mirror {
+                voxels,
+                sky: tones,
+                cloud: 0.13 + 0.80 * day,
+                time: time % 3600.0,
+            }),
         };
         gfx.scene_light = scene_light;
         // Otomatik pozlama kapaliyken: goz, bulundugu yerin isigina yaklasik
@@ -480,6 +501,7 @@ impl App {
         };
         if let Some(p) = gfx.post_frame.as_mut() {
             p.exposure = gfx.exposure;
+            p.light = scene_light;
         }
         let occlusion_started = Instant::now();
         gfx.occlusion.update(

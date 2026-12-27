@@ -77,6 +77,16 @@ pub struct Settings {
     pub eye_adaptation: bool,
     pub light_adaptation: bool,
     pub dark_adaptation: bool,
+    /// Isigin bloklardan sekmesi (voxel cone tracing)
+    pub global_illumination: bool,
+    /// Ekranda gorunen yuzeylerden seken isik
+    pub ssgi: bool,
+    pub contact_shadows: bool,
+    pub volumetric_fog: bool,
+    /// Hesaplanan gokyuzu ve uzaktaki arazinin havaya karismasi
+    pub atmospheric_scattering: bool,
+    /// Suda isin izlemeyle yansima
+    pub ray_tracing: bool,
     /// Sesli sohbette diger oyuncularin ses seviyesi (yuzde, 0..MAX_VOICE_VOLUME)
     pub voice_volume: f32,
     /// Mikrofon hassasiyeti (0..100): yuksek = kisik sesler de gonderilir
@@ -137,6 +147,12 @@ impl Settings {
             eye_adaptation: true,
             light_adaptation: true,
             dark_adaptation: true,
+            global_illumination: true,
+            ssgi: true,
+            contact_shadows: true,
+            volumetric_fog: true,
+            atmospheric_scattering: true,
+            ray_tracing: true,
             voice_volume: 100.0,
             mic_sensitivity: 50.0,
             pending_save: false,
@@ -326,6 +342,12 @@ impl Settings {
                         "eye_adaptation" => s.eye_adaptation = v == "1",
                         "light_adaptation" => s.light_adaptation = v == "1",
                         "dark_adaptation" => s.dark_adaptation = v == "1",
+                        "global_illumination" => s.global_illumination = v == "1",
+                        "ssgi" => s.ssgi = v == "1",
+                        "contact_shadows" => s.contact_shadows = v == "1",
+                        "volumetric_fog" => s.volumetric_fog = v == "1",
+                        "atmospheric_scattering" => s.atmospheric_scattering = v == "1",
+                        "ray_tracing" => s.ray_tracing = v == "1",
                         "mic_sensitivity" => {
                             if let Ok(f) = v.parse::<f32>() {
                                 if f.is_finite() {
@@ -387,6 +409,12 @@ impl Settings {
             s.eye_adaptation = b.fx & 512 != 0;
             s.light_adaptation = b.fx & 1024 != 0;
             s.dark_adaptation = b.fx & 2048 != 0;
+            s.global_illumination = b.fx & 4096 != 0;
+            s.ssgi = b.fx & 8192 != 0;
+            s.contact_shadows = b.fx & 16384 != 0;
+            s.volumetric_fog = b.fx & 32768 != 0;
+            s.atmospheric_scattering = b.fx & 65536 != 0;
+            s.ray_tracing = b.fx & 131072 != 0;
             s.chunk_loading = 2;
             s.particles = true;
             s.leaf_quality = 1;
@@ -412,6 +440,11 @@ impl Settings {
             eye_adaptation: self.eye_adaptation,
             light_adaptation: self.light_adaptation,
             dark_adaptation: self.dark_adaptation,
+            gi: self.global_illumination,
+            ssgi: self.ssgi,
+            contact_shadows: self.contact_shadows,
+            fog: self.volumetric_fog,
+            scattering: self.atmospheric_scattering,
         }
     }
 
@@ -467,6 +500,10 @@ impl Settings {
         text.push_str(&format!(
             "auto_exposure={}\neye_adaptation={}\nlight_adaptation={}\ndark_adaptation={}\n",
             self.auto_exposure as u8, self.eye_adaptation as u8, self.light_adaptation as u8, self.dark_adaptation as u8
+        ));
+        text.push_str(&format!(
+            "global_illumination={}\nssgi={}\ncontact_shadows={}\nvolumetric_fog={}\natmospheric_scattering={}\nray_tracing={}\n",
+            self.global_illumination as u8, self.ssgi as u8, self.contact_shadows as u8, self.volumetric_fog as u8, self.atmospheric_scattering as u8, self.ray_tracing as u8
         ));
         let _ = std::fs::write(Settings::path(), text);
     }

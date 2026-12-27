@@ -124,16 +124,34 @@ fn sky_halo(batch: &mut CubeBatch, camera: Vec3, dir: Vec3, reach: f32, color: C
 }
 
 /// Gokyuzu kubbesi: her yonun kendi rengi (bkz. daytime::sky_color_at)
-fn draw_sky_dome(batch: &mut CubeBatch, camera: Vec3, hour: f32, sun: Vec3) {
+fn draw_sky_dome(batch: &mut CubeBatch, camera: Vec3, hour: f32, sun: Vec3, scattering: bool) {
     const AROUND: usize = 32;
     // Ufukta sik, tepede seyrek (yuksekligin sinusu)
     const RINGS: [f32; 14] = [-1.0, -0.6, -0.25, -0.08, 0.0, 0.05, 0.1, 0.17, 0.26, 0.38, 0.52, 0.7, 0.88, 1.0];
-    let point = |ring: usize, i: usize| {
+    let direction = |ring: usize, i: usize| {
         let y = RINGS[ring];
         let flat = (1.0 - y * y).max(0.0).sqrt();
         let a = i as f32 / AROUND as f32 * TAU;
-        let dir = vec3(a.cos() * flat, y, a.sin() * flat);
-        macroquad::models::Vertex::new2(camera + dir * SKY_DISTANCE, vec2(0.0, 0.0), daytime::sky_color_at(hour, dir, sun))
+        vec3(a.cos() * flat, y, a.sin() * flat)
+    };
+    thread_local! {
+        /// Sacilma hesabi agir: saat yarim oyun dakikasi ilerleyince yenilenir
+        static COLORS: std::cell::RefCell<(f32, Vec<Color>)> = const { std::cell::RefCell::new((f32::NAN, Vec::new())) };
+    }
+    let colors = COLORS.with_borrow_mut(|(at, colors)| {
+        if !scattering {
+            *at = f32::NAN;
+            return (0..RINGS.len() * AROUND).map(|n| daytime::sky_color_at(hour, direction(n / AROUND, n % AROUND), sun)).collect();
+        }
+        if (*at - hour).abs() < 1.0 / 120.0 {
+            return colors.clone();
+        }
+        *at = hour;
+        *colors = (0..RINGS.len() * AROUND).map(|n| daytime::sky_color_scattered(hour, direction(n / AROUND, n % AROUND), sun)).collect();
+        colors.clone()
+    });
+    let point = |ring: usize, i: usize| {
+        macroquad::models::Vertex::new2(camera + direction(ring, i) * SKY_DISTANCE, vec2(0.0, 0.0), colors[ring * AROUND + i % AROUND])
     };
     for ring in 0..RINGS.len() - 1 {
         for i in 0..AROUND {
@@ -142,6 +160,31 @@ fn draw_sky_dome(batch: &mut CubeBatch, camera: Vec3, hour: f32, sun: Vec3) {
             batch.tri(None, [a, c, d]);
         }
     }
+}
+
+/// Gokyuzunun uc rengi: uzak puslar, sis ve sudaki yansima bunlardan karisir
+pub fn sky_tones(hour: f32, scattering: bool) -> crate::render::SkyTones {
+    let sun = sun_direction(hour);
+    let at = |dir: Vec3| {
+        let dir = dir.normalize();
+        let c = if scattering { daytime::sky_color_scattered(hour, dir, sun) } else { daytime::sky_color_at(hour, dir, sun) };
+        vec3(c.r, c.g, c.b)
+    };
+    let side = vec3(sun.x, 0.0, sun.z).normalize_or_zero();
+    // Yansima ve pus, golge veren kaynagin (gece Ay) yonune gore karisir
+    let side = if sun.y < 0.0 { -side } else { side };
+    crate::render::SkyTones { sun: at(side + Vec3::Y * 0.06), far: at(-side + Vec3::Y * 0.06), top: at(Vec3::Y) }
+}
+
+/// Gunun saatine gore sis: safakta en yogun, oglen belli belirsiz
+pub fn fog(hour: f32, time: f32) -> crate::render::FogFrame {
+    let near = |at: f32, width: f32| {
+        let d = (hour - at).rem_euclid(daytime::HOURS_PER_DAY);
+        let d = d.min(daytime::HOURS_PER_DAY - d) / width;
+        (-d * d).exp()
+    };
+    let density = 0.0009 + 0.0075 * near(0.4, 1.4) + 0.003 * near(10.0, 1.2) + 0.0012 * (1.0 - daytime::daylight(hour));
+    crate::render::FogFrame { density, base: crate::blocks::SEA as f32 + 3.0, time: time % 3600.0 }
 }
 
 /// Yildiz sayisi
@@ -363,14 +406,14 @@ pub fn draw_clouds(camera: Vec3, hour: f32, hours: f64) {
 }
 
 /// Gokyuzu, Gunes ve Ay (arazinin arkasinda kalir: derinlige yazilmadan once cizilir)
-pub fn draw_sky_bodies(camera: Vec3, hour: f32, time: f32) {
+pub fn draw_sky_bodies(camera: Vec3, hour: f32, time: f32, scattering: bool) {
     clear_light_tint();
     let sun = sun_direction(hour);
     unsafe {
         get_internal_gl().quad_gl.depth_test(false);
     }
     let mut batch = CubeBatch::new();
-    draw_sky_dome(&mut batch, camera, hour, sun);
+    draw_sky_dome(&mut batch, camera, hour, sun, scattering);
     batch.flush();
     draw_stars(&mut batch, camera, hour, time);
     batch.flush();

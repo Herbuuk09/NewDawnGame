@@ -137,6 +137,13 @@ pub mod tips {
         Eye adaptation açıkken çalışır.";
     pub const DARK_ADAPTATION: &str = "Dark adaptation: karanlığa girince önce az görürsün; gözün yaklaşık 20 saniyede alışır, renkler solar. \
         Eye adaptation açıkken çalışır.";
+    pub const GLOBAL_ILLUMINATION: &str = "Global illumination: ışık bloklardan seker, çimenin yeşili ve kumun sarısı gölgedeki duvara vurur. \
+        Voxel cone tracing ile hesaplanır.";
+    pub const SSGI: &str = "SSGI: ekranda görünen yakın yüzeyler birbirini aydınlatır; canlılar ve eşyalar da ışık yansıtır.";
+    pub const CONTACT_SHADOWS: &str = "Contact shadows: nesnelerin yere değdiği yerde ince ve keskin bir gölge oluşur, havada duruyor gibi görünmezler.";
+    pub const VOLUMETRIC_FOG: &str = "Volumetrik sis: alçak yerlerde ince bir sis süzülür, güneş ve meşaleler sisi aydınlatır. Şafakta yoğunlaşır.";
+    pub const SCATTERING: &str = "Atmospheric scattering: gökyüzünün rengi ışığın havada saçılmasıyla hesaplanır, uzak dağlar havanın rengine karışır.";
+    pub const RAY_TRACING: &str = "Ray tracing: su, çevresindeki blokları, bulutları ve gökyüzünü yansıtır. Işınlar oyuncunun yaklaşık 60 blok çevresinde izlenir.";
     /// Her tus ipucunun sonuna eklenir
     pub const BINDING_HOW: &str = " Değiştirmek için tıkla, sonra yeni tuşa bas (ESC atanamaz).";
 
@@ -149,6 +156,7 @@ pub mod tips {
             PARTICLES, LEAF_QUALITY, WATER_QUALITY, FOV, FONT, PACK, BINDING_HOW, VOICE_VOLUME,
             MIC_SENSITIVITY, VIGNETTE, SHADOWS, AMBIENT_OCCLUSION, VOLUMETRIC, SUBSURFACE, ACES, BLOOM, GLOW,
             AUTO_EXPOSURE, EYE_ADAPTATION, LIGHT_ADAPTATION, DARK_ADAPTATION,
+            GLOBAL_ILLUMINATION, SSGI, CONTACT_SHADOWS, VOLUMETRIC_FOG, SCATTERING, RAY_TRACING,
         ];
         v.extend(BINDINGS);
         v
@@ -328,7 +336,7 @@ mod tests {
     #[test]
     fn every_tooltip_is_non_empty_and_renderable() {
         let all = tips::all();
-        assert_eq!(all.len(), 46);
+        assert_eq!(all.len(), 52);
         for tip in all {
             assert!(!tip.trim().is_empty());
             // Her harf oyun fontunda olmali (yoksa kutu cizilir)

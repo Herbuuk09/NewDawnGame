@@ -128,6 +128,8 @@ pub struct Animator {
     /// ve ayaklarin son karedeki govde konumu
     rise: f32,
     lead: f32,
+    /// Son karede yerde miydi: her ziplayista onde olan bacak degisir
+    grounded: bool,
     stood: Vec2,
     /// Yere yatma ilerlemesi (0 ayakta, 1 surunuyor; bkz. `crawl_to`)
     crawl: f32,
@@ -182,14 +184,15 @@ impl Animator {
         let carried = here - self.stood;
         self.stood = here;
         if !grounded {
-            if self.air < 0.2 {
-                // Yerden yeni kesildi: onde olan (yerinde ziplarken sag) bacak onden gider
-                let ahead = |i: usize| (self.feet[i].at - home[i]).dot(dir);
-                self.lead = if speed > 0.5 && ahead(0) > ahead(1) { 1.0 } else { -1.0 };
+            if std::mem::take(&mut self.grounded) {
+                // Yerden yeni kesildi: bu sefer oteki bacak onden gider ve once o basar
+                self.lead = if self.lead > 0.0 { -1.0 } else { 1.0 };
             }
             // Cikarken bacaklar gidilen yone acilir, tepede toplanir, inerken yere uzanir
             let up = (self.rise / 7.0).clamp(-1.0, 1.0);
-            let reach = dir * (speed / 5.0).min(1.0);
+            // Yerinde ziplarken de bacaklar hafifce makaslanir
+            let going = (speed / 5.0).min(1.0);
+            let reach = dir * going + vec2(body_yaw.cos(), body_yaw.sin()) * 0.35 * (1.0 - going);
             let tuck = 1.0 - up.abs();
             for (i, (f, home)) in self.feet.iter_mut().zip(home).enumerate() {
                 let front = (i == 0) == (self.lead > 0.0);
@@ -210,6 +213,7 @@ impl Animator {
             self.hips *= (-dt * 12.0).exp();
             return;
         }
+        self.grounded = true;
         if self.air > 0.6 && self.rise < -2.0 {
             // Yere degdi: dizler inisi karsilar, hemen toparlanir
             self.hips = self.hips.min((self.rise * 0.026).max(-0.24));
@@ -614,8 +618,9 @@ fn player_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
     let twist = sin * 0.10 * amount + hit * 0.22;
     let breath = (pose.time * 1.7).sin() * (1.0 - amount.min(1.0));
     // `side`: sol +1, sag -1. Kalca one / geri; one giden bacagin dizi bukulur
+    let first = if pose.lead < 0.0 { -1.0 } else { 1.0 };
     let leg = |side: f32| {
-        let lift = -0.55 * crouch - 0.35 * air - 0.22 * side * air;
+        let lift = -0.55 * crouch - 0.35 * air - 0.22 * side * first * air;
         Mat4::from_translation(vec3(0.0, -crouch_drop * 0.45, -0.05 * crouch)) * Mat4::from_rotation_x(lift - swing * side * (0.35 + 0.65 * ground))
     };
     let knee = |side: f32| {
@@ -1467,6 +1472,33 @@ mod tests {
                 go(&mut a, 0.0);
             }
             assert!(a.walking && a.feet.iter().any(|f| f.swing.is_some() || f.y < 0.02));
+        }
+    }
+
+    /// Ust uste ziplayinca onden giden (ve once basan) bacak her seferinde degisir
+    #[test]
+    fn jumps_alternate_legs() {
+        let dt = 1.0 / 60.0;
+        for speed in [0.0, 4.3, 5.6] {
+            let mut a = Animator::default();
+            let mut pos = Vec3::ZERO;
+            let mut front = Vec::new();
+            for _ in 0..4 {
+                for i in 0..46 {
+                    let t = i as f32 * dt;
+                    pos.x += speed * dt;
+                    pos.y = (8.4 * t - 14.5 * t * t).max(0.0);
+                    let grounded = i > 0 && pos.y <= 0.0;
+                    a.update(pos, grounded, dt);
+                    a.step_feet(0.0, grounded, dt);
+                    if i == 32 {
+                        let feet = a.feet(0.0).unwrap();
+                        assert!((feet[0].z - feet[1].z).abs() > 0.08, "hiz {speed}: {feet:?}");
+                        front.push(feet[0].z > feet[1].z);
+                    }
+                }
+            }
+            assert!(front.windows(2).all(|w| w[0] != w[1]), "hiz {speed}: {front:?}");
         }
     }
 
