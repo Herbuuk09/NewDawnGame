@@ -91,7 +91,9 @@ float light_shafts(vec3 dir, float len, float noise) {
         vec3 s = p0 + dp * (limit * (float(i) + noise) / 28.0);
         vec2 e = abs(s.xy - 0.5);
         // Haritanin disi bilinmez: isik sayilmaz (kapali yere huzme sizmasin)
-        if (max(e.x, e.y) < 0.495) lit += step(s.z - 0.0004, texture2D(ShadowMap, vec2(s.x * 0.5, s.y)).r);
+        // Havadaki nokta kendine golge dusurmez, pay ters yonde (~0.3 blok): yoksa
+        // yalnizca kenarlarindan degen bloklarin arasindan iceri huzme sizar
+        if (max(e.x, e.y) < 0.495) lit += step(s.z + 0.0004, texture2D(ShadowMap, vec2(s.x * 0.5, s.y)).r);
     }
     // Us: golgeden gecen isinlar belirgin kararir, huzmeler birbirinden ayrilir
     float amount = pow(lit / 28.0, 1.5) * (1.0 - exp(-limit / 12.0));
@@ -315,7 +317,7 @@ void main() {
         float density = max(Fog.x, FogSky.w * smoothstep(30.0, 55.0, length(p - Eye.xyz))) * exp(-max(p.y - Fog.y, 0.0) / 11.0) * clumps(p) * mix(0.35, 1.0, l.r);
         float pass = exp(-density * size);
         vec3 light = FogSky.rgb * pow(l.r, 2.0) + Torch.rgb * pow(l.g, 3.0) * 0.55;
-        if (Fog.w > 0.0) light += SunLight.rgb * (sunny(p) * smoothstep(0.0, 0.5, l.r) * phase * Fog.w);
+        if (Fog.w > 0.0) light += SunLight.rgb * (sunny(p - Sun.xyz * 0.8) * smoothstep(0.0, 0.5, l.r) * phase * Fog.w);
         sum += light * (left * (1.0 - pass));
         left *= pass;
     }
