@@ -207,7 +207,7 @@ pub fn wrap_text(text: &str, max_w: f32, measure: impl Fn(&str) -> f32) -> Vec<S
         lines.push(line);
     }
     // Sondaki bos paragraflar kutuyu bosuna uzatmasin
-    while lines.len() > 1 && lines.last().map_or(false, |l| l.is_empty()) {
+    while lines.len() > 1 && lines.last().is_some_and(|l| l.is_empty()) {
         lines.pop();
     }
     lines

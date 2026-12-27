@@ -77,7 +77,7 @@ impl RemotePlayer {
 
     /// Model ve isim etiketi cizilsin mi? (durumu var ve olu degil)
     pub fn visible(&self) -> bool {
-        self.state.map_or(false, |s| !s.dead)
+        self.state.is_some_and(|s| !s.dead)
     }
 
     /// Ayak konumu (ag durumu); gorunmuyorsa None (blok koymayi engellemez)
@@ -151,6 +151,9 @@ impl App {
             for (x, y, z, id) in std::mem::take(&mut self.net.pending_blocks) {
                 let g = &mut self.game;
                 let at = vec3(x as f32, y as f32, z as f32);
+                if id == AIR {
+                    self.block_sounds.broken(g.world.get(x, y, z), at.distance(g.player.pos));
+                }
                 for s in g.set_block_with_furnace(x, y, z, id) {
                     spawn_drop(&mut g.dropped, self.net.session.as_mut(), at, s.id, s.count, 3.0, 0.4);
                 }
@@ -259,7 +262,7 @@ impl App {
     /// DEVAM ETMEZ; dunya kaydedilir, cok oyunculu menusune donulur ve sebep
     /// gosterilir. Host: kendi dunyasi, tek oyunculu devam eder.
     fn connection_lost(&mut self, reason: String) {
-        let was_host = self.net.session.as_ref().map_or(false, |s| s.is_host());
+        let was_host = self.net.session.as_ref().is_some_and(|s| s.is_host());
         if was_host {
             self.chat.push(format!("[Ağ] Bağlantı koptu: {}", reason));
             self.net.session = None;
@@ -427,7 +430,7 @@ impl App {
     /// Katilmaya calisirken 15 sn'de baglanamazsa vazgec
     fn watch_connection(&mut self, dt: f32) {
         let net = &mut self.net;
-        if self.state == State::Multiplayer && net.session.as_ref().map_or(false, |s| !s.is_host()) {
+        if self.state == State::Multiplayer && net.session.as_ref().is_some_and(|s| !s.is_host()) {
             net.wait_timer += dt;
             if net.wait_timer > 15.0 {
                 net.status = "15 saniyede bağlanılamadı: adres yanlış ya da host kapalı.".to_string();

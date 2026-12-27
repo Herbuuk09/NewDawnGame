@@ -17,7 +17,7 @@ use std::{
     collections::HashMap,
     env,
     net::{SocketAddr, UdpSocket},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     sync::Arc,
     thread,
@@ -38,6 +38,9 @@ struct ServerWorld {
     /// Cesetler, eskiden yeniye
     #[serde(default)]
     corpses: Vec<protocol::CorpseData>,
+    /// Buyuyen ekinler (konum, yas)
+    #[serde(default)]
+    crops: Vec<([i32; 3], f32)>,
     /// Oyuncular birbirine vurabilir mi (eski dosya: acik)
     #[serde(default = "default_true")]
     pvp: bool,
@@ -53,12 +56,13 @@ fn arg_value(args: &[String], name: &str, default: &str) -> String {
 
 type Chests = HashMap<(i32, i32, i32), Vec<protocol::ChestSlot>>;
 
-fn save_edits(path: &PathBuf, seed: u32, edits: &HashMap<(i32, i32, i32), u8>, chests: &Chests, corpses: &[protocol::CorpseData], pvp: bool) {
+fn save_edits(path: &PathBuf, seed: u32, edits: &HashMap<(i32, i32, i32), u8>, chests: &Chests, corpses: &[protocol::CorpseData], crops: &Crops, pvp: bool) {
     let data = ServerWorld {
         seed,
         edits: edits.iter().map(|(p, id)| (p.0, p.1, p.2, *id)).collect(),
         chests: chests.iter().map(|(p, s)| (*p, s.clone())).collect(),
         corpses: corpses.to_vec(),
+        crops: crops.to_list(),
         pvp,
     };
     let bytes = match serde_json::to_vec(&data) {
@@ -77,7 +81,7 @@ fn save_edits(path: &PathBuf, seed: u32, edits: &HashMap<(i32, i32, i32), u8>, c
 }
 
 /// Bozuk dunya dosyasi icin kullanilmayan yedek adi: <isim>.bak, varsa <isim>.bak.<n>
-fn backup_path(path: &PathBuf) -> PathBuf {
+fn backup_path(path: &Path) -> PathBuf {
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let first = path.with_file_name(format!("{name}.bak"));
     if !first.exists() {
@@ -168,9 +172,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pvp = match arg_value(&args, "--pvp", "").to_lowercase().as_str() {
         "on" | "1" | "true" => true,
         "off" | "0" | "false" => false,
-        _ => saved.as_ref().map_or(true, |w| w.pvp),
+        _ => saved.as_ref().is_none_or(|w| w.pvp),
     };
     let mut corpses = saved.as_ref().map(|w| w.corpses.clone()).unwrap_or_default();
+    let mut crops = saved.as_ref().map(|w| Crops::from_list(&w.crops)).unwrap_or_default();
     let mut chests: Chests = saved
         .as_ref()
         .map(|w| {
@@ -329,9 +334,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some(Msg::Block { x, y, z, id }) => {
                     let ok = valid_block_id_any_mod(id)
                         && valid_block_y(y)
-                        && positions.get(&sender).map_or(false, |p| within_reach(*p, x, y, z));
+                        && positions.get(&sender).is_some_and(|p| within_reach(*p, x, y, z));
                     if ok {
                         edits.insert((x, y, z), id);
+                        crops.note((x, y, z), id);
                         // Sandik kirildi / yerine baska blok kondu: icerigi gider
                         if id != BLOCK_CHEST {
                             chests.remove(&(x, y, z));
@@ -368,7 +374,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some(Msg::Facing(list)) => {
                     let ok: Vec<_> = sanitize_facings(list)
                         .into_iter()
-                        .filter(|&(x, y, z, _)| positions.get(&sender).map_or(false, |p| within_reach(*p, x, y, z)))
+                        .filter(|&(x, y, z, _)| positions.get(&sender).is_some_and(|p| within_reach(*p, x, y, z)))
                         .collect();
                     if !ok.is_empty() {
                         server.broadcast_message_except(sender, DefaultChannel::ReliableOrdered, encode(&Msg::Facing(ok)));
@@ -538,6 +544,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         advance_clock(&mut hour, &mut day, dt.as_secs_f32());
+        for ((x, y, z), id) in crops.tick(dt.as_secs_f32()) {
+            edits.insert((x, y, z), id);
+            crops.note((x, y, z), id);
+            server.broadcast_message(DefaultChannel::ReliableOrdered, encode(&Msg::Block { x, y, z, id }));
+        }
+        dirty |= !crops.is_empty();
         for c in &mut corpses {
             c.age += dt.as_secs_f32();
             dirty = true;
@@ -555,7 +567,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         transport.send_packets(&mut server);
         if dirty && last_save.elapsed() > Duration::from_secs(30) {
-            save_edits(&world_path, seed, &edits, &chests, &corpses, pvp);
+            save_edits(&world_path, seed, &edits, &chests, &corpses, &crops, pvp);
             last_save = Instant::now();
             dirty = false;
         }
@@ -563,7 +575,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     println!("Kapatılıyor, dünya kaydediliyor...");
-    save_edits(&world_path, seed, &edits, &chests, &corpses, pvp);
+    save_edits(&world_path, seed, &edits, &chests, &corpses, &crops, pvp);
     // Oyunculara hemen haber ver (15 sn zaman asimi beklemesinler): guvenilir
     // kanal + 3 kopya guvenilmez kanal, sonra netcode kapanisi.
     let bye = encode(&Msg::Disconnect { reason: HOST_CLOSED_TEXT.to_string() });

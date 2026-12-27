@@ -76,7 +76,6 @@ impl OcclusionCache {
 /// * Her chunk'in geometrisi tek tamponda; gorunen yonler arka arkaya geliyorsa
 ///   tek cagriyla cizilir (tampon chunk basina bir kez baglanir).
 /// * Su UZAKTAN YAKINA cizilir (seffaf katmanlar dogru sirada karissin).
-#[allow(clippy::too_many_arguments)]
 pub fn draw_chunks(
     world: &World,
     renderer: &ChunkRenderer,

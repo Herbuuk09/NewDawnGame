@@ -523,7 +523,7 @@ mod tests {
         v.mic_on = true;
         v.resampler = Some(Resampler::new(48_000, SAMPLE_RATE));
         let feed = |v: &mut VoiceChat, s: f32, n: usize| {
-            v.capture.lock().unwrap().extend(std::iter::repeat(s).take(n));
+            v.capture.lock().unwrap().extend(std::iter::repeat_n(s, n));
             v.poll(50.0);
         };
         feed(&mut v, 0.0, 48_000);

@@ -14,7 +14,7 @@ pub use mob_proto::*;
 /// Protokol degisince artir: eski surumle yeni surum birbirine baglanmaz
 /// (yanlis yorumlanan mesajlar yerine temiz bir "baglanamadi" olur).
 /// (Herkes araziyi kendi uretir: dunya uretimi degisince de artirilmali.)
-pub const PROTOCOL_ID: u64 = 0x4D43_4441_5766; // + ceset, surunme, 13 yuva, 10 can
+pub const PROTOCOL_ID: u64 = 0x4D43_4441_5767; // + otlar, tarla ve bugday
 pub const DEFAULT_PORT: u16 = 5000;
 pub const MAX_CLIENTS: usize = 16;
 pub const MAX_NAME_CHARS: usize = 16;
@@ -56,7 +56,7 @@ pub const ITEM_COOKED_BEEF: u8 = 103;
 pub const ITEM_WOODEN_AXE: u8 = 104;
 pub const ITEM_WOODEN_SHOVEL: u8 = 105;
 /// Oyunun kendi esyalarinin son numarasi (100..=ITEM_LAST; blocks.rs ile ayni)
-pub const ITEM_LAST: u8 = 115;
+pub const ITEM_LAST: u8 = 120;
 
 /// Bir oyuncunun her karede (20 Hz) yayinlanan durumu.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
@@ -283,7 +283,7 @@ pub fn death_drop_position_ok(cause: u8, at: [f32; 3], sender: Option<[f32; 3]>,
         let d = [at[0] - p[0], at[1] - p[1], at[2] - p[2]];
         d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= MAX_DROP_DISTANCE * MAX_DROP_DISTANCE
     };
-    sender.map_or(false, |p| near([p[0], p[1] + 1.6, p[2]])) || (cause == DEATH_VOID && near(spawn))
+    sender.is_some_and(|p| near([p[0], p[1] + 1.6, p[2]])) || (cause == DEATH_VOID && near(spawn))
 }
 
 /// Olum mesajindaki cesedin icerigi (host ve dedicated sunucu ayni kurali
@@ -526,7 +526,7 @@ pub fn sanitize_slots(slots: Vec<ChestSlot>, len: usize, valid_item: impl Fn(u8)
         .into_iter()
         .filter(|&(i, id, n, _)| {
             let i = i as usize;
-            let ok = i < len && !seen[i] && n >= 1 && n <= 64 && valid_item(id);
+            let ok = i < len && !seen[i] && (1..=64).contains(&n) && valid_item(id);
             if ok {
                 seen[i] = true;
             }
@@ -600,10 +600,75 @@ pub fn valid_block_y(y: i32) -> bool {
 }
 
 /// Oyunun kendi (mod olmayan) blok id'leri: AIR=0 .. PLANKS=8, WATER=10,
-/// COAL_ORE=11 .. DOOR_TOP_OPEN=24 (bkz. blocks.rs). Tek kaynak: survival::known_item
+/// COAL_ORE=11 .. WHEAT_RIPE=31 (bkz. blocks.rs). Tek kaynak: survival::known_item
 /// de bunu kullanir.
 pub fn is_vanilla_block(id: u8) -> bool {
-    matches!(id, 0..=8 | 10..=24)
+    matches!(id, 0..=8 | 10..=31)
+}
+
+/// Yalnizca dunyada duran, envantere girmeyen bloklar: kapinin ust yarisi ve
+/// acik hali (esyasi DOOR), otlar, tarla ve ekili bugday
+pub fn is_world_only_block(id: u8) -> bool {
+    matches!(id, 22..=31)
+}
+
+/// Ekili bugdayin ilk ve son (olgun) evresi (blocks.rs ile ayni)
+pub const CROP_YOUNG: u8 = 28;
+pub const CROP_RIPE: u8 = 31;
+/// Bir evrenin ortalama suresi (sn): ekimden hasada yaklasik 10 dakika
+pub const CROP_STAGE_SECS: f32 = 200.0;
+
+/// Buyumekte olan ekinler: hucre -> yas (sn). Tek oyuncuda ve host'ta oyun,
+/// dedicated sunucuda sunucu buyutur; istemciler yeni evreyi Msg::Block ile alir.
+#[derive(Clone, Debug, Default)]
+pub struct Crops(HashMap<(i32, i32, i32), f32>);
+
+impl Crops {
+    fn stage(age: f32) -> u8 {
+        (CROP_YOUNG + (age / CROP_STAGE_SECS) as u8).min(CROP_RIPE)
+    }
+
+    /// `cell`e `id` blogu geldi: buyuyen bir evreyse izlenir, degilse birakilir
+    pub fn note(&mut self, cell: (i32, i32, i32), id: u8) {
+        if (CROP_YOUNG..CROP_RIPE).contains(&id) {
+            let age = self.0.entry(cell).or_insert(0.0);
+            if Self::stage(*age) != id {
+                *age = (id - CROP_YOUNG) as f32 * CROP_STAGE_SECS;
+            }
+        } else if !self.0.is_empty() {
+            self.0.remove(&cell);
+        }
+    }
+
+    /// Ekinleri yaslandirir; evre atlayanlarin yeni bloklari. Her hucre biraz
+    /// farkli hizda buyur: tarla ayni anda sararmasin.
+    pub fn tick(&mut self, dt: f32) -> Vec<((i32, i32, i32), u8)> {
+        let mut grown = Vec::new();
+        for (&cell, age) in &mut self.0 {
+            let mix = (cell.0.wrapping_mul(73_856_093) ^ cell.2.wrapping_mul(19_349_663)) as u32;
+            let speed = 0.8 + (mix.wrapping_mul(2_654_435_761) >> 24) as f32 / 255.0 * 0.5;
+            let before = Self::stage(*age);
+            *age += dt * speed;
+            if Self::stage(*age) != before {
+                grown.push((cell, Self::stage(*age)));
+            }
+        }
+        grown
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn to_list(&self) -> Vec<([i32; 3], f32)> {
+        self.0.iter().map(|(c, a)| ([c.0, c.1, c.2], *a)).collect()
+    }
+
+    /// Kayittan; bozuk yaslar atilir
+    pub fn from_list(list: &[([i32; 3], f32)]) -> Self {
+        let full = (CROP_RIPE - CROP_YOUNG) as f32 * CROP_STAGE_SECS;
+        Crops(list.iter().filter(|(_, a)| (0.0..full).contains(a)).map(|(c, a)| ((c[0], c[1], c[2]), *a)).collect())
+    }
 }
 
 /// Oyunun blok id'leri ve TUM mod blogu araligi (32..99). Sunucu modlari
@@ -675,8 +740,7 @@ pub fn valid_item_id_with(
 ) -> bool {
     match id {
         0 | 10 => false, // hava ve su envantere girmez
-        // Kapinin ust yarisi ve acik hali envantere girmez (esyasi DOOR)
-        22..=24 => false,
+        _ if is_world_only_block(id) => false,
         _ if is_vanilla_block(id) => true,
         100..=ITEM_LAST => true,
         32..=99 => is_mod_block(id),
@@ -975,7 +1039,7 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
         }
     };
     let bytes = text.as_bytes();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return None;
     }
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
@@ -1015,11 +1079,34 @@ mod tests {
     }
 
     #[test]
+    fn crops_grow_stage_by_stage_and_survive_saving() {
+        let mut crops = Crops::default();
+        let (a, b) = ((3, 30, -7), (4, 30, -7));
+        crops.note(a, CROP_YOUNG);
+        crops.note(b, CROP_YOUNG);
+        crops.note(b, 0); // kirildi
+        let mut seen = Vec::new();
+        let mut secs = 0.0;
+        while !crops.is_empty() && secs < 10_000.0 {
+            for (cell, id) in crops.tick(1.0) {
+                assert_eq!(cell, a);
+                crops.note(cell, id);
+                seen.push(id);
+            }
+            crops = Crops::from_list(&crops.to_list());
+            secs += 1.0;
+        }
+        assert_eq!(seen, vec![29, 30, 31], "her evre bir kez, sirayla");
+        assert!((400.0..800.0).contains(&secs), "{secs}");
+        assert!(Crops::from_list(&[([0; 3], f32::NAN), ([1; 3], -5.0)]).is_empty());
+    }
+
+    #[test]
     fn reach_and_ids() {
         assert!(within_reach([0.0, 20.0, 0.0], 3, 22, 2));
         assert!(!within_reach([0.0, 20.0, 0.0], 500, 22, 2));
         assert!(valid_block_id_any_mod(10) && !valid_block_id_any_mod(9) && !valid_block_id_any_mod(200));
-        assert!(valid_block_id_any_mod(24) && !valid_block_id_any_mod(25) && !valid_block_id_any_mod(100));
+        assert!(valid_block_id_any_mod(31) && !valid_block_id_with(32, |_| false) && !valid_block_id_any_mod(100));
         assert!(valid_block_id_any_mod(40));
         // Kayitli olmayan mod blogu reddedilir
         assert!(!valid_block_id_with(40, |_| false) && valid_block_id_with(40, |id| id == 40));
@@ -1097,7 +1184,7 @@ mod tests {
         assert!(!valid_item_id_any_mod(0) && !valid_item_id_any_mod(10) && !valid_item_id_any_mod(9));
         assert!(valid_item_id_any_mod(1) && valid_item_id_any_mod(21) && !valid_item_id_any_mod(25) && valid_item_id_any_mod(ITEM_WOODEN_AXE));
         // Kapinin ust yarisi / acik hali envantere girmez; sandik yuvasi dogrulamasi
-        assert!((22..=24).all(|id| !valid_item_id_any_mod(id) && valid_block_id_any_mod(id)));
+        assert!((22..=31).all(|id| !valid_item_id_any_mod(id) && valid_block_id_any_mod(id)));
         assert!(valid_item_id_any_mod(ITEM_LAST) && !valid_item_id_any_mod(ITEM_LAST + 1));
         let slots = sanitize_chest(vec![(0, 1, 5, 0), (0, 2, 5, 0), (30, 1, 1, 0), (3, 1, 0, 0), (4, 1, 99, 0), (5, 9, 1, 0), (6, 2, 64, 3)], valid_item_id_any_mod);
         assert_eq!(slots, vec![(0, 1, 5, 0), (6, 2, 64, 3)], "tekrar / sinir disi yuva, 0 / fazla adet, gecersiz esya atilir");

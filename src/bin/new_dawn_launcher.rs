@@ -92,12 +92,12 @@ mod sys {
             avail_extended_virtual: 0,
         };
         let ok = unsafe { GlobalMemoryStatusEx(&mut s) };
-        (ok != 0 && s.total_phys > 0).then(|| (s.total_phys / (1024 * 1024)) as u32)
+        (ok != 0 && s.total_phys > 0).then_some((s.total_phys / (1024 * 1024)) as u32)
     }
 
     pub fn monitor_size() -> Option<(u32, u32)> {
         let (w, h) = unsafe { (GetSystemMetrics(0), GetSystemMetrics(1)) };
-        (w > 0 && h > 0).then(|| (w as u32, h as u32))
+        (w > 0 && h > 0).then_some((w as u32, h as u32))
     }
 }
 
@@ -327,7 +327,7 @@ mod update {
         if !valid_id(&id) {
             return State::Failed("Güncelleme bilgisi geçersiz".into());
         }
-        let game = if installed.iter().any(|i| *i == id) {
+        let game = if installed.contains(&id) {
             None
         } else {
             match find_asset(&v, ASSET) {
@@ -1117,10 +1117,8 @@ async fn main() {
                             draw_rectangle(r.x, r.y, r.w, r.h, Color::new(1.0, 1.0, 1.0, 0.08));
                         }
                         ui.text(&format!("New Dawn {}", theme::version_label(&v.id)), r.x + 12.0, r.y + 25.0, 20, WHITE);
-                        if ui.hover(r) || on_del {
-                            if ui.button("Sil", del, false, !busy) {
-                                pending_delete = Some(i);
-                            }
+                        if (ui.hover(r) || on_del) && ui.button("Sil", del, false, !busy) {
+                            pending_delete = Some(i);
                         }
                     }
                     if versions.is_empty() {
@@ -1329,7 +1327,7 @@ async fn main() {
 
                 // ---- RAM ----
                 ui.label("RAM Miktarı", px, y + 16.0);
-                let ram_text = if config.ram_mb >= 1024 && config.ram_mb % 1024 == 0 {
+                let ram_text = if config.ram_mb >= 1024 && config.ram_mb.is_multiple_of(1024) {
                     format!("{} GB", config.ram_mb / 1024)
                 } else {
                     format!("{} MB", config.ram_mb)

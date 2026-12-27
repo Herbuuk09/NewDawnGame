@@ -426,7 +426,7 @@ impl ChunkWorker {
         let chunks_cover = |world: &World, rk: RegionKey| {
             region_chunks(rk).all(|(cx, cz)| {
                 let (dx, dz) = (cx - pcx, cz - pcz);
-                dx * dx + dz * dz > radius_sq || world.chunks.get(&(cx, cz)).map_or(false, |c| c.has_mesh())
+                dx * dx + dz * dz > radius_sq || world.chunks.get(&(cx, cz)).is_some_and(|c| c.has_mesh())
             })
         };
         let mut gone: Vec<RegionKey> = Vec::new();
@@ -444,7 +444,7 @@ impl ChunkWorker {
             } else {
                 region_children(rk).all(|ck| {
                     region_near_d2(ck, pcx, pcz) > radius_sq
-                        || world.regions.get(&ck).map_or(false, |c| c.active && c.is_built())
+                        || world.regions.get(&ck).is_some_and(|c| c.active && c.is_built())
                         || chunks_cover(world, ck)
                 })
             };
@@ -478,7 +478,7 @@ impl ChunkWorker {
             let dz = cz - pcz;
             let d2 = dx * dx + dz * dz;
             // Yerini hazir bir uzak bolge mesh'i (kucuk ya da buyuk) aldi
-            let ready = |rk: RegionKey| regions.get(&rk).map_or(false, |r| r.active && r.is_built());
+            let ready = |rk: RegionKey| regions.get(&rk).is_some_and(|r| r.active && r.is_built());
             let in_region = ready(region_of(cx, cz)) || ready(big_region_of(cx, cz));
             if d2 > keep_any || in_region {
                 if c.is_full() && c.modified {
@@ -561,7 +561,7 @@ impl ChunkWorker {
                 let needs = world
                     .chunks
                     .get(&key)
-                    .map_or(false, |c| c.dirty && c.is_full());
+                    .is_some_and(|c| c.dirty && c.is_full());
                 if needs && sync_budget > 0 && mesh_full_sync(world, key.0, key.1) {
                     sync_budget -= 1;
                 }
@@ -594,7 +594,7 @@ impl ChunkWorker {
             // detay mesh'i (yeniden) uretilecekse.
             let needs_full_mesh = desired == 0
                 && in_view
-                && world.chunks.get(&key).map_or(true, |c| c.dirty || c.mesh_lod != 0);
+                && world.chunks.get(&key).is_none_or(|c| c.dirty || c.mesh_lod != 0);
             let need_full = d2 <= block_sq || needs_full_mesh;
 
             let Some(c) = world.chunks.get(&key) else {
@@ -773,7 +773,7 @@ mod tests {
         // Hicbir chunk hem kucuk hem buyuk bolgede aktif degil
         for (&rk, r) in &world.regions {
             if rk.2 == 0 && r.active {
-                assert!(!world.regions.get(&region_parent(rk)).map_or(false, |b| b.active), "{rk:?}");
+                assert!(!world.regions.get(&region_parent(rk)).is_some_and(|b| b.active), "{rk:?}");
             }
         }
         assert!(chunk_scan_limit(&p) < 40);

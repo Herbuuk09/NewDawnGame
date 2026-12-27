@@ -101,7 +101,7 @@ impl JitterBuffer {
     }
 
     #[cfg(test)]
-    pub fn len(&self) -> usize {
+    pub fn queued(&self) -> usize {
         self.frames.len()
     }
 
@@ -161,7 +161,7 @@ mod tests {
         for s in 0..(MAX_DEPTH as u32 + 5) {
             jb.push(s, frame(s as i16));
         }
-        assert_eq!(jb.len(), MAX_DEPTH);
+        assert_eq!(jb.queued(), MAX_DEPTH);
         assert_eq!(first(jb.pull()), Some(5), "en eskiler atildi");
         // Kisa konusma (START_DEPTH'ten az): biraz bekleyip yine calar
         let mut jb = JitterBuffer::default();

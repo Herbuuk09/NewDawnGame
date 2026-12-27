@@ -26,7 +26,7 @@ pub fn rle_decode(data: &[u8], expected: usize) -> Option<Vec<u8>> {
 
 /// En fazla `max` bayta acar (once toplam uzunluk hesaplanir: tam boy ayrilir).
 fn rle_decode_upto(data: &[u8], max: usize) -> Option<Vec<u8>> {
-    if data.len() % 3 != 0 {
+    if !data.len().is_multiple_of(3) {
         return None;
     }
     let mut total = 0usize;
@@ -183,6 +183,8 @@ pub struct World {
     pub chests: FastMap<Cell, survival::Chest>,
     /// Olen oyuncularin cesetleri, eskiden yeniye (agda Msg::Corpse)
     pub corpses: Vec<survival::Corpse>,
+    /// Buyumekte olan ekinler (`set` kendisi isler; istemcide buyutulmez)
+    pub crops: crate::protocol::Crops,
     /// Safak Saati (0..20), dunya ile birlikte kaydedilir
     pub time_of_day: f32,
     /// Dunyada gecen gun sayisi (1'den baslar)
@@ -232,7 +234,7 @@ impl World {
 
     /// Bolge uzak halkada ve mesh'i hazir mi
     fn region_ready(&self, rk: RegionKey) -> bool {
-        self.regions.get(&rk).map_or(false, |r| r.active && r.is_built())
+        self.regions.get(&rk).is_some_and(|r| r.active && r.is_built())
     }
 
     /// Chunk'in yerini hazir bir uzak bolge mesh'i (kucuk ya da buyuk) aldi mi
@@ -272,6 +274,7 @@ impl World {
             furnaces: FastMap::default(),
             chests: FastMap::default(),
             corpses: Vec::new(),
+            crops: Default::default(),
             time_of_day: daytime::START_HOUR,
             day: 1,
             uploads: Vec::new(),
@@ -392,13 +395,14 @@ impl World {
     }
 
     pub fn set(&mut self, x: i32, y: i32, z: i32, b: u8) {
-        if y < 0 || y >= CH {
+        if !(0..CH).contains(&y) {
             return;
         }
         // Yeni blok donmemis baslar (yonu koyan sonra set_facing ile verir)
         if !self.facing.is_empty() {
             self.store_facing(x, y, z, 0);
         }
+        self.crops.note((x, y, z), b);
         let key = (x.div_euclid(16), z.div_euclid(16));
         let (lx, lz) = (x.rem_euclid(16), z.rem_euclid(16));
         let i = idx(lx, y, lz);
@@ -463,7 +467,7 @@ impl World {
     }
 
     pub fn is_full(&self, cx: i32, cz: i32) -> bool {
-        self.chunks.get(&(cx, cz)).map_or(false, Chunk::is_full)
+        self.chunks.get(&(cx, cz)).is_some_and(Chunk::is_full)
     }
 
     /// Chunk ve cevresindeki 8 chunk (PAD x yukseklik x PAD; bkz. pidx). Tam

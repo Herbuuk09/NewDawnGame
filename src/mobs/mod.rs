@@ -516,6 +516,6 @@ impl Mobs {
         }
         // Listeden cikmis ve devrilmesi bitmis hayvan silinir
         let gen = self.snap_gen;
-        self.list.retain(|m| m.seen == gen || m.death_timer.map_or(true, |t| t < DEATH_TIME));
+        self.list.retain(|m| m.seen == gen || m.death_timer.is_none_or(|t| t < DEATH_TIME));
     }
 }

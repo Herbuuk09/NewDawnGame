@@ -1,4 +1,4 @@
-use crate::blocks::{CHEST, COBBLESTONE, CRAFTING_TABLE, DOOR, DOOR_OPEN, DOOR_TOP, DOOR_TOP_OPEN, GLASS, IRON_ORE, TORCH};
+use crate::blocks::{FARMLAND, SHORT_GRASS, TALL_GRASS, WHEAT_RIPE, WHEAT_YOUNG, CHEST, COBBLESTONE, CRAFTING_TABLE, DOOR, DOOR_OPEN, DOOR_TOP, DOOR_TOP_OPEN, GLASS, IRON_ORE, TORCH};
 use super::{
     BED, COAL_BLOCK, COAL_ORE, DIRT, FURNACE, GRASS, LEAVES, PLANKS, SAND, SNOW, STONE, WATER, WOOD,
 };
@@ -298,6 +298,10 @@ pub fn block_key(id: u8) -> &'static str {
         DOOR | DOOR_OPEN => "door",
         // "door_top" olamaz: eski "<blok>_top" yuz dosyasi kuraliyla karisir
         DOOR_TOP | DOOR_TOP_OPEN => "door_upper",
+        SHORT_GRASS => "short_grass",
+        TALL_GRASS => "tall_grass",
+        FARMLAND => "farmland",
+        WHEAT_YOUNG..=WHEAT_RIPE => ["wheat_stage0", "wheat_stage1", "wheat_stage2", "wheat_stage3"][(id - WHEAT_YOUNG) as usize],
         _ => "",
     }
 }
@@ -393,6 +397,27 @@ pub fn load_block_faces(files: &BlockFiles) -> [Option<Image>; DIR_COUNT] {
     out
 }
 
+/// Oyuna gomulu bitki dokulari: launcher guncellemede yalnizca exe'yi indirir,
+/// eski kurulumun Default paketinde bunlar yoktur (bitki beyaz kalmasin)
+fn builtin_faces(id: u8) -> [Option<Image>; DIR_COUNT] {
+    macro_rules! png {
+        ($name:literal) => {
+            include_bytes!(concat!("../ResourcePack/Default/blocks/", $name, ".png")).as_slice()
+        };
+    }
+    let bytes = match id {
+        SHORT_GRASS => png!("short_grass"),
+        TALL_GRASS => png!("tall_grass"),
+        FARMLAND => png!("farmland"),
+        28 => png!("wheat_stage0"),
+        29 => png!("wheat_stage1"),
+        30 => png!("wheat_stage2"),
+        WHEAT_RIPE => png!("wheat_stage3"),
+        _ => return Default::default(),
+    };
+    Image::from_file_with_format(bytes, None).ok().and_then(|img| block_net::split_faces(&img)).unwrap_or_default()
+}
+
 /// Eksik yuzleri `from`dan doldurur
 fn fill_missing(into: &mut [Option<Image>; DIR_COUNT], from: impl FnOnce() -> [Option<Image>; DIR_COUNT]) {
     if into.iter().all(|f| f.is_some()) {
@@ -431,7 +456,7 @@ static ORIENTED: std::sync::RwLock<Vec<u8>> = std::sync::RwLock::new(Vec::new())
 /// Bu blok koyulunca oyuncuya donsun mu (etkin paketin dokularina gore)
 /// Bu blogun yan yuzleri farkli mi (koyulunca donusu gorunur mu)
 pub fn is_oriented(id: u8) -> bool {
-    ORIENTED.read().map_or(false, |v| v.contains(&id))
+    ORIENTED.read().is_ok_and(|v| v.contains(&id))
 }
 
 /// Yonlu bloklarin listesi (bir kez okunur, mesh hazirlarken)
@@ -454,6 +479,7 @@ pub async fn load_pack_textures(pack: &ResourcePack) -> PackTextures {
     for id in [
         GRASS, STONE, DIRT, SAND, WOOD, LEAVES, SNOW, PLANKS, WATER, COAL_ORE, COAL_BLOCK, FURNACE, BED,
         COBBLESTONE, IRON_ORE, CRAFTING_TABLE, CHEST, GLASS, TORCH, DOOR, DOOR_TOP, DOOR_OPEN, DOOR_TOP_OPEN,
+        SHORT_GRASS, TALL_GRASS, FARMLAND, 28, 29, 30, WHEAT_RIPE,
     ] {
         let key = block_key(id);
         // Paketin dosyasi eksik / bozuk / fazla buyukse o yuz Default'tan
@@ -461,6 +487,7 @@ pub async fn load_pack_textures(pack: &ResourcePack) -> PackTextures {
         fill_missing(&mut faces, || {
             load_block_faces(&pack_block_files(&default, default_manifest.as_ref(), key, key))
         });
+        fill_missing(&mut faces, || builtin_faces(id));
         all_faces.push((id, faces));
     }
 
@@ -1045,6 +1072,7 @@ mod tests {
         let all = [
             GRASS, STONE, DIRT, SAND, WOOD, LEAVES, SNOW, PLANKS, WATER, COAL_ORE, COAL_BLOCK, FURNACE, BED,
             COBBLESTONE, IRON_ORE, CRAFTING_TABLE, CHEST, GLASS, DOOR, DOOR_TOP,
+            SHORT_GRASS, TALL_GRASS, FARMLAND, 28, 29, 30, WHEAT_RIPE,
         ];
         let listed: Vec<u8> = all.into_iter().filter(|&id| m.blocks.contains_key(block_key(id))).collect();
         assert!([FURNACE, BED, COBBLESTONE, IRON_ORE, CRAFTING_TABLE, CHEST, GLASS, DOOR, DOOR_TOP].iter().all(|b| listed.contains(b)));
@@ -1060,6 +1088,14 @@ mod tests {
             assert!(faces.iter().all(|f| f.is_some()), "{key}");
             assert_eq!(sides_differ(&faces), oriented.contains(&id), "{key}: yonlu mu");
         }
+    }
+
+    #[test]
+    fn plant_textures_are_built_in() {
+        for id in SHORT_GRASS..=WHEAT_RIPE {
+            assert!(builtin_faces(id).iter().all(|f| f.is_some()), "{id}");
+        }
+        assert!(builtin_faces(STONE).iter().all(|f| f.is_none()));
     }
 
     /// Default/blocks'taki eski dosyalari (tek kare + <ad>_side ...) blok

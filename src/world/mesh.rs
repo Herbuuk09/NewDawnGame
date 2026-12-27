@@ -19,7 +19,7 @@ pub fn pack_geometry(output: MeshOutput) -> PackedGeometry {
     // Indeks birimiyle aralik baslangici (dortgen basina 4 vertex, 6 indeks)
     let index_of = |vertex: usize| (vertex / 4 * 6) as u32;
     let append = |raw: RawMesh, vertices: &mut Vec<ChunkVertex>, is_water: bool| -> u32 {
-        debug_assert!(raw.vertices.len() % 4 == 0, "mesh dortgenlerden olusmali");
+        debug_assert!(raw.vertices.len().is_multiple_of(4), "mesh dortgenlerden olusmali");
         let cell = atlas_cell(raw.tex);
         let material = crate::render::translucency(raw.tex.0);
         let start = index_of(vertices.len());
@@ -520,7 +520,8 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
             center_light[dst..dst + 16].copy_from_slice(&lights[src..src + 16]);
         }
     }
-    // Ayri cizilen bloklar (mesale, kapi)
+    // Ayri cizilen bloklar (mesale, kapi) ve bitkiler
+    let mut plants: FastMap<(u8, u8), MeshBuilder> = FastMap::default();
     let mut specials = Vec::new();
     for y in 0..=max_y {
         for z in 0..16 {
@@ -528,10 +529,20 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
                 let b = v.get(x, y, z);
                 if b == TORCH || is_door(b) {
                     specials.push((base_x + x, y, base_z + z));
+                } else if is_plant(b) {
+                    let l = lit(x, y, z);
+                    let light = [light::sky_of(l) * 4, light::block_of(l) * 4];
+                    let at = (base_x + x, y, base_z + z);
+                    add_plant(plants.entry((b, 4)).or_insert_with(MeshBuilder::new), at, light);
+                    // Uzun otun ucu ustteki hucrede (bossa); dokusu acinimin UST yuzu
+                    if b == TALL_GRASS && v.get(x, y + 1, z) == AIR {
+                        add_plant(plants.entry((b, 0)).or_insert_with(MeshBuilder::new), (at.0, y + 1, at.2), light);
+                    }
                 }
             }
         }
     }
+    opaque.extend(plants.into_iter().map(|(tex, b)| RawMesh { tex, dir: PLANT_DIR, vertices: b.finish() }));
     MeshOutput {
         opaque,
         water: water_mesh(water_builder),
@@ -540,14 +551,32 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
     }
 }
 
-/// Kup olarak mesh'e giren blok (mesale ve kapi ayri cizilir)
+/// Bitki yuzlerinin yonu: hep cizilir (iki yandan gorunur) ve golge dusurmez.
+/// Yonlerin sonuncusu: opak araliklarin en sonunda durur.
+pub const PLANT_DIR: u8 = 6;
+
+/// Bir hucreye capraz iki dik yuz. Kimi hucrede resim aynalanir: yan yana
+/// otlar birbirinin aynisi durmasin.
+fn add_plant(builder: &mut MeshBuilder, (x, y, z): Cell, light: [u8; 2]) {
+    let (x0, y0, z0) = (x as f32 - 0.5, y as f32 - 0.5, z as f32 - 0.5);
+    let (x1, y1, z1) = (x0 + 1.0, y0 + 1.0, z0 + 1.0);
+    let (l, r) = if (x ^ z) & 1 == 0 { (0.0, 1.0) } else { (1.0, 0.0) };
+    let uv = [[r, 1.0], [r, 0.0], [l, 0.0], [l, 1.0]];
+    for (za, zb) in [(z1, z0), (z0, z1)] {
+        let quad = [[x1, y0, za], [x1, y1, za], [x0, y1, zb], [x0, y0, zb]];
+        // Biraz koyu: yere gore parlamasin
+        builder.quad_uv_lit(quad, uv, shade_color(2), [light; 4]);
+    }
+}
+
+/// Kup olarak mesh'e giren blok (mesale, kapi ve bitkiler ayri cizilir)
 pub fn is_cube(b: u8) -> bool {
-    b != AIR && b != WATER && b != TORCH && !is_door(b)
+    b != AIR && b != WATER && b != TORCH && !is_door(b) && !is_plant(b)
 }
 
 /// Arkasindaki yuzu gostermeyen (gizlemeyen) blok
 pub fn shows_behind(n: u8) -> bool {
-    matches!(n, AIR | WATER | GLASS | TORCH) || is_door(n)
+    matches!(n, AIR | WATER | GLASS | TORCH) || is_door(n) || is_plant(n)
 }
 
 pub(super) fn water_mesh(builder: MeshBuilder) -> Vec<RawMesh> {
@@ -586,8 +615,8 @@ mod tests {
         let mut end = 0;
         let mut last_dir = None;
         for r in &mesh.opaque {
-            assert!(r.dir < 6, "tam detayda yon bilinmeli");
-            assert!(last_dir.map_or(true, |d| d < r.dir), "yonler sirali ve tekil olmali");
+            assert!(r.dir <= PLANT_DIR, "tam detayda yon bilinmeli");
+            assert!(last_dir.is_none_or(|d| d < r.dir), "yonler sirali ve tekil olmali");
             assert_eq!(r.start, end, "araliklar bitisik olmali");
             assert!(r.count > 0 && r.count % 6 == 0);
             end = r.start + r.count;
@@ -596,6 +625,25 @@ mod tests {
         if let Some(w) = mesh.water {
             assert_eq!(w.start, end, "su opak araliklarin hemen ardindan gelmeli");
         }
+    }
+
+    /// Bitki capraz iki yuz olur (uzun ot iki hucre), altindaki blogun ustunu gizlemez
+    #[test]
+    fn plants_are_crossed_quads_that_hide_nothing() {
+        let quads = |plant: u8| {
+            let mut vol = vec![AIR; (PAD * CH * PAD) as usize];
+            vol[pidx(5, 10, 5)] = STONE;
+            vol[pidx(5, 11, 5)] = plant;
+            let out = build_full_mesh(&vol, 0, 0, 11);
+            let count = |plants: bool| -> usize {
+                out.opaque.iter().filter(|m| (m.dir == PLANT_DIR) == plants).map(|m| m.vertices.len() / 4).sum()
+            };
+            assert!(out.specials.is_empty());
+            (count(false), count(true))
+        };
+        assert_eq!(quads(SHORT_GRASS), (6, 2));
+        assert_eq!(quads(TALL_GRASS), (6, 4));
+        assert_eq!(quads(WHEAT_RIPE), (6, 2));
     }
 
     /// Tek blok (dunya hucresi (x, 10, z)): mesh tam olarak [x-0.5, x+0.5] kupunu
@@ -781,7 +829,7 @@ mod tests {
         // Her yukseklikte su yuzeyi (y + 0.4) ve en uc koseler
         let mut vol = vec![AIR; (PAD * CH * PAD) as usize];
         for y in 0..CH - 1 {
-            vol[pidx((y % 16) as i32, y, ((y / 16) % 16) as i32)] = WATER;
+            vol[pidx(y % 16, y, (y / 16) % 16)] = WATER;
         }
         for y in 0..CH {
             vol[pidx(15, y, 15)] = STONE;

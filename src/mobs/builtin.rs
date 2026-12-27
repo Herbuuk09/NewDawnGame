@@ -326,7 +326,6 @@ mod generator {
     }
 
     /// Dort bacak (eski mobs::render::legs): +X sol, +Z on
-    #[allow(clippy::too_many_arguments)]
     fn legs(groups: &mut Vec<GGroup>, x: f32, z: f32, top: f32, w: f32, color: usize, hoof: Option<usize>) {
         for (name, sx, sz) in [("leg_fl", 1.0f32, 1.0f32), ("leg_fr", -1.0, 1.0), ("leg_bl", 1.0, -1.0), ("leg_br", -1.0, -1.0)] {
             let mut g = GGroup::new(name, vec3(sx * x, top, sz * z));

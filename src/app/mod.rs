@@ -15,12 +15,17 @@
 //! | `items.rs`     | yere esya birakma (spawn_drop), yerdeki esyalar          |
 //! | `mobs.rs`      | hayvanlar: dogma, yapay zeka, vurma, et dusurme          |
 //! | `hunger.rs`    | aclik: tokluk azalmasi, aclik hasari, yemek yeme         |
+//! | `camera.rs`    | birinci / ucuncu sahis kamerasi, uyanma                  |
 //! | `draw.rs`      | 3B dunya ve ekran efektleri                              |
 //! | `screens.rs`   | arayuz ve menu eylemleri                                 |
+//! | `sky.rs`       | Gunes, yildiz, bulut, sis, mesale; varliklarin isigi     |
+//! | `bench_scenes.rs` | olcum modunun gorsel kontrol sahneleri                |
 //! | `voice_chat.rs`| sesli sohbet: P tusu, ses gonderme, uzakliga gore ses    |
 //!
 //! Asamalarin SIRASI onemlidir (or. ag olaylari oyuncu hareketinden once,
 //! cizim en sonda); `frame` bu sirayi tek bakista gosterir.
+mod bench_scenes;
+mod camera;
 mod draw;
 mod gameplay;
 mod hunger;
@@ -67,7 +72,7 @@ impl CameraView {
     }
 }
 
-/// Bu karenin kamerasi ve ona bagli cizim kararlari (tek yerden: draw::camera_setup)
+/// Bu karenin kamerasi ve ona bagli cizim kararlari (tek yerden: camera::camera_setup)
 #[derive(Clone, Copy, Debug)]
 pub struct CameraSetup {
     pub position: Vec3,
@@ -117,9 +122,9 @@ pub struct Game {
     /// Karakter govdesinin yonu: bakis yonunu gecikmeli izler (kafa 45 dereceye
     /// kadar govdeden bagimsiz doner). Sadece cizim icin, aga gonderilmez.
     pub body_yaw: f32,
-    /// Ucuncu sahis kamerasinin izledigi nokta (bkz. draw::follow_eye)
+    /// Ucuncu sahis kamerasinin izledigi nokta (bkz. camera::follow_eye)
     pub camera_eye: Vec3,
-    /// Arkadan gorunume gecis (bkz. draw::zoom_out)
+    /// Arkadan gorunume gecis (bkz. camera::zoom_out)
     pub camera_zoom: f32,
     /// Secili hizli erisim yuvasi
     pub selected: usize,
@@ -492,6 +497,7 @@ pub struct App {
     pub net: Net,
     /// Sesli sohbet (mikrofon, hoparlor, karistirici); olcum modunda kapali
     pub voice: crate::voice::VoiceChat,
+    pub block_sounds: crate::sound::BlockSounds,
     pub gfx: Gfx,
     pub menus: Menus,
 }
@@ -598,6 +604,7 @@ impl App {
             game: Game::new(),
             net: Net::new(),
             voice: crate::voice::VoiceChat::new(paths::launch_args().bench.is_none() && !crate::panel::active()),
+            block_sounds: Default::default(),
             gfx,
             menus: Menus {
                 main_menu: MainMenu::default(),

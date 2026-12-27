@@ -304,10 +304,7 @@ pub fn layout_rows(text: &str, wrap: Option<f32>, measure: &dyn Fn(&str) -> f32)
 
 /// Bayt konumunun satiri (sarilan satir siniri sonraki satirin basi sayilir)
 pub fn row_of(rows: &[Row], i: usize) -> usize {
-    match rows.iter().rposition(|r| r.start <= i) {
-        Some(r) => r,
-        None => 0,
-    }
+    rows.iter().rposition(|r| r.start <= i).unwrap_or(0)
 }
 
 // ======================= PANO =======================
@@ -1524,13 +1521,12 @@ impl TextInput {
                 }
             }
         };
-        if self.text.is_empty() {
-            if !placeholder.is_empty() && (!focused || style.placeholder_focused) {
+        if self.text.is_empty()
+            && !placeholder.is_empty() && (!focused || style.placeholder_focused) {
                 let ps = style.placeholder_size;
                 let p = theme::fit_text(placeholder, inner.w - 4.0, ps);
                 style.put_text(&p, inner.x + if focused { 4.0 } else { 0.0 }, baseline(0), ps, style.placeholder);
             }
-        }
         let (sel_a, sel_b) = self.selection();
         let show_sel = focused && sel_a != sel_b;
         let first = if self.multiline { self.scroll_row } else { 0 };

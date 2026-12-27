@@ -931,7 +931,7 @@ impl TexEditor {
     fn sync_gpu(&mut self) {
         let n = self.canvas.n;
         let (w, h, flat) = (self.canvas.width(), self.canvas.height(), self.canvas.is_flat());
-        let fresh = self.gpu.as_ref().map_or(true, |g| g.w != w || g.h != h || g.tiles.is_some() == flat);
+        let fresh = self.gpu.as_ref().is_none_or(|g| g.w != w || g.h != h || g.tiles.is_some() == flat);
         if fresh {
             // Boy degisti (geri al / olcekle / baska girdi): yeniden sigdir
             if self.gpu.is_some() {
@@ -2030,7 +2030,6 @@ impl TexEditor {
     }
 
     /// Ince renk surgusu. Suruklenince yeni deger (0..1).
-    #[allow(clippy::too_many_arguments)]
     fn color_slider(
         &mut self,
         id: usize,

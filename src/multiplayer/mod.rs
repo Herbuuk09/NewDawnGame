@@ -133,7 +133,8 @@ const _: () = assert!(ITEM_RAW_BEEF == crate::blocks::RAW_BEEF);
 const _: () = assert!(ITEM_COOKED_BEEF == crate::blocks::COOKED_BEEF);
 const _: () = assert!(ITEM_WOODEN_AXE == crate::blocks::WOODEN_AXE);
 const _: () = assert!(ITEM_WOODEN_SHOVEL == crate::blocks::WOODEN_SHOVEL);
-const _: () = assert!(ITEM_LAST == crate::blocks::COOKED_MUTTON);
+const _: () = assert!(ITEM_LAST == crate::blocks::IRON_HOE);
+const _: () = assert!(crate::protocol::CROP_YOUNG == crate::blocks::WHEAT_YOUNG && crate::protocol::CROP_RIPE == crate::blocks::WHEAT_RIPE);
 const _: () = assert!(CORPSE_SLOT_COUNT > crate::survival::INVENTORY_SLOTS);
 const _: () = assert!(MAX_STACK_COUNT == crate::survival::STACK_SIZE);
 

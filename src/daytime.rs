@@ -14,9 +14,6 @@ use macroquad::prelude::*;
 pub const HOURS_PER_DAY: f32 = crate::protocol::CLOCK_HOURS_PER_DAY;
 /// Gunduzun bittigi / gecenin basladigi saat
 pub const NIGHT_START: f32 = 10.0;
-/// Gercek saniye basina oyun saati (20 saat / 2400 sn)
-#[allow(dead_code)] // varsayilan deger; oyunda tuning.rs kullanilir
-pub const HOURS_PER_SECOND: f32 = HOURS_PER_DAY / 2400.0;
 /// Yeni dunyalar sabah baslar
 pub const START_HOUR: f32 = MORNING_HOUR;
 /// Sabah komutunun ayarladigi saat (gunes tam dogmus)
@@ -26,7 +23,7 @@ pub const NIGHT_HOUR: f32 = 11.0;
 
 /// Zamani ilerletir; gun donerse gun sayaci artar
 pub fn advance(hour: &mut f32, day: &mut u32, dt: f32) {
-    // Gun suresi oyun degerlerinden (varsayilan 40 dk = HOURS_PER_SECOND)
+    // Gun suresi oyun degerlerinden (varsayilan 40 dk)
     let day_secs = crate::tuning::get().day_minutes.max(1.0) * 60.0;
     *hour += dt * HOURS_PER_DAY / day_secs;
     while *hour >= HOURS_PER_DAY {

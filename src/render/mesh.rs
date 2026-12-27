@@ -56,11 +56,13 @@ pub struct ChunkVertex {
     pub light: [u8; 4],
 }
 
-/// Isigi iceri geciren malzeme (subsurface scattering): 0 yok, 2 kar.
+/// Isigi iceri geciren malzeme (subsurface scattering): 0 yok, 2 kar;
+/// 3 bitki (yere vuran isigi alir).
 /// Sira CHUNK_FRAGMENT'taki `lit.w` ile ayni.
 pub fn translucency(block: u8) -> u8 {
     match block {
         crate::blocks::SNOW => 2,
+        b if crate::blocks::is_plant(b) => 3,
         _ => 0,
     }
 }
@@ -174,7 +176,7 @@ impl Drop for SharedIndices {
 thread_local! {
     /// (u16 tampon, u32 tampon). Zayif referans: mesh kalmayinca tampon silinir.
     static SHARED: std::cell::RefCell<(std::sync::Weak<SharedIndices>, std::sync::Weak<SharedIndices>)> =
-        std::cell::RefCell::new((std::sync::Weak::new(), std::sync::Weak::new()));
+        const { std::cell::RefCell::new((std::sync::Weak::new(), std::sync::Weak::new())) };
 }
 
 /// `vertex_count` vertex'lik mesh'i karsilayan ortak indeks tamponu. 65536

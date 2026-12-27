@@ -200,6 +200,9 @@ struct SaveMeta {
     /// Cesetler ve iskeletler, eskiden yeniye
     #[serde(default)]
     corpses: Vec<crate::protocol::CorpseData>,
+    /// Buyuyen ekinler (konum, yas)
+    #[serde(default)]
+    crops: Vec<([i32; 3], f32)>,
     /// Eski (24 saatlik) oyun saati; sadece okunur ve Safak Saati'ne cevrilir
     #[serde(default, skip_serializing)]
     time_of_day: Option<f32>,
@@ -628,7 +631,6 @@ pub struct WorldFlags {
 
 /// `player_name`: bu oyuncunun verisi bu adla (player_key) yazilir; kayittaki
 /// diger oyuncularin verisi korunur. `animals`: hayvan dosyasi (Mobs::save_bytes).
-#[allow(clippy::too_many_arguments)]
 pub fn save_world(
     world: &World,
     spawn: Vec3,
@@ -720,6 +722,7 @@ fn build_meta(
             .collect(),
         chests: world.chests.iter().map(|(c, ch)| ([c.0, c.1, c.2], ch.clone())).collect(),
         corpses: world.corpses.iter().map(|c| c.to_data()).collect(),
+        crops: world.crops.to_list(),
         time_of_day: None,
         clock: Some(world.time_of_day),
         day: world.day,
@@ -782,6 +785,7 @@ fn migrate_legacy(dir: &Path) -> Result<SaveMeta, String> {
         furnaces: Vec::new(),
         chests: Vec::new(),
         corpses: Vec::new(),
+        crops: Vec::new(),
         inventory_layout: 0,
         time_of_day: None,
         clock: None,
@@ -894,7 +898,7 @@ pub fn backup_save(summary: &SaveSummary) -> Result<String, String> {
     std::fs::create_dir_all(&dst).map_err(|e| e.to_string())?;
     for entry in std::fs::read_dir(&src).map_err(|e| e.to_string())?.flatten() {
         let path = entry.path();
-        if path.is_file() && path.extension().map_or(true, |e| e != "tmp") {
+        if path.is_file() && path.extension().is_none_or(|e| e != "tmp") {
             std::fs::copy(&path, dst.join(entry.file_name())).map_err(|e| e.to_string())?;
         }
     }
@@ -1111,6 +1115,7 @@ pub fn load_world(summary: &SaveSummary, player_name: &str) -> Result<LoadedWorl
     for (p, c) in &meta.chests {
         world.chests.insert((p[0], p[1], p[2]), c.clone().sanitized());
     }
+    world.crops = crate::protocol::Crops::from_list(&meta.crops);
     let corpses = meta.corpses.iter().cloned();
     world.corpses = corpses
         .filter_map(|c| crate::protocol::sanitize_corpse(c, crate::survival::known_item))

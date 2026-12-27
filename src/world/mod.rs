@@ -20,7 +20,7 @@ mod terrain;
 
 pub use cull::{chunk_face_hidden, compute_occlusion};
 pub use jobs::{prepare_area, AreaLoader};
-pub use mesh::rot_for_front;
+pub use mesh::{rot_for_front, PLANT_DIR};
 #[cfg(test)]
 pub use mesh::facing_tex_dir;
 pub use physics::{block_box, door_box, side_vec, torch_flame, torch_matrix, torch_mount, torch_support, torch_wall, TORCH_STICK};

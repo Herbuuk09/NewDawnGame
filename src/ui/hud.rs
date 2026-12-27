@@ -405,32 +405,6 @@ pub(super) fn draw_slot_hover(x: f32, y: f32, size: f32) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hunger_row_fits_over_right_group() {
-        let (a, b) = HOTBAR_GROUPS[2];
-        let sx = |s: usize| s as f32 * (HOTBAR_SLOT + HOTBAR_GAP);
-        let (rx0, rx1) = (sx(a), sx(b - 1) + HOTBAR_SLOT);
-        let (fx, fy, fb, fstep) = icon_row_layout(rx0, rx1, 600.0, HUNGER_ICONS);
-        assert!(fy + fb <= 600.0);
-        assert!(fx >= rx0 - 1.0 && fx + fstep * (HUNGER_ICONS - 1) as f32 + fb <= rx1 + 1.0);
-        assert!(fstep >= fb * 0.9, "simgeler ust uste binmez");
-    }
-
-    #[test]
-    fn hunger_icons_two_points_each_with_halves() {
-        assert_eq!(HUNGER_ICONS, 5);
-        let fills = |food: i32| (0..HUNGER_ICONS).map(|i| hunger_icon_fill(food, i)).collect::<Vec<_>>();
-        assert_eq!(fills(MAX_FOOD), vec![2, 2, 2, 2, 2]);
-        assert_eq!(fills(7), vec![2, 2, 2, 1, 0]);
-        assert_eq!(fills(1), vec![1, 0, 0, 0, 0]);
-        assert_eq!(fills(0), vec![0, 0, 0, 0, 0]);
-    }
-}
-
 /// Blok kirma ilerlemesi (nisangahin altinda)
 pub fn draw_break_progress(progress: f32) {
     let w = 60.0;
@@ -548,5 +522,31 @@ pub fn draw_debug_overlay(d: &DebugInfo) {
     for (i, line) in lines.iter().enumerate() {
         let size = if i == 0 { 22.0 } else { 20.0 };
         theme::text(line, 20.0, 34.0 + i as f32 * 26.0, size, WHITE);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hunger_row_fits_over_right_group() {
+        let (a, b) = HOTBAR_GROUPS[2];
+        let sx = |s: usize| s as f32 * (HOTBAR_SLOT + HOTBAR_GAP);
+        let (rx0, rx1) = (sx(a), sx(b - 1) + HOTBAR_SLOT);
+        let (fx, fy, fb, fstep) = icon_row_layout(rx0, rx1, 600.0, HUNGER_ICONS);
+        assert!(fy + fb <= 600.0);
+        assert!(fx >= rx0 - 1.0 && fx + fstep * (HUNGER_ICONS - 1) as f32 + fb <= rx1 + 1.0);
+        assert!(fstep >= fb * 0.9, "simgeler ust uste binmez");
+    }
+
+    #[test]
+    fn hunger_icons_two_points_each_with_halves() {
+        assert_eq!(HUNGER_ICONS, 5);
+        let fills = |food: i32| (0..HUNGER_ICONS).map(|i| hunger_icon_fill(food, i)).collect::<Vec<_>>();
+        assert_eq!(fills(MAX_FOOD), vec![2, 2, 2, 2, 2]);
+        assert_eq!(fills(7), vec![2, 2, 2, 1, 0]);
+        assert_eq!(fills(1), vec![1, 0, 0, 0, 0]);
+        assert_eq!(fills(0), vec![0, 0, 0, 0, 0]);
     }
 }

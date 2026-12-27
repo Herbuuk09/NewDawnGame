@@ -224,7 +224,7 @@ impl App {
         };
         // Olcum (--bench-survival): yaratici mod kapali (can cubugu cizilsin) ama
         // fizik yaratici moddaki gibi (ucar) ve hasar hic alinmaz
-        let bench_survival = self.bench.as_ref().map_or(false, |b| b.survival());
+        let bench_survival = self.bench.as_ref().is_some_and(|b| b.survival());
         if bench_survival {
             g.god_mode = false;
         }
@@ -450,7 +450,7 @@ impl App {
             })
         };
         let corpse_gone = g.open_corpse.is_some_and(|id| {
-            g.world.corpses.iter().find(|c| c.id == id).map_or(true, |c| !c.within_open_range(g.player.pos, 1.0))
+            g.world.corpses.iter().find(|c| c.id == id).is_none_or(|c| !c.within_open_range(g.player.pos, 1.0))
         });
         if corpse_gone || gone(g.open_furnace, FURNACE) || gone(g.open_chest, CHEST) || gone(g.open_table, CRAFTING_TABLE) {
             g.close_containers(self.net.session.as_mut());
@@ -714,6 +714,21 @@ impl App {
             world.time_of_day = h.rem_euclid(daytime::HOURS_PER_DAY);
         }
         let mut active = false;
+        // Ekinleri host buyutur: istemciye yeni evre blok olarak gelir
+        if self.net.session.as_ref().is_none_or(|s| s.is_host()) {
+            active |= !world.crops.is_empty();
+            for (c, id) in world.crops.tick(f.dt) {
+                let gone = world.is_full(c.0.div_euclid(16), c.2.div_euclid(16)) && !is_wheat_crop(world.get(c.0, c.1, c.2));
+                if gone {
+                    world.crops.note(c, AIR);
+                    continue;
+                }
+                world.set(c.0, c.1, c.2, id);
+                if let Some(session) = self.net.session.as_mut() {
+                    session.send_block(c.0, c.1, c.2, id);
+                }
+            }
+        }
         for fur in world.furnaces.values_mut() {
             if fur.is_lit() || fur.input.is_some() {
                 fur.tick(f.dt);
@@ -747,7 +762,7 @@ impl App {
         g.chunk_worker.apply_results(&mut g.world);
         // Oyuncunun bulundugu ve gectigi yerler haritaya islenir
         // (olcumde sadece harita gorsel kontrolu istenirse)
-        let explore = self.bench.as_ref().map_or(true, |b| b.wants_map());
+        let explore = self.bench.as_ref().is_none_or(|b| b.wants_map());
         if g.in_game && explore {
             g.world.explore_map(f.chunk.0, f.chunk.1, f.dt);
         }

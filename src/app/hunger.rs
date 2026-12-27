@@ -11,7 +11,7 @@ fn apply_starvation(health: &mut Health, damage: i32) -> bool {
 
 impl App {
     pub(super) fn tick_hunger(&mut self, f: &mut Frame) {
-        let bench_survival = self.bench.as_ref().map_or(false, |b| b.survival());
+        let bench_survival = self.bench.as_ref().is_some_and(|b| b.survival());
         let ticking = self.world_ticking(f);
         let can_eat = self.state == State::Playing && !self.chat.open;
         let g = &mut self.game;

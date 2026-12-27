@@ -4,6 +4,7 @@
 //!
 //! Cizim: src/screens/map.rs (M tusu).
 use crate::world::{chunk_height, idx, rle_decode, rle_encode, Chunk, FastMap, FastSet};
+use crate::blocks::is_plant;
 use crate::AIR;
 
 /// Oyuncunun cevresinde kesfedilmis sayilan yaricap (chunk)
@@ -29,7 +30,7 @@ impl MapTile {
         for z in 0..16 {
             for x in 0..16 {
                 let mut y = top;
-                while y > 0 && c.blocks[idx(x, y, z)] == AIR {
+                while y > 0 && (c.blocks[idx(x, y, z)] == AIR || is_plant(c.blocks[idx(x, y, z)])) {
                     y -= 1;
                 }
                 let i = (z * 16 + x) as usize;
@@ -175,7 +176,7 @@ mod tests {
         let c = &chunks[&(0, 0)];
         let h = tile.heights[0] as i32;
         assert_ne!(c.blocks[idx(0, h, 0)], AIR);
-        assert!((h + 1..chunk_height(&c.blocks)).all(|y| c.blocks[idx(0, y, 0)] == AIR));
+        assert!((h + 1..chunk_height(&c.blocks)).all(|y| matches!(c.blocks[idx(0, y, 0)], AIR) || is_plant(c.blocks[idx(0, y, 0)])));
         // Kaydet / oku
         let back = ExploredMap::decode(&map.encode());
         assert_eq!(back.tiles.len(), map.tiles.len());

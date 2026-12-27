@@ -839,7 +839,7 @@ pub fn font_choices() -> Vec<(String, Option<std::path::PathBuf>)> {
             .filter_map(|p| Some((p.file_stem()?.to_string_lossy().into_owned(), Some(p))))
             .filter(|(n, _)| !out.iter().any(|(o, _)| o == n))
             .collect();
-        own.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        own.sort_by_key(|a| a.0.to_lowercase());
         out.extend(own);
     }
     out
@@ -885,7 +885,7 @@ fn load_font(name: &str) -> Option<Font> {
 fn with_font<R>(f: impl FnOnce(Option<&Font>) -> R) -> R {
     let choice = FONT_CHOICE.with(|c| c.borrow().clone());
     UI_FONT.with(|cell| {
-        let stale = cell.borrow().as_ref().map_or(true, |(n, _)| *n != choice);
+        let stale = cell.borrow().as_ref().is_none_or(|(n, _)| *n != choice);
         if stale {
             let font = load_font(&choice);
             *cell.borrow_mut() = Some((choice, font));
@@ -1192,7 +1192,6 @@ fn flat_label(label: &str, x: f32, y: f32, w: f32, h: f32, color: Color) {
 }
 
 /// Unity benzeri duz dugme: gri yuz, ince koyu kenar, ustte ince parlak cizgi
-#[allow(clippy::too_many_arguments)]
 fn draw_flat_button(label: &str, x: f32, y: f32, w: f32, h: f32, style: Style, enabled: bool, hover: bool) {
     let pressed = hover && is_mouse_button_down(MouseButton::Left);
     let face = match (style, enabled) {

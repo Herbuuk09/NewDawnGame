@@ -101,6 +101,20 @@ pub fn tree_at(x: i32, z: i32, seed: u32) -> Option<(i32, i32)> {
     Some((h, th))
 }
 
+/// Cimenin ustunde yetisen ot. Otlar obek obektir: kimi yer sik, kimi yer seyrek
+pub fn wild_grass_at(x: i32, z: i32, seed: u32) -> Option<u8> {
+    let patch = value_noise(x as f32 * 0.07, z as f32 * 0.07, seed.wrapping_add(6060));
+    let chance = 0.04 + 0.5 * ((patch - 0.4) / 0.6).max(0.0);
+    let roll = hash2(x, z, seed.wrapping_add(6161));
+    if roll >= chance {
+        None
+    } else if roll < chance * 0.3 {
+        Some(TALL_GRASS)
+    } else {
+        Some(SHORT_GRASS)
+    }
+}
+
 /// Yer altindaki taslarin arasina kucuk komur damarlari serpistirilir:
 /// 3x3x3'luk bolgelerin bir kismi damar olur, damarin bloklarinin yarisi komurdur.
 /// Demir cevheri: komurden seyrek, daha derinde (y <= 40), kucuk damarlar
@@ -182,7 +196,7 @@ pub fn chunk_used_len(blocks: &[u8]) -> usize {
 }
 
 pub fn put(blocks: &mut [u8], x: i32, y: i32, z: i32, b: u8, force: bool) {
-    if x < 0 || x >= 16 || z < 0 || z >= 16 || y < 0 || y >= chunk_height(blocks) {
+    if !(0..16).contains(&x) || !(0..16).contains(&z) || y < 0 || y >= chunk_height(blocks) {
         return;
     }
     let i = idx(x, y, z);
@@ -194,6 +208,7 @@ pub fn put(blocks: &mut [u8], x: i32, y: i32, z: i32, b: u8, force: bool) {
 pub fn gen_chunk_data(cx: i32, cz: i32, seed: u32) -> ChunkData {
     // Arazi GEN_HEIGHT'in altinda kalir (en yuksek dag 56, agac tepesi +6)
     let mut blocks = vec![AIR; GEN_VOLUME];
+    let mut meadow: Vec<(i32, i32, i32)> = Vec::with_capacity(LAYER);
 
     for z in 0..16 {
         for x in 0..16 {
@@ -215,6 +230,9 @@ pub fn gen_chunk_data(cx: i32, cz: i32, seed: u32) -> ChunkData {
                 STONE
             };
             let (wx, wz) = (cx * 16 + x, cz * 16 + z);
+            if surface == GRASS {
+                meadow.push((x, h + 1, z));
+            }
             for y in 0..=h {
                 let b = if y == h {
                     surface
@@ -264,6 +282,13 @@ pub fn gen_chunk_data(cx: i32, cz: i32, seed: u32) -> ChunkData {
         }
     }
 
+    // Otlar en son: agacin dibine (dolu hucreye) gelmez
+    for (x, y, z) in meadow {
+        if let Some(plant) = wild_grass_at(cx * 16 + x, cz * 16 + z, seed) {
+            put(&mut blocks, x, y, z, plant, false);
+        }
+    }
+
     ChunkData { blocks }
 }
 
@@ -299,7 +324,8 @@ pub(super) fn procedural_bounds(cx: i32, cz: i32, seed: u32) -> (i32, i32) {
         for x in 0..16 {
             let h = terrain_height(cx * 16 + x, cz * 16 + z, seed);
             min_solid = min_solid.min(h);
-            max_y = max_y.max(h.max(SEA));
+            // + 1: ustundeki ot
+            max_y = max_y.max((h + 1).max(SEA));
         }
     }
     for tz in -2..18 {

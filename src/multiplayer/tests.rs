@@ -397,7 +397,7 @@ fn replication_matrix() {
     assert!(matches!(late_spawn, NetEvent::ItemSpawn { vel, .. } if *vel == [0.0; 3]));
     // Toplanmis esyalar gelmez
     assert!(!late_events.iter().any(|e| matches!(e, NetEvent::ItemSpawn { eid: x, .. } if *x == eid || *x == host_eid)));
-    assert!(late_events.iter().any(|e| *e == NetEvent::PlayerSkin { id: ali, skin: new_skin }));
+    assert!(late_events.contains(&NetEvent::PlayerSkin { id: ali, skin: new_skin }));
 
     // --- Cesetler: tek guvenilir Died mesajinda, esya atma sinirina takilmaz.
     // (Olum siniri: oyuncu basina 3 birden; Ali bir kez oldu, Veli hic.)

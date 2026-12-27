@@ -160,7 +160,7 @@ pub fn publish(capture: bool) {
 /// suremesin / goruntusunu alamasin)
 fn allowed(host: &str, origin: Option<&str>, port: u16) -> bool {
     let names = [format!("localhost:{port}"), format!("127.0.0.1:{port}")];
-    names.iter().any(|n| n == host) && origin.map_or(true, |o| names.iter().any(|n| o == format!("http://{n}")))
+    names.iter().any(|n| n == host) && origin.is_none_or(|o| names.iter().any(|n| o == format!("http://{n}")))
 }
 
 fn respond(s: &mut TcpStream, status: &str, kind: &str, extra: &str, body: &[u8]) -> std::io::Result<()> {

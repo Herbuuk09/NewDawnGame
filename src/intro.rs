@@ -181,7 +181,7 @@ pub struct Intro {
 
 impl Intro {
     pub fn new() -> Intro {
-        let sound = crate::sound::Player::open(SWOOSH).map_err(|e| eprintln!("Acilis sesi calinamadi: {e}")).ok();
+        let sound = crate::sound::Player::open(&[SWOOSH]).map_err(|e| eprintln!("Acilis sesi calinamadi: {e}")).ok();
         Intro::with_sound(sound)
     }
 
@@ -199,7 +199,7 @@ impl Intro {
             if let Some(s) = &self.sound {
                 // Her satirda biraz farkli: ayni ses tekrarlaniyor gibi olmasin
                 let speed = [1.0, 0.94, 1.05, 0.97][self.sounded % 4];
-                s.play(0.5, speed);
+                s.play(0, 0.5, speed, crate::sound::Pan::Sweep);
             }
             self.sounded += 1;
         }

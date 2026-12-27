@@ -6,6 +6,7 @@ mod atlas;
 mod flame;
 mod mesh;
 mod postfx;
+mod postfx_shaders;
 mod shadow;
 mod target;
 mod voxels;
@@ -188,7 +189,9 @@ float cloud_light() {
     return 1.0 - Cloud.w * texture2D(Clouds, (i + f + 0.5) / 128.0).r;
 }
 
+// Bitkinin ince yuzleri yerin isigini alir: iki yani da, her yonde ayni parlar
 vec3 face_normal() {
+    if (lit.w > 2.5) return vec3(0.0, 1.0, 0.0);
     vec3 n = normalize(cross(dFdx(wpos), dFdy(wpos)));
     return dot(n, Eye.xyz - wpos) < 0.0 ? -n : n;
 }
@@ -267,7 +270,7 @@ vec3 sunlight(vec3 albedo) {
     vec4 around = cell_light(n);
     albedo *= around.rgb;
     float ndl = dot(n, Sun.xyz);
-    float snow = lit.w > 1.5 ? 1.0 : 0.0;
+    float snow = lit.w > 1.5 && lit.w < 2.5 ? 1.0 : 0.0;
     vec3 sh = vec3(1.0, 0.0, 1.0);
     if (ndl > 0.0 || snow * SunColor.w > 0.0) sh = soft_shadow(n, ndl);
     // Harita disinda (uzak): acik gokyuzu goren yer aydinlik
@@ -624,11 +627,11 @@ impl ChunkRenderer {
         ctx.apply_scissor_rect(x, y, w, h);
         ctx.apply_pipeline(pipeline);
         for mesh in meshes {
-            // Opak araliklar arka arkaya: tek cagri (su en sonda, golge dusurmez)
+            // Opak araliklar arka arkaya: tek cagri (sondaki bitkiler ve su golge dusurmez)
             let (Some(buffers), Some(first)) = (mesh.buffers, mesh.opaque.first()) else {
                 continue;
             };
-            let count: u32 = mesh.opaque.iter().map(|r| r.count).sum();
+            let count: u32 = mesh.opaque.iter().filter(|r| r.dir != crate::world::PLANT_DIR).map(|r| r.count).sum();
             ctx.apply_bindings_from_slice(&[buffers.0], buffers.1, &[tex]);
             let o = vec3(mesh.origin[0], mesh.origin[1], mesh.origin[2]) - rel;
             ctx.apply_uniforms(miniquad::UniformsSource::table(&ShadowUniforms {

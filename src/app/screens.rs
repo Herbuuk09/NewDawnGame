@@ -9,7 +9,7 @@ impl App {
             // Olcum (--bench-shot settings): dunyanin ustunde Ayarlar ekrani,
             // sahte fare VSync dugmesinde (ipucu ekran goruntusunde gorunsun).
             // Tiklama yok: hicbir ayar degismez.
-            State::Playing if self.bench.as_ref().map_or(false, |b| b.shot() == bench::BenchShot::Settings) => {
+            State::Playing if self.bench.as_ref().is_some_and(|b| b.shot() == bench::BenchShot::Settings) => {
                 // NEW_DAWN_BENCH_UI=menu|create|select|multiplayer|pause|death|chat|editor|editor_key:
                 // ayarlar yerine o menu cizilir (yazi / font gorsel kontrolu)
                 if let Ok(which) = std::env::var("NEW_DAWN_BENCH_UI") {
@@ -292,7 +292,7 @@ impl App {
         }
         if self.game.admin_open {
             let g = &self.game;
-            let host = self.net.session.as_ref().map_or(true, |s| s.is_host());
+            let host = self.net.session.as_ref().is_none_or(|s| s.is_host());
             let action = self.menus.admin.draw(g.god_mode, g.world.time_of_day, host, f.mouse, f.clicked);
             self.apply_admin(action);
         }

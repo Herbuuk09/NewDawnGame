@@ -817,13 +817,13 @@ mod tests {
         let plain = arm_model(false).replacen('{', r#"{"textures":[{"name":"kol_doku.png"}],"#, 1);
         std::fs::write(dir.join("kol.bbmodel"), plain).unwrap();
         std::fs::write(dir.join("textures").join("kol_doku.png"), &png).unwrap();
-        let reg = scan(&[dir.clone()]);
+        let reg = scan(std::slice::from_ref(&dir));
         let kol = reg.iter().find(|m| m.name == "kol").unwrap();
         assert_eq!(kol.png.as_deref(), Some(png.as_slice()), "Blockbench doku adi");
         assert!(reg.iter().find(|m| m.name == "player").unwrap().tint.is_some(), "doku yoksa gomulu");
         // textures/player.png gomulu dokunun yerine gecer (oyuncu renkleri artik uygulanmaz)
         std::fs::write(dir.join("textures").join("player.png"), &png).unwrap();
-        let reg = scan(&[dir.clone()]);
+        let reg = scan(std::slice::from_ref(&dir));
         let p = reg.iter().find(|m| m.name == "player").unwrap();
         assert_eq!(p.png.as_deref(), Some(png.as_slice()));
         assert!(p.tint.is_none());
@@ -847,7 +847,7 @@ mod tests {
         std::fs::write(dir.join("player.bbmodel"), repo_model(PLAYER_NAME)).unwrap();
         std::fs::write(dir.join("cow.bbmodel"), arm_model(false)).unwrap();
         std::fs::write(dir.join("bozuk.bbmodel"), b"bozuk").unwrap();
-        let reg = scan(&[dir.clone()]);
+        let reg = scan(std::slice::from_ref(&dir));
         let names: Vec<&str> = reg.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, ["cow", "player", "skeleton"], "bozuk dosya atlanir; yalniz iskelet gomulu, en sonda");
         // Ceset pozlari iskelette de ayni gruplari bulur
@@ -858,7 +858,7 @@ mod tests {
         assert!(reg[0].tint.is_none());
         // Silinen model gider
         std::fs::remove_file(dir.join("cow.bbmodel")).unwrap();
-        assert_eq!(scan(&[dir.clone()]).iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["player", "skeleton"]);
+        assert_eq!(scan(std::slice::from_ref(&dir)).iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["player", "skeleton"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

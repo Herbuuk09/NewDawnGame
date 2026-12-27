@@ -22,9 +22,6 @@ pub const MAX_HEALTH: i32 = 10;
 /// Bir hasar / yenilenme adimi (puan): aclik, bogulma, dusmede her fazla blok,
 /// oyuncu vurusu ve her can yenilenmesi bu kadardir
 pub const HEALTH_STEP: i32 = 2;
-/// Can yenilenmesi: bu kadar sn'de HEALTH_STEP puan (bos candan dolmasi ~40 sn)
-#[allow(dead_code)] // varsayilan deger; oyunda tuning.rs kullanilir
-pub const REGEN_SECS: f32 = 8.0;
 pub const STACK_SIZE: u32 = 64;
 /// Hizli erisim cubugu: 0..3 alet, 3..8 blok, 8..11 yemek / mesale vb.
 pub const HOTBAR_SLOTS: usize = 13;
@@ -52,14 +49,10 @@ pub fn slot_accepts(slot: usize, id: u8) -> bool {
         None => slot < INVENTORY_SLOTS,
     }
 }
-/// 4 bloktan itibaren hasar: (floor(mesafe) - 3) x HEALTH_STEP puan
-#[allow(dead_code)] // varsayilan deger; oyunda tuning.rs kullanilir
-pub const SAFE_FALL: f32 = 3.0;
 
 // ---------------------------------------------------------------- tecrube
 /// Tecrube kaynaklari
 pub const XP_COAL_ORE: u32 = 3;
-pub const XP_CRAFT: u32 = 1;
 pub const XP_SMELT: u32 = 1;
 
 /// `level` seviyesinden bir sonrakine gecmek icin gereken puan
@@ -79,17 +72,16 @@ pub fn xp_level(points: u32) -> (u32, f32) {
 }
 
 /// Oyunda var olan bir blok ya da esya mi? (kayitlardan bozuk veri gelmesin)
-/// Kapinin ust yarisi / acik hali envantere girmez (esyasi DOOR).
 pub fn known_item(id: u8) -> bool {
     // Hava ve su envantere girmez; diger oyun bloklari protocol.rs'teki tek listeden
-    (id != crate::AIR && id != WATER && crate::protocol::is_vanilla_block(id) && !matches!(id, 22..=24))
+    (id != crate::AIR && id != WATER && crate::protocol::is_vanilla_block(id) && !crate::protocol::is_world_only_block(id))
         || is_tool_or_item(id)
         || crate::mods::is_mod_block(id)
 }
 
 /// Yere konamayan esya mi (komur, aletler, mod esyalari)?
 pub fn is_tool_or_item(id: u8) -> bool {
-    matches!(id, COAL | RAW_BEEF | COOKED_BEEF | RAW_MUTTON | COOKED_MUTTON | STICK | IRON_INGOT) || is_tool(id) || crate::mods::is_mod_item(id)
+    matches!(id, COAL | RAW_BEEF | COOKED_BEEF | RAW_MUTTON | COOKED_MUTTON | STICK | IRON_INGOT | SEEDS | WHEAT) || is_tool(id) || crate::mods::is_mod_item(id)
 }
 
 /// Alet turu
@@ -98,6 +90,7 @@ pub enum ToolKind {
     Pickaxe,
     Axe,
     Shovel,
+    Hoe,
 }
 
 /// Aletin turu ve seviyesi (0 tahta, 1 tas, 2 demir)
@@ -113,11 +106,14 @@ pub fn tool_info(id: u8) -> Option<(ToolKind, u8)> {
         IRON_PICKAXE => (Pickaxe, 2),
         IRON_AXE => (Axe, 2),
         IRON_SHOVEL => (Shovel, 2),
+        WOODEN_HOE => (Hoe, 0),
+        STONE_HOE => (Hoe, 1),
+        IRON_HOE => (Hoe, 2),
         _ => return None,
     })
 }
 
-/// Alet mi (kazma, balta, kurek)? Aletler yigilmaz ve asinir.
+/// Alet mi (kazma, balta, kurek, capa)? Aletler yigilmaz ve asinir.
 pub fn is_tool(id: u8) -> bool {
     tool_info(id).is_some()
 }
@@ -136,7 +132,7 @@ pub fn tool_kind_for(block: u8) -> Option<ToolKind> {
     match block {
         STONE | COBBLESTONE | COAL_ORE | COAL_BLOCK | FURNACE | IRON_ORE => Some(Pickaxe),
         WOOD | PLANKS | BED | CRAFTING_TABLE | CHEST | DOOR | DOOR_TOP | DOOR_OPEN | DOOR_TOP_OPEN => Some(Axe),
-        GRASS | DIRT | SAND | SNOW => Some(Shovel),
+        GRASS | DIRT | SAND | SNOW | FARMLAND => Some(Shovel),
         _ => crate::mods::block_def(block).is_some_and(|b| b.needs_pickaxe).then_some(Pickaxe),
     }
 }
@@ -193,7 +189,8 @@ fn hand_time(id: u8) -> f32 {
         LEAVES => 0.35,
         SNOW | GLASS => 0.5,
         TORCH => 0.05,
-        GRASS | DIRT | SAND => 0.75,
+        _ if is_plant(id) => 0.05,
+        GRASS | DIRT | SAND | FARMLAND => 0.75,
         BED => 0.8,
         PLANKS | WOOD | CRAFTING_TABLE | CHEST => 2.0,
         DOOR | DOOR_TOP | DOOR_OPEN | DOOR_TOP_OPEN => 1.6,
@@ -228,7 +225,9 @@ pub fn break_time(id: u8, held: Option<u8>) -> f32 {
 /// Kirilinca yere dusen blok
 pub fn drop_for(id: u8) -> Option<u8> {
     match id {
-        GRASS => Some(DIRT),
+        GRASS | FARMLAND => Some(DIRT),
+        // Bitkiler: `plant_drops`
+        _ if is_plant(id) => None,
         STONE => Some(COBBLESTONE),
         COAL_ORE => Some(COAL),
         // Simdilik yapraktan bir sey dusmez (fidan sonra)
@@ -242,6 +241,18 @@ pub fn drop_for(id: u8) -> Option<u8> {
     }
 }
 
+/// Kirilan bitkiden dusenler (esya, adet). `roll`: 0..1 rastgele sayi.
+/// Otlar bazen tohum verir; olgun bugday basak ve 1-3 tohum, olmamisi tohumunu.
+pub fn plant_drops(id: u8, roll: f32) -> Vec<(u8, u32)> {
+    match id {
+        SHORT_GRASS if roll < 0.12 => vec![(SEEDS, 1)],
+        TALL_GRASS if roll < 0.25 => vec![(SEEDS, 1)],
+        WHEAT_RIPE => vec![(WHEAT, 1), (SEEDS, 1 + (roll * 3.0).min(2.0) as u32)],
+        _ if is_wheat_crop(id) => vec![(SEEDS, 1)],
+        _ => Vec::new(),
+    }
+}
+
 /// Hayatta kalmada kirilan blogun dusurdugu esya (kirilamiyorsa None)
 pub fn mined_drop(id: u8, held: Option<u8>) -> Option<u8> {
     if !can_break(id, held) {
@@ -250,13 +261,13 @@ pub fn mined_drop(id: u8, held: Option<u8>) -> Option<u8> {
     drop_for(id)
 }
 
-/// Oyuncunun vurus hasari: elle 1; balta 3 / 4 / 5, kazma 2 / 3 / 4, kurek 2 / 2 / 3
+/// Oyuncunun vurus hasari: elle 1; balta 3 / 4 / 5, kazma 2 / 3 / 4, kurek 2 / 2 / 3, capa 1
 pub fn tool_damage(held: Option<u8>) -> i32 {
     match held.and_then(tool_info) {
         Some((ToolKind::Axe, t)) => 3 + t as i32,
         Some((ToolKind::Pickaxe, t)) => 2 + t as i32,
         Some((ToolKind::Shovel, t)) => 2 + (t / 2) as i32,
-        None => 1,
+        Some((ToolKind::Hoe, _)) | None => 1,
     }
 }
 
@@ -286,7 +297,7 @@ pub fn fuel_time(id: u8) -> Option<f32> {
         COAL => Some(40.0),
         COAL_BLOCK => Some(400.0),
         WOOD | PLANKS => Some(7.5),
-        WOODEN_PICKAXE | WOODEN_AXE | WOODEN_SHOVEL | DOOR => Some(5.0),
+        WOODEN_PICKAXE | WOODEN_AXE | WOODEN_SHOVEL | WOODEN_HOE | DOOR => Some(5.0),
         CRAFTING_TABLE | CHEST => Some(7.5),
         STICK => Some(2.5),
         _ => crate::mods::block_def(id)
@@ -598,7 +609,7 @@ impl Health {
         }
     }
 
-    /// Can yavasca dolar (REGEN_SECS'de HEALTH_STEP), ama sadece `can_regen`
+    /// Can yavasca dolar (tuning.rs `regen_secs`de HEALTH_STEP), ama sadece `can_regen`
     /// iken (tokluk yeterli, bkz. Hunger::can_regen). Can dolduysa true
     /// doner: cagiran tokluktan REGEN_EXHAUST duser.
     pub fn tick(&mut self, dt: f32, can_regen: bool) -> bool {
@@ -672,6 +683,27 @@ mod tests {
         assert_eq!(drop_for(DOOR_TOP_OPEN), Some(DOOR));
         assert!(!is_placeable(DOOR_TOP) && is_placeable(DOOR) && is_placeable(TORCH));
         assert!(!is_placeable(COAL) && !is_placeable(WOODEN_PICKAXE) && is_placeable(FURNACE));
+    }
+
+    #[test]
+    fn plants_drop_seeds_and_ripe_wheat() {
+        // Ot bazen tohum verir, uzun ot daha sik; ot ve tarla envantere girmez
+        assert_eq!(plant_drops(SHORT_GRASS, 0.05), vec![(SEEDS, 1)]);
+        assert!(plant_drops(SHORT_GRASS, 0.2).is_empty() && !plant_drops(TALL_GRASS, 0.2).is_empty());
+        assert!(plant_drops(TALL_GRASS, 0.9).is_empty() && plant_drops(STONE, 0.0).is_empty());
+        for id in WHEAT_YOUNG..WHEAT_RIPE {
+            assert_eq!(plant_drops(id, 0.5), vec![(SEEDS, 1)]);
+        }
+        assert_eq!(plant_drops(WHEAT_RIPE, 0.0), vec![(WHEAT, 1), (SEEDS, 1)]);
+        assert_eq!(plant_drops(WHEAT_RIPE, 1.0), vec![(WHEAT, 1), (SEEDS, 3)]);
+        for id in SHORT_GRASS..=WHEAT_RIPE {
+            assert!(!known_item(id) && !is_placeable(id));
+            assert_eq!(mined_drop(id, None), (id == FARMLAND).then_some(DIRT));
+        }
+        assert!(known_item(SEEDS) && known_item(WHEAT) && !is_placeable(SEEDS) && item_group(SEEDS) == 2);
+        for t in [WOODEN_HOE, STONE_HOE, IRON_HOE] {
+            assert!(is_tool(t) && max_stack(t) == 1 && item_group(t) == 0);
+        }
     }
 
     #[test]
@@ -776,12 +808,12 @@ mod tests {
         assert_eq!(h.hp, 10);
         assert!(!h.damage(6));
         assert_eq!(h.hp, 4);
-        h.tick(REGEN_SECS - 0.5, true);
+        h.tick(crate::tuning::get().regen_secs - 0.5, true);
         assert_eq!(h.hp, 4);
         h.tick(0.6, true);
         assert_eq!(h.hp, 6);
         // Bostan doluya ~40 sn (eski 10 puanli sistemle ayni)
-        assert!((REGEN_SECS * (MAX_HEALTH / HEALTH_STEP) as f32 - 40.0).abs() < 0.01);
+        assert!((crate::tuning::get().regen_secs * (MAX_HEALTH / HEALTH_STEP) as f32 - 40.0).abs() < 0.01);
         h.heal(100);
         assert_eq!(h.hp, MAX_HEALTH);
         assert!(h.damage(100));
@@ -804,7 +836,7 @@ mod tests {
         assert_eq!(h.hp, 4);
         food.food = MAX_FOOD;
         let mut regenerated = 0;
-        for _ in 0..(REGEN_SECS as i32 * 10) {
+        for _ in 0..(crate::tuning::get().regen_secs as i32 * 10) {
             if h.tick(1.0, food.can_regen()) {
                 food.add_exhaustion(REGEN_EXHAUST);
                 regenerated += 1;
@@ -815,7 +847,7 @@ mod tests {
         // Tokluk esige inince yenilenme durur
         assert!(!h.damage(8));
         let mut n = 0;
-        for _ in 0..(REGEN_SECS as i32 * 10) {
+        for _ in 0..(crate::tuning::get().regen_secs as i32 * 10) {
             if h.tick(1.0, food.can_regen()) {
                 food.add_exhaustion(REGEN_EXHAUST);
                 n += 1;

@@ -21,3 +21,6 @@
 /src/engine/
 /NewDawnEngine.exe
 /silinen_modeller/
+
+/New Dawn Zihni/
+__pycache__/

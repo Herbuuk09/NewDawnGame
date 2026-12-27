@@ -1,0 +1,127 @@
+//! Olcum modunun (`--bench-shot`) gorsel kontrol sahneleri: durus tablolari ve
+//! hedef cercevesi duzenegi. Oyunda calismaz.
+use super::*;
+use std::f32::consts::PI;
+
+/// `--bench-shot poses`: duruslar kameranin (+X'e bakar) onunde uc sira
+pub(super) fn draw_pose_sheet(eye: Vec3, textures: &std::collections::HashMap<(u8, u8), Texture2D>) {
+    use crate::blocks::*;
+    use crate::mobs::{models, render::draw_posed, MobKind};
+    crate::character::clear_light_tint();
+    let base = Pose { body_yaw: PI + 0.6, time: 1.0, ..Default::default() };
+    let side = Pose { body_yaw: PI * 0.5 + 0.25, ..base };
+    let hold = |id: u8| Pose { held: Some(id), ..base };
+    // Gercek yuruyus: `speed` hizla `frames` kare gitmis karakter
+    let walk = |speed: f32, frames: i32| {
+        let (yaw, dt) = (side.body_yaw, 1.0 / 60.0);
+        let mut anim = Animator::default();
+        for i in 0..frames {
+            anim.update(vec3(yaw.cos(), 0.0, yaw.sin()) * (speed * dt * i as f32), true, dt);
+            anim.step_feet(yaw, true, dt);
+        }
+        Pose { walk_phase: anim.phase, walk_amount: anim.amount, run: anim.run, feet: anim.feet(yaw), hips: anim.hips, ..side }
+    };
+    let chop = |swing: f32| Pose { swing, held: Some(IRON_PICKAXE), ..side };
+    let top = [base, hold(IRON_PICKAXE), hold(STONE_AXE), hold(IRON_SHOVEL), hold(TORCH), hold(STONE), hold(RAW_BEEF), hold(IRON_INGOT)];
+    let mid = [
+        walk(4.3, 90),
+        walk(4.3, 94),
+        walk(4.3, 98),
+        Pose { held: Some(IRON_AXE), ..walk(4.3, 102) },
+        walk(5.6, 97),
+        chop(0.3),
+        chop(0.5),
+        Pose { crouch: true, held: Some(TORCH), ..walk(1.3, 80) },
+    ];
+    let at = |i: usize, y: f32| eye + vec3(10.0, y, (i as f32 - 3.5) * 1.75);
+    for (row, y) in [(top, 1.6), (mid, -0.8)] {
+        for (i, pose) in row.iter().enumerate() {
+            let hand = draw_character(at(i, y), pose, &Look::local(), 1.0);
+            if let Some(id) = pose.held {
+                draw_held_item(hand, id, textures);
+            }
+        }
+    }
+    let bird = models::find("chicken").map(MobKind::Custom);
+    let kinds = [Some(MobKind::Cow), Some(MobKind::Sheep), bird];
+    for (i, kind) in kinds.into_iter().enumerate() {
+        let Some(kind) = kind else { continue };
+        draw_posed(kind, at(i * 5 / 2, -2.7) + vec3(0.0, 0.0, 0.2), PI * 0.5 + 0.3, 2.6, 1.0, 0.0);
+        draw_posed(kind, at(i * 5 / 2 + 1, -2.7) + vec3(0.0, 0.0, 0.7), PI * 0.5 + 0.3, 0.0, 0.0, 1.0);
+    }
+}
+
+/// `--bench-shot poses:255`: surunme (dort an), ceset ve iskelet
+pub(super) fn draw_lying_sheet(eye: Vec3, textures: &std::collections::HashMap<(u8, u8), Texture2D>) {
+    crate::character::clear_light_tint();
+    let base = Pose { crawl: 1.0, walk_amount: 0.3, body_yaw: PI * 0.5 + 0.3, ..Default::default() };
+    let at = |x: f32, y: f32, z: f32| eye + vec3(x, y, z);
+    for (i, held) in [None, None, Some(crate::blocks::TORCH), Some(IRON_PICKAXE)].into_iter().enumerate() {
+        let pose = Pose { walk_phase: i as f32 * 1.57, held, ..base };
+        let hand = draw_character(at(6.0, 0.7, i as f32 * 2.4 - 2.6), &pose, &Look::local(), 1.0);
+        if let Some(id) = held {
+            draw_held_item(hand, id, textures);
+        }
+    }
+    let look = Look::local();
+    crate::character::draw_corpse(at(5.0, -1.4, -1.9), PI * 0.5, 1.0, false, 0.0, &look);
+    crate::character::draw_corpse(at(5.0, -1.4, 0.6), PI * 0.5, 0.4, false, 0.0, &look);
+    crate::character::draw_corpse(at(5.0, -1.4, 2.6), PI * 0.5, 1.0, true, 0.0, &look);
+    crate::character::draw_corpse(at(5.0, -1.4, 4.8), PI * 0.5, 1.0, true, 0.5, &look);
+    // Yere yatma (soldan saga)
+    for i in 0..6 {
+        let pose = Pose { crawl: i as f32 * 0.2, body_yaw: PI * 0.5 + 0.2, feet: Some([Vec3::ZERO; 2]), ..Default::default() };
+        draw_character(at(9.0, 1.8, i as f32 * 1.9 - 4.6), &pose, &look, 1.0);
+    }
+}
+
+impl App {
+    /// `--bench-shot outline`: test blogunu (firin, altinda tahta direk) dunyaya
+    /// koyar ve kamera ile blok arasini bosaltir. Olcum hicbir seyi kaydetmez.
+    pub(super) fn setup_outline_bench(&mut self) {
+        let Some(b) = self.bench.as_mut() else {
+            return;
+        };
+        if !b.outline() || b.outline_ready {
+            return;
+        }
+        let t = b.outline_target(self.game.spawn);
+        let world = &mut self.game.world;
+        let loaded = (-1..=1).all(|dz| {
+            (-1..=1).all(|dx| world.is_full((t.0 + dx * 4).div_euclid(16), (t.2 + dz * 4).div_euclid(16)))
+        });
+        if !loaded {
+            return;
+        }
+        b.outline_ready = true;
+        // Kamera tarafini (ve blogun cevresini) bosalt
+        for y in t.1..t.1 + 4 {
+            for z in t.2 - 3..=t.2 + 1 {
+                for x in t.0 - 4..=t.0 + 1 {
+                    world.set(x, y, z, AIR);
+                }
+            }
+        }
+        world.set(t.0, t.1, t.2, FURNACE);
+        // Altinda yere kadar tahta direk (blok havada asili durmasin)
+        let mut y = t.1 - 1;
+        while y > 0 && !is_solid(world.get(t.0, y, t.2)) {
+            world.set(t.0, y, t.2, PLANKS);
+            y -= 1;
+        }
+        // Yaninda tek tas: komsu blokla hizasi da gorunsun; ustunde mesale
+        // (isik kontrolu: --bench-hour ile gece)
+        world.set(t.0, t.1, t.2 + 1, STONE);
+        world.set(t.0, t.1 + 1, t.2 + 1, TORCH);
+        // Solunda tarla: iki ot ve bugdayin dort evresi
+        for (i, z) in (t.2 - 5..=t.2).enumerate() {
+            let x = t.0 + 1;
+            for y in t.1..t.1 + 4 {
+                (x..x + 4).for_each(|x| world.set(x, y, z, AIR));
+            }
+            let plant = [TALL_GRASS, SHORT_GRASS, WHEAT_YOUNG, WHEAT_YOUNG + 1, WHEAT_YOUNG + 2, WHEAT_RIPE][i];
+            world.set(x, t.1 - 1, z, if i < 2 { GRASS } else { FARMLAND });
+            world.set(x, t.1, z, plant);
+        }
+    }
+}

@@ -37,10 +37,10 @@ const MAX_ITEM_SIDE: u32 = 256;
 const MAX_UI_SIDE: u32 = 512;
 
 /// Oyunun bloklari (dokusu olanlar), resource_packs ile ayni sira
-pub const VANILLA_BLOCKS: [u8; 21] = [
+pub const VANILLA_BLOCKS: [u8; 28] = [
     GRASS, STONE, DIRT, SAND, WOOD, LEAVES, SNOW, PLANKS, WATER, COAL_ORE, COAL_BLOCK, FURNACE, BED,
     crate::COBBLESTONE, crate::IRON_ORE, crate::CRAFTING_TABLE, crate::CHEST, crate::GLASS, crate::TORCH,
-    crate::DOOR, crate::DOOR_TOP,
+    crate::DOOR, crate::DOOR_TOP, crate::SHORT_GRASS, crate::TALL_GRASS, crate::FARMLAND, 28, 29, 30, crate::WHEAT_RIPE,
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -447,7 +447,7 @@ impl FlatRef {
 }
 
 /// Oyunun kendi esyalari (blok olmayan)
-const VANILLA_ITEMS: [u8; 16] = [
+const VANILLA_ITEMS: [u8; 21] = [
     COAL,
     crate::STICK,
     crate::IRON_INGOT,
@@ -464,6 +464,11 @@ const VANILLA_ITEMS: [u8; 16] = [
     COOKED_BEEF,
     crate::RAW_MUTTON,
     crate::COOKED_MUTTON,
+    crate::SEEDS,
+    crate::WHEAT,
+    crate::WOODEN_HOE,
+    crate::STONE_HOE,
+    crate::IRON_HOE,
 ];
 
 /// Esya simgesinin dosya adi (ui::icons::item_icon_name ile ayni kural)
@@ -498,8 +503,8 @@ pub fn item_list() -> Vec<FlatRef> {
     ids.extend(reg.atlas_blocks().iter().copied());
     ids.extend((0..=255u8).filter(|&id| crate::mods::is_mod_item(id)));
     let mut out: Vec<FlatRef> = Vec::new();
-    // Su envantere girmez: simgesi yok
-    for id in ids.into_iter().filter(|&id| id != WATER) {
+    // Su, ot ve tarla envantere girmez: simgesi yok
+    for id in ids.into_iter().filter(|&id| id != WATER && !(crate::SHORT_GRASS..=crate::WHEAT_RIPE).contains(&id)) {
         let Some(key) = item_file_key(id).filter(|k| safe_file_key(k)) else {
             continue;
         };

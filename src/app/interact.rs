@@ -41,6 +41,40 @@ fn is_usable_block(b: u8) -> bool {
     matches!(b, FURNACE | CHEST | CRAFTING_TABLE | BED) || is_door(b)
 }
 
+/// Tarla isleri (sag tik): capa cimen ya da topragi tarla yapar (ustundeki ot
+/// gider), tohum bos tarlaya ekilir. Baska esyada bir sey olmaz.
+fn farm(g: &mut Game, session: Option<&mut MultiplayerSession>, hit: Cell, held: u8) {
+    let hoe = matches!(tool_info(held), Some((ToolKind::Hoe, _)));
+    // Ota bakarken altindaki blok islenir
+    let on_plant = is_wild_grass(g.world.get(hit.0, hit.1, hit.2));
+    let ground = if on_plant { (hit.0, hit.1 - 1, hit.2) } else { hit };
+    let above = (ground.0, ground.1 + 1, ground.2);
+    let (soil, top) = (g.world.get(ground.0, ground.1, ground.2), g.world.get(above.0, above.1, above.2));
+    let mut changes: Vec<(Cell, u8)> = Vec::new();
+    if hoe && matches!(soil, GRASS | DIRT) && (top == AIR || is_wild_grass(top)) {
+        if top != AIR {
+            changes.push((above, AIR));
+        }
+        changes.push((ground, FARMLAND));
+        if !g.god_mode {
+            g.inventory.wear_tool(g.selected);
+        }
+    } else if held == SEEDS && soil == FARMLAND && top == AIR && above.1 < CH {
+        changes.push((above, WHEAT_YOUNG));
+        if !g.god_mode {
+            g.inventory.consume(g.selected);
+        }
+    }
+    for &(c, id) in &changes {
+        g.world.set(c.0, c.1, c.2, id);
+    }
+    if let Some(session) = session {
+        for (c, id) in changes {
+            session.send_block(c.0, c.1, c.2, id);
+        }
+    }
+}
+
 /// Bir kirimda suyun dolabilecegi en fazla hucre (dev bosluklarda takilmasin)
 const WATER_FILL_MAX: usize = 4096;
 
@@ -168,8 +202,8 @@ impl App {
         f.front = g.player.front();
         let world = &g.world;
         let solid = |c: Cell| is_solid(world.get(c.0, c.1, c.2));
-        g.camera_eye = super::draw::follow_eye(g.camera_eye, f.eye, g.camera_view, f.dt, solid);
-        f.camera = super::draw::camera_setup(g.camera_view, g.camera_eye, f.front, solid);
+        g.camera_eye = super::camera::follow_eye(g.camera_eye, f.eye, g.camera_view, f.dt, solid);
+        f.camera = super::camera::camera_setup(g.camera_view, g.camera_eye, f.front, solid);
         if !f.camera.draw_model {
             // Duvara sikisti: birinci sahis, gecikmesiz
             // Nefes: goz ~1 cm iner kalkar, bakis belli belirsiz oynar. Nisan (f.eye,
@@ -179,9 +213,9 @@ impl App {
             let front = (f.front + up * (breath * 0.0022)).normalize_or_zero();
             f.camera = CameraSetup::first_person(f.eye + Vec3::Y * (breath * 0.011), front);
         }
-        f.camera = super::draw::zoom_out(f.camera, &mut g.camera_zoom, g.camera_view, f.eye, f.front, f.dt);
+        f.camera = super::camera::zoom_out(f.camera, &mut g.camera_zoom, g.camera_view, f.eye, f.front, f.dt);
         if let Some(t) = g.intro.as_ref().filter(|_| self.state == State::Intro).and_then(|i| i.wake_time()) {
-            f.camera = super::draw::waking_camera(&crate::intro::waking(t, f.eye.y - g.player.render_pos().y), &g.player, solid);
+            f.camera = super::camera::waking_camera(&crate::intro::waking(t, f.eye.y - g.player.render_pos().y), &g.player, solid);
         }
         f.target = if self.state == State::Playing {
             raycast(&g.world, f.eye, f.front)
@@ -223,7 +257,7 @@ impl App {
         // vurulur; her modda (tanri modunda tek vurus). Arkasindaki blok kazilmaz.
         let aimed_animal = if can_interact {
             aimed_mob(f.eye, f.front, g.mobs.hit_boxes(), block_dist)
-                .filter(|(_, d)| aimed.map_or(true, |(_, p)| *d < p))
+                .filter(|(_, d)| aimed.is_none_or(|(_, p)| *d < p))
         } else {
             None
         };
@@ -257,7 +291,7 @@ impl App {
             .iter()
             .filter(|c| c.within_open_range(g.player.pos, 0.0))
             .filter_map(|c| c.hit(f.eye, f.front).map(|t| (c.id, t, c.chest.is_empty())))
-            .filter(|(_, t, _)| block_dist.map_or(true, |b| *t <= b))
+            .filter(|(_, t, _)| block_dist.is_none_or(|b| *t <= b))
             // Ust uste cesetlerde once dolu olan
             .min_by(|a, b| a.2.cmp(&b.2).then(a.1.total_cmp(&b.1)));
         let open_corpse = corpse.filter(|_| can_interact && interact_pressed);
@@ -294,7 +328,12 @@ impl App {
         if can_interact && is_mouse_button_pressed(MouseButton::Middle) {
             if let Some((c, _)) = f.target {
                 let id = g.world.get(c.0, c.1, c.2);
-                let id = if is_door(id) { DOOR } else { id };
+                let id = match id {
+                    _ if is_door(id) => DOOR,
+                    _ if is_wheat_crop(id) => SEEDS,
+                    FARMLAND => DIRT,
+                    _ => id,
+                };
                 if let Some(slot) = g.inventory.pick_block(id, g.selected) {
                     g.selected = slot;
                     g.name_timer = 2.0;
@@ -343,7 +382,8 @@ impl App {
                         g.breaking = None;
                         g.break_cooldown = 0.15;
                         // Alet her kirdigi blokta asinir; biterse kirilir
-                        if g.inventory.wear_tool(g.selected) {
+                        // (ot ve ekin aleti asindirmaz)
+                        if !is_plant(id) && g.inventory.wear_tool(g.selected) {
                             g.name_timer = 0.0;
                         }
                     } else {
@@ -366,11 +406,16 @@ impl App {
                 } else if broke_block.is_none() && (right_pressed || (right_held && !usable)) {
                     // Konamasa da (oyuncunun icine vb.) her karede tekrar denenmesin
                     g.place_cooldown = HOLD_REPEAT;
+                    if let Some(id) = held {
+                        farm(g, self.net.session.as_mut(), hit, id);
+                    }
+                    // Otun yerine blok konur
+                    let prev = if is_wild_grass(hit_id) { hit } else { prev };
                     let old = g.world.get(prev.0, prev.1, prev.2);
                     // Tanri modunda envantere paletten blok alinir; koyunca azalmaz.
                     // Komur ve kazma gibi esyalar yere konamaz.
                     if let Some(place_id) = held.filter(|id| is_placeable(*id)) {
-                        let free = |b: u8| b == AIR || b == WATER;
+                        let free = |b: u8| b == AIR || b == WATER || is_wild_grass(b);
                         let top = (prev.0, prev.1 + 1, prev.2);
                         // Kapi iki blok yuksek (ustu de bos olmali); mesale bir
                         // blogun ustune ya da yanina konur
@@ -537,6 +582,7 @@ impl App {
     /// Kirilan blok: parcaciklar, su dolmasi, ag, firin icerigi, dusen esya, mod olayi
     fn break_block(&mut self, f: &Frame, hit: Cell, old_id: u8, held: Option<u8>) {
         let g = &mut self.game;
+        self.block_sounds.broken(old_id, 0.0);
         g.world.set(hit.0, hit.1, hit.2, AIR);
         if self.settings.particles {
             g.particles.burst(hit, old_id);
@@ -559,39 +605,43 @@ impl App {
             session.send_block(hit.0, hit.1, hit.2, if filled.is_empty() { AIR } else { WATER });
         }
         let center = vec3(hit.0 as f32, hit.1 as f32, hit.2 as f32);
-        // Birlikte gidenler: kapinin diger yarisi, ustteki mesale / kapi
+        // Birlikte gidenler: kapinin diger yarisi, ustteki mesale / kapi / bitki
         // (altindaki blok gitti). Kapi tek esya dusurur.
-        let mut extra: Vec<(Cell, u8)> = Vec::new();
+        let one = |id: u8| drop_for(id).map(|d| (d, 1)).into_iter().collect::<Vec<_>>();
+        let mut extra: Vec<(Cell, Vec<(u8, u32)>)> = Vec::new();
         if is_door(old_id) {
             let other = if is_door_top(old_id) { (hit.0, hit.1 - 1, hit.2) } else { (hit.0, hit.1 + 1, hit.2) };
             let b = g.world.get(other.0, other.1, other.2);
             if is_door(b) {
-                extra.push((other, 0));
+                extra.push((other, Vec::new()));
             }
         } else {
             let above = (hit.0, hit.1 + 1, hit.2);
             let a = g.world.get(above.0, above.1, above.2);
             if is_door(a) && !is_door_top(a) {
-                extra.push((above, drop_for(a).unwrap_or(0)));
-                extra.push(((above.0, above.1 + 1, above.2), 0));
+                extra.push((above, one(a)));
+                extra.push(((above.0, above.1 + 1, above.2), Vec::new()));
+            }
+            if is_plant(a) {
+                extra.push((above, plant_drops(a, macroquad::rand::gen_range(0.0, 1.0))));
             }
             // Bu bloga tutunan mesaleler (ustundeki ve yanlarindaki)
             for facing in 0..=4u8 {
                 let s = torch_support(facing);
                 let c = (hit.0 - s.0, hit.1 - s.1, hit.2 - s.2);
                 if g.world.get(c.0, c.1, c.2) == TORCH && g.world.facing_of(c.0, c.1, c.2) == facing {
-                    extra.push((c, drop_for(TORCH).unwrap_or(0)));
+                    extra.push((c, one(TORCH)));
                 }
             }
         }
-        for &(c, drop) in &extra {
+        for (c, drops) in extra {
             g.world.set(c.0, c.1, c.2, AIR);
             if let Some(session) = self.net.session.as_mut() {
                 session.send_block(c.0, c.1, c.2, AIR);
             }
-            if drop != 0 && !g.god_mode {
-                let at = vec3(c.0 as f32, c.1 as f32, c.2 as f32);
-                spawn_drop(&mut g.dropped, self.net.session.as_mut(), at, drop, 1, 2.0, 0.4);
+            let at = vec3(c.0 as f32, c.1 as f32, c.2 as f32);
+            for (id, count) in drops.into_iter().filter(|_| !g.god_mode) {
+                spawn_drop(&mut g.dropped, self.net.session.as_mut(), at, id, count, 2.0, 0.4);
             }
         }
         // Kirilan sandigin icindekiler (sandik agla eslenir: sadece kiran sacar)
@@ -616,6 +666,9 @@ impl App {
                     g.xp += XP_COAL_ORE;
                 }
                 spawn_drop(&mut g.dropped, self.net.session.as_mut(), center, drop_id, 1, 2.0, 0.4);
+            }
+            for (id, count) in plant_drops(old_id, macroquad::rand::gen_range(0.0, 1.0)) {
+                spawn_drop(&mut g.dropped, self.net.session.as_mut(), center, id, count, 2.0, 0.4);
             }
         }
         // Mod betikleri: blok kirma olayi (blok artik kirilmis durumda)
@@ -725,6 +778,40 @@ mod tests {
 #[cfg(test)]
 mod water_tests {
     use super::*;
+
+    /// Capa otlu cimeni tarla yapar, tohum bir kez ekilir, ekin hasada kadar buyur
+    #[test]
+    fn hoe_tills_and_seeds_are_planted_once() {
+        let mut g = Game::new();
+        let mut blocks = crate::world::gen_chunk_data(0, 0, 1).blocks;
+        blocks.iter_mut().for_each(|b| *b = AIR);
+        g.world.accept_generated(0, 0, blocks);
+        g.world.set(5, 30, 5, GRASS);
+        g.world.set(5, 31, 5, SHORT_GRASS);
+        g.god_mode = false;
+        g.inventory = Inventory::new();
+        g.inventory.add(SEEDS, 2);
+        let seeds = |g: &Game| g.inventory.count_of(SEEDS);
+        g.selected = (0..HOTBAR_SLOTS).find(|&s| g.inventory.selected_block(s) == Some(SEEDS)).unwrap();
+        // Surulmemis yere ekilmez; tas surulmez
+        farm(&mut g, None, (5, 30, 5), SEEDS);
+        g.world.set(6, 30, 5, STONE);
+        farm(&mut g, None, (6, 30, 5), WOODEN_HOE);
+        assert_eq!((g.world.get(5, 30, 5), g.world.get(6, 30, 5), seeds(&g)), (GRASS, STONE, 2));
+        // Ota bakarken de surer
+        farm(&mut g, None, (5, 31, 5), WOODEN_HOE);
+        assert_eq!((g.world.get(5, 30, 5), g.world.get(5, 31, 5)), (FARMLAND, AIR));
+        farm(&mut g, None, (5, 30, 5), SEEDS);
+        farm(&mut g, None, (5, 30, 5), SEEDS);
+        assert_eq!((g.world.get(5, 31, 5), seeds(&g)), (WHEAT_YOUNG, 1));
+        for _ in 0..1000 {
+            for (c, id) in g.world.crops.tick(1.0) {
+                g.world.set(c.0, c.1, c.2, id);
+            }
+        }
+        assert_eq!(g.world.get(5, 31, 5), WHEAT_RIPE);
+        assert!(g.world.crops.is_empty());
+    }
 
     #[test]
     fn water_fills_connected_space_but_not_upward() {

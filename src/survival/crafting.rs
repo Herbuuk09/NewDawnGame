@@ -103,15 +103,16 @@ pub fn vanilla_recipes() -> Vec<Recipe> {
         Recipe::shaped(&["C", "S"], &[('C', COAL), ('S', STICK)], (TORCH, 4)),
     ];
     // Aletler: iki cubuk ust uste, ustlerine malzeme
-    for (m, [pick, axe, shovel]) in [
-        (PLANKS, [WOODEN_PICKAXE, WOODEN_AXE, WOODEN_SHOVEL]),
-        (COBBLESTONE, [STONE_PICKAXE, STONE_AXE, STONE_SHOVEL]),
-        (IRON_INGOT, [IRON_PICKAXE, IRON_AXE, IRON_SHOVEL]),
+    for (m, [pick, axe, shovel, hoe]) in [
+        (PLANKS, [WOODEN_PICKAXE, WOODEN_AXE, WOODEN_SHOVEL, WOODEN_HOE]),
+        (COBBLESTONE, [STONE_PICKAXE, STONE_AXE, STONE_SHOVEL, STONE_HOE]),
+        (IRON_INGOT, [IRON_PICKAXE, IRON_AXE, IRON_SHOVEL, IRON_HOE]),
     ] {
         let key = [('M', m), ('S', STICK)];
         v.push(Recipe::shaped(&["MMM", " S ", " S "], &key, (pick, 1)));
         v.push(Recipe::shaped(&["MM", "MS", " S"], &key, (axe, 1)));
         v.push(Recipe::shaped(&["M", "S", "S"], &key, (shovel, 1)));
+        v.push(Recipe::shaped(&["MM", " S", " S"], &key, (hoe, 1)));
     }
     v.extend([
         Recipe::shaped(&["CCC", "C C", "CCC"], &[('C', COBBLESTONE)], (FURNACE, 1)),

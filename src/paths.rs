@@ -367,7 +367,7 @@ mod tests {
         // Az RAM: once ufuk kisalir, tam detay korunur
         let (v, l) = fit_to_ram(19, 493, true, 19, 512);
         assert_eq!(v, 19);
-        assert!(l < 493 && l >= 19, "{l}");
+        assert!((19..493).contains(&l), "{l}");
         assert!(ram_cost_mb(v, l, true, 19) <= 512.0 - 300.0);
         // Cok az RAM: ikisi de kisalir ama sifira inmez
         let (v, l) = fit_to_ram(19, 493, true, 19, 128);

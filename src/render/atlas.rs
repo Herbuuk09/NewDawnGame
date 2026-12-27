@@ -246,7 +246,7 @@ fn upload_atlas(atlas: &Image, tile: u32, padded: bool, levels: u32) -> (Texture
         || atlas.width != atlas.height
         || !size.is_power_of_two()
         || !slot_px.is_power_of_two()
-        || size % slot_px != 0
+        || !size.is_multiple_of(slot_px)
     {
         return (texture, 0);
     }
@@ -262,7 +262,7 @@ fn upload_atlas(atlas: &Image, tile: u32, padded: bool, levels: u32) -> (Texture
 /// basladigi icin bir blok asla iki dokuya tasmaz: her doku kendi
 /// zincirini alir (komsu dokunun rengi sizmaz). Doku 1 pikselden kuculmez.
 pub fn build_mip_chain(base: &[u8], size: u32, tile: u32, levels: u32) -> Vec<(u32, Vec<u8>)> {
-    debug_assert!(size.is_power_of_two() && tile.is_power_of_two() && size % tile == 0);
+    debug_assert!(size.is_power_of_two() && tile.is_power_of_two() && size.is_multiple_of(tile));
     let mut chain: Vec<(u32, Vec<u8>)> = Vec::new();
     let (mut s, mut t) = (size as usize, tile);
     for _ in 0..levels {
@@ -531,7 +531,7 @@ mod tests {
         assert_eq!(px(7, 7), [0, 1, 1]);
         // Yuva 3 (sag alt): ayni duzen
         assert_eq!(px(8 + 2, 8 + 2), [3, 0, 0]);
-        assert_eq!(px(8 + 7, 8 + 0), [3, 1, 2]);
+        assert_eq!(px(8 + 7, 8), [3, 1, 2]);
         let back = extract_tiles(&atlas, grid, tile, true);
         for (a, b) in back.iter().zip(&tiles) {
             assert_eq!(a.bytes, b.bytes);

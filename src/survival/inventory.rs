@@ -13,7 +13,7 @@ pub fn click_slot(cursor: &mut Option<Stack>, target: &mut Option<Stack>, right:
         (None, None) => {}
         (None, Some(s)) => {
             if right {
-                let take = (s.count + 1) / 2;
+                let take = s.count.div_ceil(2);
                 s.count -= take;
                 *cursor = Some(s.with_count(take));
                 if s.count == 0 {
@@ -302,7 +302,7 @@ impl Inventory {
             return false;
         }
         let (a, b) = (self.slots[slot], self.slots[hot]);
-        let fits = |s: Option<Stack>, to: usize| s.map_or(true, |s| slot_accepts(to, s.id));
+        let fits = |s: Option<Stack>, to: usize| s.is_none_or(|s| slot_accepts(to, s.id));
         if !fits(a, hot) || !fits(b, slot) {
             return false;
         }
@@ -365,7 +365,7 @@ impl Inventory {
             .filter(|&i| {
                 i < INVENTORY_SLOTS
                     && slot_accepts(i, c.id)
-                    && self.slots[i].map_or(true, |s| s.id == c.id && s.count < max)
+                    && self.slots[i].is_none_or(|s| s.id == c.id && s.count < max)
             })
             .collect();
         if valid.is_empty() {

@@ -7,8 +7,6 @@ use std::collections::HashMap;
 
 // ---------------------------------------------------------------- yerdeki esyalar
 const ITEM_HALF: f32 = 0.125;
-#[allow(dead_code)] // varsayilan deger; oyunda tuning.rs kullanilir
-const ITEM_LIFETIME: f32 = 300.0;
 const MAX_ITEMS: usize = 600;
 
 /// Ag esyasi: toplama istegine bu kadar sn cevap gelmezse yeniden istenir
@@ -33,7 +31,7 @@ pub struct DroppedItem {
 /// Ag esyasi icin toplama istegi simdi gonderilmeli mi? (hic istenmedi ya da
 /// son istege PICKUP_RETRY_SECS icinde cevap gelmedi). Evet ise sayac sifirlanir.
 fn pickup_request_due(pending: &mut Option<f32>) -> bool {
-    if pending.map_or(true, |t| t >= PICKUP_RETRY_SECS) {
+    if pending.is_none_or(|t| t >= PICKUP_RETRY_SECS) {
         *pending = Some(0.0);
         true
     } else {

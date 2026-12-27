@@ -43,6 +43,14 @@ pub const DOOR: u8 = 21;
 pub const DOOR_TOP: u8 = 22;
 pub const DOOR_OPEN: u8 = 23;
 pub const DOOR_TOP_OPEN: u8 = 24;
+/// Cayirda yetisen otlar: icinden gecilir, bazen tohum duser
+pub const SHORT_GRASS: u8 = 25;
+pub const TALL_GRASS: u8 = 26;
+/// Capayla surulmus toprak: tohum ekilir
+pub const FARMLAND: u8 = 27;
+/// Ekili bugday, `WHEAT_YOUNG`dan `WHEAT_RIPE`a dort evre (bkz. protocol::Crops)
+pub const WHEAT_YOUNG: u8 = 28;
+pub const WHEAT_RIPE: u8 = 31;
 
 // ---- Esyalar (100 ve ustu): envanterde durur ama yere konamaz
 pub const COAL: u8 = 100;
@@ -65,6 +73,29 @@ pub const IRON_AXE: u8 = 112;
 pub const IRON_SHOVEL: u8 = 113;
 pub const RAW_MUTTON: u8 = 114;
 pub const COOKED_MUTTON: u8 = 115;
+/// Bugday tohumu: tarlaya ekilir
+pub const SEEDS: u8 = 116;
+pub const WHEAT: u8 = 117;
+/// Cimen ve topragi tarla yapar
+pub const WOODEN_HOE: u8 = 118;
+pub const STONE_HOE: u8 = 119;
+pub const IRON_HOE: u8 = 120;
+
+/// Kendiliginden yetisen ot mu (yerine blok konabilir)
+pub fn is_wild_grass(b: u8) -> bool {
+    b == SHORT_GRASS || b == TALL_GRASS
+}
+
+/// Ekili bugday mi (hangi evrede olursa)
+pub fn is_wheat_crop(b: u8) -> bool {
+    (WHEAT_YOUNG..=WHEAT_RIPE).contains(&b)
+}
+
+/// Bitki mi: carpismaz, isigi gecirir, capraz iki yuzle cizilir, altindaki
+/// blok gidince kirilir
+pub fn is_plant(b: u8) -> bool {
+    is_wild_grass(b) || is_wheat_crop(b)
+}
 
 /// Kapi blogu mu (dort hali)
 pub fn is_door(b: u8) -> bool {
@@ -93,7 +124,7 @@ pub fn door_toggled(b: u8) -> u8 {
 }
 
 /// Yaratici modu paletindeki bloklar / esyalar
-pub const HOTBAR: [u8; 35] = [
+pub const HOTBAR: [u8; 40] = [
     GRASS,
     DIRT,
     STONE,
@@ -125,6 +156,11 @@ pub const HOTBAR: [u8; 35] = [
     IRON_PICKAXE,
     IRON_AXE,
     IRON_SHOVEL,
+    WOODEN_HOE,
+    STONE_HOE,
+    IRON_HOE,
+    SEEDS,
+    WHEAT,
     RAW_BEEF,
     COOKED_BEEF,
     RAW_MUTTON,
@@ -159,12 +195,17 @@ pub fn face_color(b: u8, ny: i32, var: f32, shade: f32) -> Color {
         GLASS => (0.78, 0.90, 0.95),
         TORCH => (0.98, 0.78, 0.30),
         DOOR | DOOR_TOP | DOOR_OPEN | DOOR_TOP_OPEN => (0.62, 0.44, 0.22),
+        SHORT_GRASS | TALL_GRASS => (0.36, 0.50, 0.20),
+        FARMLAND => (0.36, 0.24, 0.14),
+        WHEAT_RIPE | WHEAT => (0.86, 0.70, 0.28),
+        WHEAT_YOUNG..WHEAT_RIPE => (0.44, 0.58, 0.22),
+        SEEDS => (0.50, 0.56, 0.22),
         STICK => (0.52, 0.36, 0.18),
         IRON_INGOT => (0.82, 0.82, 0.84),
         COAL => (0.10, 0.10, 0.11),
-        WOODEN_PICKAXE | WOODEN_AXE | WOODEN_SHOVEL => (0.55, 0.38, 0.18),
-        STONE_PICKAXE | STONE_AXE | STONE_SHOVEL => (0.55, 0.38, 0.18),
-        IRON_PICKAXE | IRON_AXE | IRON_SHOVEL => (0.55, 0.38, 0.18),
+        WOODEN_PICKAXE | WOODEN_AXE | WOODEN_SHOVEL | WOODEN_HOE => (0.55, 0.38, 0.18),
+        STONE_PICKAXE | STONE_AXE | STONE_SHOVEL | STONE_HOE => (0.55, 0.38, 0.18),
+        IRON_PICKAXE | IRON_AXE | IRON_SHOVEL | IRON_HOE => (0.55, 0.38, 0.18),
         RAW_BEEF => (0.80, 0.27, 0.30),
         COOKED_BEEF => (0.55, 0.32, 0.18),
         RAW_MUTTON => (0.91, 0.50, 0.50),
@@ -199,6 +240,14 @@ pub fn block_name(b: u8) -> &'static str {
         GLASS => "Cam",
         TORCH => "Meşale",
         DOOR | DOOR_TOP | DOOR_OPEN | DOOR_TOP_OPEN => "Kapı",
+        SHORT_GRASS => "Kısa Ot",
+        TALL_GRASS => "Uzun Ot",
+        FARMLAND => "Tarla",
+        WHEAT | WHEAT_YOUNG..=WHEAT_RIPE => "Buğday",
+        SEEDS => "Buğday Tohumu",
+        WOODEN_HOE => "Tahta Çapa",
+        STONE_HOE => "Taş Çapa",
+        IRON_HOE => "Demir Çapa",
         STICK => "Çubuk",
         IRON_INGOT => "Demir Külçesi",
         STONE_PICKAXE => "Taş Kazma",

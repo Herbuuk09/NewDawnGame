@@ -79,7 +79,7 @@ impl Hunger {
     /// Yorgunluk ekler; her tam 1.0 bir tokluk puani yer. Tokluk 0'da
     /// yorgunluk birikmez (aclik hasari ayrica STARVE_SECS ile gelir).
     pub fn add_exhaustion(&mut self, amount: f32) {
-        if !(amount > 0.0) {
+        if amount.is_nan() || amount <= 0.0 {
             return;
         }
         self.exhaustion += amount;

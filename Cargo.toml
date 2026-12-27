@@ -1,6 +1,6 @@
 [package]
 name = "new_dawn"
-version = "0.25.0-pre-alpha"
+version = "0.26.0-pre-alpha"
 edition = "2021"
 
 [lib]
@@ -43,3 +43,16 @@ lto = false
 codegen-units = 64
 incremental = true
 opt-level = 2
+
+# `cargo clippy --all-targets` uyarisiz olmali: yeni bir uyari gorunur kalsin.
+# Asagidakiler bilerek serbest (oyunun cizim ve dongu kodunda okunurlugu artirmiyor).
+[lints.clippy]
+chunks_exact_to_as_chunks = "allow"
+doc_lazy_continuation = "allow"
+manual_checked_ops = "allow"
+field_reassign_with_default = "allow"
+large_enum_variant = "allow"
+needless_range_loop = "allow"
+new_without_default = "allow"
+too_many_arguments = "allow"
+type_complexity = "allow"

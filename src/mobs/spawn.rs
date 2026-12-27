@@ -4,6 +4,7 @@
 use super::store::{horizontal_d2, ACTIVE_CAP};
 use super::{ai, MobKind, Mobs};
 use crate::world::{World, LAYER};
+use crate::blocks::is_plant;
 use crate::{AIR, CH, GRASS};
 use macroquad::prelude::*;
 use std::f32::consts::TAU;
@@ -19,21 +20,25 @@ const SPAWN_MAX: f32 = 40.0;
 const SPAWN_CLEAR: f32 = 16.0;
 
 /// (x, z) sutununda hayvan dogabilecek cimen blogunun y'si: sutunun en ustteki
-/// blogu CIMEN, ustunde 2 blok hava. Chunk'in blok verisi bellekte degilse
+/// blogu CIMEN, ustunde 2 blok bos (hava ya da ot). Chunk'in blok verisi bellekte degilse
 /// (yuklenmemis / uzak chunk) None: World::get orayi duvar sayar, kullanilmaz.
 pub fn find_spawn_surface(world: &World, x: i32, z: i32) -> Option<i32> {
     let chunk = world.chunks.get(&(x.div_euclid(16), z.div_euclid(16)))?;
     if !chunk.is_full() {
         return None;
     }
+    let open = |y: i32| {
+        let b = world.get(x, y, z);
+        b == AIR || is_plant(b)
+    };
     let top = ((chunk.blocks.len() / LAYER) as i32 - 1).min(CH - 3);
     for y in (1..=top).rev() {
         let b = world.get(x, y, z);
-        if b == AIR {
+        if b == AIR || is_plant(b) {
             continue;
         }
         // Su, yaprak, kum...: burada dogmaz
-        return (b == GRASS && world.get(x, y + 1, z) == AIR && world.get(x, y + 2, z) == AIR).then_some(y);
+        return (b == GRASS && open(y + 1) && open(y + 2)).then_some(y);
     }
     None
 }

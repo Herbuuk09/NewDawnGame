@@ -222,7 +222,7 @@ pub struct Registry {
 }
 
 /// Oyunun kendi bloklari / esyalari (tariflerde bu adlarla anilir)
-pub const VANILLA_NAMES: [(&str, u8); 39] = [
+pub const VANILLA_NAMES: [(&str, u8); 51] = [
     ("grass", GRASS),
     ("stone", STONE),
     ("dirt", DIRT),
@@ -262,12 +262,23 @@ pub const VANILLA_NAMES: [(&str, u8); 39] = [
     ("iron_pickaxe", IRON_PICKAXE),
     ("iron_axe", IRON_AXE),
     ("iron_shovel", IRON_SHOVEL),
+    ("short_grass", SHORT_GRASS),
+    ("tall_grass", TALL_GRASS),
+    ("farmland", FARMLAND),
+    ("wheat_stage0", WHEAT_YOUNG),
+    ("wheat_stage1", WHEAT_YOUNG + 1),
+    ("wheat_stage2", WHEAT_YOUNG + 2),
+    ("wheat_stage3", WHEAT_RIPE),
+    ("seeds", SEEDS),
+    ("wheat", WHEAT),
+    ("wooden_hoe", WOODEN_HOE),
+    ("stone_hoe", STONE_HOE),
+    ("iron_hoe", IRON_HOE),
 ];
 
 /// Atlasta yeri olan oyun bloklari (eski sirasi korunur)
-const VANILLA_ATLAS: [u8; 23] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24];
-
-/// Oyunun kendi tarifleri: bkz. survival::crafting::vanilla_recipes
+const VANILLA_ATLAS: [u8; 30] =
+    [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31];
 
 /// Gecerli mod kaydi. Yeniden yuklemede (`reload`) yenisiyle degistirilir.
 /// Eski kayit bilerek serbest birakilmaz: o an baska bir thread'de (chunk
@@ -449,7 +460,7 @@ impl Registry {
 
         // 2) Bloklara ve esyalara numara ver (tum modlar once; capraz referans icin)
         let mut used: Vec<bool> = vec![false; 256];
-        for (_, id) in &ids {
+        for id in ids.values() {
             used[*id as usize] = true;
         }
         let next_free = |range: std::ops::RangeInclusive<u8>, used: &mut Vec<bool>| {

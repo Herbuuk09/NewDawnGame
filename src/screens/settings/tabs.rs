@@ -18,7 +18,6 @@ use macroquad::prelude::*;
 
 impl SettingsScreen {
     /// Sekme 0: Goruntu
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_display_tab(
         &mut self,
         settings: &mut Settings,
@@ -409,7 +408,7 @@ impl SettingsScreen {
                 format!(
                     "{}: {}",
                     control_names[action],
-                    key_name(binding_key(&settings, action))
+                    key_name(binding_key(settings, action))
                 )
             };
             if button(&label, x, y, cw, 52.0, mouse, clicked) {
@@ -654,7 +653,6 @@ impl SettingsScreen {
     }
 
     /// Sekme 2: Resource Packs
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_packs_tab(
         &mut self,
         packs: &[ResourcePack],

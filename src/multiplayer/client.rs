@@ -150,7 +150,7 @@ impl ClientState {
             Msg::Heartbeat => {}
             Msg::Facing(list) => events.push(NetEvent::Facing(sanitize_facings(list))),
             Msg::Chest { pos, slots } if crate::protocol::valid_block_y(pos.1) => {
-                let slots = crate::protocol::sanitize_chest(slots, |id| crate::survival::known_item(id));
+                let slots = crate::protocol::sanitize_chest(slots, crate::survival::known_item);
                 events.push(NetEvent::Chest { pos, slots });
             }
             Msg::Corpse(c) => events.extend(sanitize_corpse(c, known_item).map(NetEvent::Corpse)),
@@ -173,10 +173,8 @@ impl ClientState {
             // Hayvanlar: bozuk kayitlar atilir, liste kirpilir
             Msg::Mobs(list) => events.push(NetEvent::Mobs(sanitize_mob_snaps(list))),
             // Ses: boyutu / basligi bozuk kare ve kendi sesimiz atilir
-            Msg::Voice { id, seq, data } => {
-                if id != self.id && valid_voice_frame(&data) {
-                    events.push(NetEvent::Voice { id, seq, data });
-                }
+            Msg::Voice { id, seq, data } if id != self.id && valid_voice_frame(&data) => {
+                events.push(NetEvent::Voice { id, seq, data });
             }
             // Istemciye gelmemesi gerekenler (Hello, Died, istekler): yok say
             _ => {}

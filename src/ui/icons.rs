@@ -4,7 +4,7 @@ use crate::theme;
 use crate::world::face_color;
 use crate::{
     BED, CHEST, COAL, COAL_BLOCK, COAL_ORE, COBBLESTONE, COOKED_BEEF, COOKED_MUTTON, CRAFTING_TABLE, DOOR, FURNACE, GLASS, IRON_INGOT,
-    IRON_ORE, RAW_BEEF, RAW_MUTTON, STICK, TORCH, WOODEN_AXE, WOODEN_PICKAXE, WOODEN_SHOVEL,
+    IRON_ORE, RAW_BEEF, RAW_MUTTON, SEEDS, STICK, TORCH, WHEAT, WOODEN_AXE, WOODEN_PICKAXE, WOODEN_SHOVEL,
 };
 use macroquad::prelude::*;
 
@@ -123,7 +123,7 @@ pub fn item_icon_name(id: u8) -> Option<String> {
         RAW_BEEF => return Some("raw_meat".into()),
         COOKED_BEEF => return Some("cooked_meat".into()),
         // Diger oyun esyalari: VANILLA_NAMES'teki adlari (iron_ingot, stone_axe...)
-        100..=crate::protocol::ITEM_LAST => {
+        _ if (100..=crate::protocol::ITEM_LAST).contains(&id) => {
             return crate::mods::VANILLA_NAMES.iter().find(|(_, v)| *v == id).map(|(n, _)| n.to_string());
         }
         _ => {}
@@ -212,11 +212,39 @@ pub fn draw_item_glyph(id: u8, x: f32, y: f32, size: f32) {
                     cell(5.0, 3.0, 2.0, 1.0, head);
                     cell(7.0, 0.0, 1.0, 3.0, edge);
                 }
+                Some(crate::survival::ToolKind::Hoe) => {
+                    // Capa: sapin ucundan geriye uzanan ince agiz
+                    cell(3.0, 0.0, 4.0, 1.0, head);
+                    cell(6.0, 1.0, 1.0, 1.0, head);
+                    cell(2.0, 0.0, 1.0, 2.0, edge);
+                }
                 _ => {
                     // Kurek: sapin ucunda yassi agiz
                     cell(5.0, 0.0, 3.0, 3.0, head);
                     cell(6.0, 0.0, 2.0, 1.0, edge);
                 }
+            }
+        }
+        SEEDS => {
+            let (light, dark) = (Color::new(0.62, 0.68, 0.28, 1.0), Color::new(0.38, 0.44, 0.16, 1.0));
+            for (cx, cy) in [(2.0, 1.0), (5.0, 2.0), (1.0, 4.0), (3.5, 4.0), (6.0, 5.0), (2.5, 6.5)] {
+                cell(cx, cy, 1.0, 1.5, dark);
+                cell(cx, cy, 1.0, 0.7, light);
+            }
+        }
+        WHEAT => {
+            let (stem, grain, light) = (
+                Color::new(0.70, 0.55, 0.20, 1.0),
+                Color::new(0.86, 0.70, 0.28, 1.0),
+                Color::new(0.97, 0.86, 0.48, 1.0),
+            );
+            // Sap sol alttan, basak sag ustte
+            for i in 0..4 {
+                cell(1.0 + i as f32, 6.5 - i as f32, 1.0, 1.0, stem);
+            }
+            for (cx, cy) in [(4.0, 2.0), (5.0, 3.0), (5.0, 1.0), (6.0, 2.0), (6.0, 0.0)] {
+                cell(cx, cy, 1.0, 1.0, grain);
+                cell(cx, cy, 0.5, 0.5, light);
             }
         }
         STICK => {

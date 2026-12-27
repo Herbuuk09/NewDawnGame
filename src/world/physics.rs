@@ -9,9 +9,9 @@ pub fn cell_of(p: Vec3) -> Cell {
     )
 }
 
-/// Carpisan blok mu (mesale ve acik kapidan gecilir)
+/// Carpisan blok mu (mesale, acik kapi ve bitkilerden gecilir)
 pub fn is_solid(b: u8) -> bool {
-    b != AIR && b != WATER && b != TORCH && b != DOOR_OPEN && b != DOOR_TOP_OPEN
+    b != AIR && b != WATER && b != TORCH && b != DOOR_OPEN && b != DOOR_TOP_OPEN && !is_plant(b)
 }
 
 /// Nisan alinabilen (kirilabilen / kullanilabilen) blok mu
@@ -121,6 +121,9 @@ pub fn door_box(b: u8, facing: u8) -> (Vec3, Vec3) {
     (n * (0.5 - thick / 2.0), Vec3::ONE - n.abs() * (1.0 - thick))
 }
 
+/// Uzun otun boyu: kendi hucresinden tasar (bkz. raycast)
+const TALL_GRASS_HEIGHT: f32 = 1.6;
+
 /// Blogun nisan alinan ve cercevelenen (merkez, boy) kutusu, blok merkezine gore
 pub fn block_box(world: &World, c: Cell) -> (Vec3, Vec3) {
     let b = world.get(c.0, c.1, c.2);
@@ -129,6 +132,14 @@ pub fn block_box(world: &World, c: Cell) -> (Vec3, Vec3) {
             None => (vec3(0.0, -0.13, 0.0), vec3(0.18, 0.74, 0.18)),
             Some(n) => (n * 0.29 + vec3(0.0, 0.11, 0.0), Vec3::splat(0.18) + n.abs() * 0.24 + Vec3::Y * 0.52),
         };
+    }
+    if is_plant(b) {
+        let height = match b {
+            SHORT_GRASS => 0.6,
+            TALL_GRASS => TALL_GRASS_HEIGHT,
+            _ => 0.3 + 0.2 * (b - WHEAT_YOUNG) as f32,
+        };
+        return (vec3(0.0, height * 0.5 - 0.5, 0.0), vec3(0.8, height, 0.8));
     }
     if is_door(b) {
         return door_box(b, world.facing_of(c.0, c.1, c.2));
@@ -198,6 +209,11 @@ pub fn raycast(world: &World, eye: Vec3, dir: Vec3) -> Option<(Cell, Cell)> {
     while t <= REACH {
         if is_targetable(world.get(cell.0, cell.1, cell.2)) && hits_box(world, cell, eye, dir) {
             return Some((cell, prev));
+        }
+        // Uzun otun tasan ucuna da nisan alinir
+        let below = (cell.0, cell.1 - 1, cell.2);
+        if world.get(below.0, below.1, below.2) == TALL_GRASS && hits_box(world, below, eye, dir) {
+            return Some((below, cell));
         }
         prev = cell;
         if t_max.x < t_max.y && t_max.x < t_max.z {

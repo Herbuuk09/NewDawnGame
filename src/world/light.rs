@@ -55,6 +55,7 @@ pub fn emission(block: u8) -> u8 {
 pub fn opacity(b: u8) -> Option<u8> {
     match b {
         AIR | GLASS | TORCH | DOOR | DOOR_TOP | DOOR_OPEN | DOOR_TOP_OPEN => Some(0),
+        _ if is_plant(b) => Some(0),
         LEAVES | WATER => Some(1),
         _ => None,
     }

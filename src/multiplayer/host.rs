@@ -288,7 +288,7 @@ impl HostState {
                     && self
                         .positions
                         .get(&sender)
-                        .map_or(false, |p| within_reach(*p, x, y, z));
+                        .is_some_and(|p| within_reach(*p, x, y, z));
                 if ok {
                     self.local_events.push(NetEvent::Block { x, y, z, id });
                     self.broadcast_reliable(Some(sender), &Msg::Block { x, y, z, id });
@@ -301,7 +301,7 @@ impl HostState {
                 if !crate::protocol::valid_block_y(pos.1) || !within_reach(p, pos.0, pos.1, pos.2) {
                     return;
                 }
-                let slots = crate::protocol::sanitize_chest(slots, |id| crate::survival::known_item(id));
+                let slots = crate::protocol::sanitize_chest(slots, crate::survival::known_item);
                 self.local_events.push(NetEvent::Chest { pos, slots: slots.clone() });
                 self.broadcast_reliable(Some(sender), &Msg::Chest { pos, slots });
             }

@@ -206,11 +206,11 @@ fn sample() -> Snapshot {
             } else {
                 0
             };
-        return Snapshot {
+        Snapshot {
             process_ram_mb,
             physical_memory_percent,
             gpu_percent: gpu_usage(),
-        };
+        }
     }
 
     #[cfg(not(windows))]

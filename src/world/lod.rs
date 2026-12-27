@@ -6,7 +6,7 @@ use super::jobs::RegionJob;
 /// Yuzey blogunun altindaki katman (gen_chunk_data ile ayni kural)
 fn lod_sub_block(surface: u8) -> u8 {
     match surface {
-        GRASS | DIRT => DIRT,
+        GRASS | DIRT | FARMLAND => DIRT,
         SAND => SAND,
         _ => STONE,
     }
@@ -207,7 +207,8 @@ fn lod_parts(
         if let Some(blocks) = blocks {
             if (0..16).contains(&x) && (0..16).contains(&z) {
                 let mut top_y = scan_top;
-                while top_y > 0 && matches!(blocks[idx(x, top_y, z)], AIR | WOOD | LEAVES) {
+                let skipped = |b: u8| matches!(b, AIR | WOOD | LEAVES) || is_plant(b);
+                while top_y > 0 && skipped(blocks[idx(x, top_y, z)]) {
                     top_y -= 1;
                 }
                 return (top_y, blocks[idx(x, top_y, z)]);
@@ -249,7 +250,7 @@ fn lod_parts(
                     let edge = &edge_buf[..si as usize];
                     let inside = edge.iter().all(|(ex, ez)| (0..16).contains(ex) && (0..16).contains(ez));
                     // Komsu chunk ayni bolgede mi (ayni adimla cizilir)
-                    let same_region = region.map_or(false, |rk| {
+                    let same_region = region.is_some_and(|rk| {
                         let (ex, ez) = edge[0];
                         region_contains(rk, cx + ex.div_euclid(16), cz + ez.div_euclid(16))
                     });
