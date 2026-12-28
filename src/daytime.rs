@@ -2,8 +2,8 @@
 //!
 //! - Bir gun 20 saattir; her saat 60 dakika. Gun Safak'ta (00:00) baslar.
 //! - 00:00 - 10:00 gunduz, 10:00 - 20:00 gece.
-//! - Gercek zamanda bir gun 40 dakika surer: 20 dakika gunduz, 20 dakika gece.
-//!   Yani bir oyun saati = 2 gercek dakika, bir oyun dakikasi = 2 gercek saniye.
+//! - Gercek zamanda bir gun 30 dakika surer: 15 dakika gunduz, 15 dakika gece.
+//!   Yani bir oyun saati = 1,5 gercek dakika, bir oyun dakikasi = 1,5 gercek saniye.
 //! - Gunler sayilir: "Gun 1", "Gun 2", ...
 //!
 //! Gunun evreleri:
@@ -23,7 +23,7 @@ pub const NIGHT_HOUR: f32 = 11.0;
 
 /// Zamani ilerletir; gun donerse gun sayaci artar
 pub fn advance(hour: &mut f32, day: &mut u32, dt: f32) {
-    // Gun suresi oyun degerlerinden (varsayilan 40 dk)
+    // Gun suresi oyun degerlerinden (varsayilan 30 dk)
     let day_secs = crate::tuning::get().day_minutes.max(1.0) * 60.0;
     *hour += dt * HOURS_PER_DAY / day_secs;
     while *hour >= HOURS_PER_DAY {
@@ -275,20 +275,22 @@ mod tests {
     }
 
     #[test]
-    fn twenty_minutes_day_twenty_night() {
+    fn fifteen_minutes_day_fifteen_night() {
         let (mut h, mut d) = (0.0f32, 1u32);
-        // 20 gercek dakika = 10 oyun saati = gunduzun tamami
-        advance(&mut h, &mut d, 20.0 * 60.0);
+        // 15 gercek dakika = 10 oyun saati = gunduzun tamami
+        advance(&mut h, &mut d, 15.0 * 60.0);
         assert!((h - NIGHT_START).abs() < 0.001 && d == 1);
         assert!(!is_day(h));
-        // 20 dakika daha: yeni gun, safak
-        advance(&mut h, &mut d, 20.0 * 60.0);
+        // 15 dakika daha: yeni gun, safak
+        advance(&mut h, &mut d, 15.0 * 60.0);
         assert!(h < 0.001 || h > 19.999);
         assert_eq!(d, 2);
-        // Bir oyun dakikasi = 2 gercek saniye
+        // Bir oyun dakikasi = 1,5 gercek saniye
         let (mut h2, mut d2) = (0.0f32, 1u32);
-        advance(&mut h2, &mut d2, 2.0);
+        advance(&mut h2, &mut d2, 1.5);
         assert_eq!(clock_text(h2), "00:01");
+        // Dedicated sunucunun saati ayni hizda
+        assert_eq!(crate::tuning::Tuning::default().day_minutes * 60.0, crate::protocol::CLOCK_DAY_SECS);
         assert_eq!(clock_text(19.99), "19:59");
         assert_eq!(daylight(5.0), 1.0);
         assert_eq!(daylight(15.0), 0.0);

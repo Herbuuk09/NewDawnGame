@@ -76,7 +76,7 @@ tuning_fields! {
     /// Acikma hizi carpani
     hunger_rate = 1.0, "Acıkma hızı", "Açlık çubuğunun azalma hızı (0 = hiç acıkmaz).", 0.0, 10.0, 0.1;
     /// Bir oyun gununun gercek suresi (dakika)
-    day_minutes = 40.0, "Gün süresi", "Bir oyun gününün (gece dahil) gerçek süresi (dakika).", 1.0, 600.0, 1.0;
+    day_minutes = 30.0, "Gün süresi", "Bir oyun gününün (gece dahil) gerçek süresi (dakika).", 1.0, 600.0, 1.0;
     /// Hayvan hizi carpani
     mob_speed = 1.0, "Hayvan hızı", "Hayvanların yürüme ve kaçma hızı çarpanı.", 0.1, 5.0, 0.05;
     /// Hayvan cani carpani

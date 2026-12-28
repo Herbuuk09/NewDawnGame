@@ -305,7 +305,7 @@ pub fn validate_death_drop(
 /// Cesedin yuva sayisi: butun envanter + eldeki yigin sigar (10 x 4)
 pub const CORPSE_SLOT_COUNT: usize = 40;
 /// Ceset bu kadar sn sonra iskelet olur (bir oyun gunu, dunya acikken)
-pub const CORPSE_SKELETON_SECS: f32 = 2400.0;
+pub const CORPSE_SKELETON_SECS: f32 = CLOCK_DAY_SECS;
 /// Iskelet bu yasta tozlasip yok olur, icinde kalan esyalar da (iskelet
 /// oldugundan bir oyun gunu sonra)
 pub const CORPSE_GONE_SECS: f32 = CORPSE_SKELETON_SECS * 2.0;
@@ -551,8 +551,10 @@ pub fn sanitize_facings(list: Vec<(i32, i32, i32, u8)>) -> Vec<(i32, i32, i32, u
 
 /// Bir oyun gunu kac saat (oyundaki daytime::HOURS_PER_DAY ile ayni)
 pub const CLOCK_HOURS_PER_DAY: f32 = 20.0;
-/// Gercek bir saniyede ilerleyen oyun saati (bir gun 40 dakika)
-pub const CLOCK_HOURS_PER_SECOND: f32 = CLOCK_HOURS_PER_DAY / 2400.0;
+/// Bir oyun gunu kac gercek saniye: 15 dakika gunduz, 15 dakika gece
+pub const CLOCK_DAY_SECS: f32 = 1800.0;
+/// Gercek bir saniyede ilerleyen oyun saati
+pub const CLOCK_HOURS_PER_SECOND: f32 = CLOCK_HOURS_PER_DAY / CLOCK_DAY_SECS;
 /// Sunucu saatini bu aralikla (ms) herkese yollar
 pub const TIME_SYNC_INTERVAL_MS: u64 = 1000;
 
