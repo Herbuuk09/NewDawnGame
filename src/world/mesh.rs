@@ -112,7 +112,7 @@ impl MeshBuilder {
         }
     }
     /// Isikli dortgen; `light` her kosenin isigi (bkz. CornerLight)
-    fn quad_uv_lit(&mut self, p: [[f32; 3]; 4], uv: [[f32; 2]; 4], c: Color, light: CornerLight) {
+    pub(super) fn quad_uv_lit(&mut self, p: [[f32; 3]; 4], uv: [[f32; 2]; 4], c: Color, light: CornerLight) {
         let shade = (c.r * 255.0).round().clamp(0.0, 255.0) as u8;
         // Dortgen 0-2 kosegeninden iki ucgene bolunur: isigi birbirine yakin
         // olan koseler birlessin (yoksa kosede kirik gorunur)
@@ -173,7 +173,7 @@ const MAX_MERGE: usize = 64;
 /// Dortgen koselerinin isigi [gokyuzu, blok], her biri 0..60 (seviye x 4:
 /// koseye degen en cok dort hucrenin ortalamasi). Maskede sira:
 /// (u0, v0), (u0, v1), (u1, v1), (u1, v0).
-type CornerLight = [[u8; 2]; 4];
+pub(super) type CornerLight = [[u8; 2]; 4];
 
 /// Birlestirilen yuz: ayni blok, ayni kose isiklari
 #[derive(Clone, Copy, PartialEq)]
@@ -258,7 +258,7 @@ impl Volume<'_> {
 /// normal arazi ~64 katman isler.
 #[cfg(test)]
 pub fn build_full_mesh(vol: &[u8], cx: i32, cz: i32, max_y: i32) -> MeshOutput {
-    build_full_mesh_facing(vol, cx, cz, max_y, &Facings::default())
+    build_full_mesh_facing(vol, cx, cz, max_y, &Facings::default(), 1.into())
 }
 
 /// Yonlu bloklar: chunk icindeki (x, y, z) -> donme (0..4, bkz. facing_tex_dir).
@@ -304,7 +304,7 @@ pub(super) fn branch_quads(at: Vec3, b: u8, light: [u8; 2], mut add: impl FnMut(
     MeshBuilder::stick(at + rise * 0.28, rise * 0.32, across * 0.09, side * 0.125, |_, q| add(PLANT_DIR, q), shade, light);
 }
 
-pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: &Facings) -> MeshOutput {
+pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: &Facings, terrain: Terrain) -> MeshOutput {
     let v = Volume(vol);
     let rotated = |x: i32, y: i32, z: i32| !facing.is_empty() && facing.contains_key(&(x, y, z));
     let max_y = max_y.min(v.height() - 1).clamp(0, CH - 1);
@@ -460,6 +460,8 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
             });
         }
     }
+
+    super::steps::add_steps(|x, y, z| v.get(x, y, z), |(x, y, z)| corners([x, y, z], 0, 2), (cx, cz), terrain, &mut builders);
 
     // Su yuzeyleri (ayri, seffaf cizilir). Blok basina bir dortgen: dalga
     // kose noktalarini oynatir (render.rs CHUNK_VERTEX), birlestirilmez.

@@ -1,6 +1,6 @@
 // Yere dusen esyalar: fizik, toplama ve cizim.
 use super::{is_tool_or_item, Inventory, Stack};
-use crate::world::{cell_of, is_solid, World};
+use crate::world::{cell_of, is_solid, solid_top, World};
 use crate::WOODEN_PICKAXE;
 use macroquad::prelude::*;
 use std::collections::HashMap;
@@ -216,9 +216,8 @@ impl DroppedItems {
             }
 
             // Blogun icinde kaldiysa (ustune blok kondu) yukari it
-            let inside = cell_of(item.pos);
-            if is_solid(world.get(inside.0, inside.1, inside.2)) {
-                item.pos.y = inside.1 as f32 + 0.5 + ITEM_HALF + 0.01;
+            if let Some(top) = solid_top(world, item.pos) {
+                item.pos.y = top + ITEM_HALF + 0.01;
                 item.vel = Vec3::ZERO;
             }
             // Suyun kaldirma kuvveti: batan pay kadar iter; SUBMERGED'de
@@ -261,8 +260,7 @@ impl DroppedItems {
             for axis in [0usize, 2] {
                 let mut np = item.pos;
                 np[axis] += item.vel[axis] * dt;
-                let c = cell_of(np);
-                if is_solid(world.get(c.0, c.1, c.2)) {
+                if solid_top(world, np).is_some() {
                     item.vel[axis] = 0.0;
                 } else {
                     item.pos = np;
@@ -271,9 +269,9 @@ impl DroppedItems {
             // Y
             let mut np = item.pos;
             np.y += item.vel.y * dt;
-            let below = cell_of(np - vec3(0.0, ITEM_HALF, 0.0));
-            if item.vel.y < 0.0 && is_solid(world.get(below.0, below.1, below.2)) {
-                item.pos.y = below.1 as f32 + 0.5 + ITEM_HALF;
+            let floor = solid_top(world, np - vec3(0.0, ITEM_HALF, 0.0)).filter(|_| item.vel.y < 0.0);
+            if let Some(top) = floor {
+                item.pos.y = top + ITEM_HALF;
                 item.vel = Vec3::ZERO; // yere degince kaymaz
             } else if item.afloat && item.vel.y > 0.0 && {
                 let above = cell_of(np + vec3(0.0, ITEM_HALF, 0.0));

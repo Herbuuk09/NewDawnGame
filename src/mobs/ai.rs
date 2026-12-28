@@ -1,7 +1,7 @@
 //! Hayvan yapay zekasi (dur / dolas / kac) ve fizik (yercekimi, blok
 //! carpismasi, 1 blokluk basamaga ziplama, suda yuzme).
 use super::{AiState, Mob, MobKind};
-use crate::world::{cell_of, is_solid, World};
+use crate::world::{cell_of, is_solid, solid_top, World};
 use crate::WATER;
 use macroquad::prelude::*;
 use std::f32::consts::{PI, TAU};
@@ -11,6 +11,8 @@ const GRAVITY: f32 = 24.0;
 const MAX_FALL: f32 = 30.0;
 /// 1 blokluk basamaga ziplama hizi (~1.17 blok yukselir)
 const JUMP_SPEED: f32 = 7.5;
+/// Yarim blokluk arazi basamagina kucuk sicrama
+const HOP_SPEED: f32 = 5.4;
 /// Kacarken kosma hizi (blok / sn)
 const FLEE_SPEED: f32 = 3.0;
 /// Bu kadar bloktan derin dusus olan yere yurumez
@@ -43,8 +45,7 @@ pub fn collides(world: &World, pos: Vec3, kind: MobKind) -> bool {
     for dx in [-hw, hw] {
         for dz in [-hw, hw] {
             for dy in [FEET_EPS, h * 0.5, h] {
-                let c = cell_of(vec3(pos.x + dx, pos.y + dy, pos.z + dz));
-                if is_solid(world.get(c.0, c.1, c.2)) {
+                if solid_top(world, vec3(pos.x + dx, pos.y + dy, pos.z + dz)).is_some() {
                     return true;
                 }
             }
@@ -63,8 +64,7 @@ pub fn body_hits(world: &World, pos: Vec3, yaw: f32, kind: MobKind) -> usize {
         for side in [-half, 0.0, half] {
             for y in [low, high] {
                 let p = pos + vec3(cos * ahead - sin * side, y, sin * ahead + cos * side);
-                let c = cell_of(p);
-                hits += is_solid(world.get(c.0, c.1, c.2)) as usize;
+                hits += solid_top(world, p).is_some() as usize;
             }
         }
     }
@@ -203,11 +203,14 @@ pub fn step(m: &mut Mob, world: &World, dt: f32, r: [f32; 3]) {
     }
     let before = m.pos;
     let blocked = physics(m, world, dt);
-    // Basamak: yururken onune 1 blok cikinca zipla (ustu bossa)
+    // Basamak: yururken onune yarim ya da 1 blok cikinca zipla (ustu bossa)
     if blocked && m.on_ground && m.alive() && walk != Vec2::ZERO {
-        let up = m.pos + vec3(0.0, 1.05, 0.0);
-        if !collides(world, up, m.kind) && !collides(world, up + vec3(dir.x, 0.0, dir.y) * 0.3, m.kind) {
-            m.vel.y = JUMP_SPEED;
+        let free = |rise: f32| {
+            let up = m.pos + vec3(0.0, rise, 0.0);
+            !collides(world, up, m.kind) && !collides(world, up + vec3(dir.x, 0.0, dir.y) * 0.3, m.kind)
+        };
+        if let Some((_, speed)) = [(0.55, HOP_SPEED), (1.05, JUMP_SPEED)].into_iter().find(|j| free(j.0)) {
+            m.vel.y = speed;
         }
     }
     if water && blocked && walk != Vec2::ZERO {
@@ -246,9 +249,8 @@ fn physics(m: &mut Mob, world: &World, dt: f32) -> bool {
             continue;
         }
         if m.vel.y < 0.0 {
-            // Zemine otur: ayak, girdigi blogun tam ustune
-            let cy = (p.y + FEET_EPS + 0.5).floor();
-            let snapped = vec3(p.x, cy + 0.5, p.z);
+            // Zemine otur: ayak, girdigi blogun ya da basamagin tam ustune
+            let snapped = vec3(p.x, ((p.y + FEET_EPS) * 2.0).floor() * 0.5 + 0.5, p.z);
             if !collides(world, snapped, m.kind) {
                 m.pos = snapped;
             }

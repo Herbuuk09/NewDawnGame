@@ -112,7 +112,7 @@ pub fn mesh_full_sync(
     };
     let max_y = world.chunks[&(cx, cz)].max_y;
     let facing = world.chunk_facings(cx, cz);
-    let geometry = pack_geometry(build_full_mesh_facing(&vol, cx, cz, max_y, &facing));
+    let geometry = pack_geometry(build_full_mesh_facing(&vol, cx, cz, max_y, &facing, world.terrain()));
     world.install_mesh(cx, cz, geometry, 0);
     true
 }
@@ -219,7 +219,7 @@ pub(super) fn run_job(job: Job) -> JobResult {
         }
         Job::Mesh(job) => {
             let (output, bounds) = match (&job.source, job.lod) {
-                (MeshSource::Padded(vol, facing), 0) => (build_full_mesh_facing(vol, job.cx, job.cz, job.max_y, facing), None),
+                (MeshSource::Padded(vol, facing), 0) => (build_full_mesh_facing(vol, job.cx, job.cz, job.max_y, facing, job.terrain), None),
                 (source, lod) => {
                     let blocks = match source {
                         MeshSource::Blocks(b) => Some(b.as_slice()),

@@ -34,7 +34,38 @@ fn collides_at(world: &World, feet: Vec3, height: f32) -> bool {
     box_hits(world, feet + vec3(-0.3, 0.05, -0.3), feet + vec3(0.3, height, 0.3))
 }
 
-/// Kutu kati bir bloga ya da ince bir dala giriyor mu
+/// Hucredeki arazi basamaginin ceyrekleri (bkz. steps::mask)
+fn steps_in(world: &World, c: Cell) -> u8 {
+    if !super::steps::grows_at(c.0, c.2, world.seed) {
+        return 0;
+    }
+    super::steps::mask(|x, y, z| world.get(x, y, z), |x, z| terrain_height(x, z, world.terrain()), c)
+}
+
+/// Nokta kati bir seyin icindeyse onun ustu: blokta blogun, arazi basamaginda
+/// basamagin ust yuzu
+pub fn solid_top(world: &World, p: Vec3) -> Option<f32> {
+    let c = cell_of(p);
+    if is_solid(world.get(c.0, c.1, c.2)) {
+        return Some(c.1 as f32 + 0.5);
+    }
+    let top = c.1 as f32 - 0.5 + super::steps::HEIGHT;
+    let quarter = (p.x >= c.0 as f32) as u8 + 2 * (p.z >= c.2 as f32) as u8;
+    (p.y < top && steps_in(world, c) >> quarter & 1 == 1).then_some(top)
+}
+
+/// Kutu hucredeki arazi basamagina giriyor mu
+fn hits_step(world: &World, c: Cell, lo: Vec3, hi: Vec3) -> bool {
+    if lo.y >= c.1 as f32 - 0.5 + super::steps::HEIGHT {
+        return false;
+    }
+    let (x, z) = (c.0 as f32, c.2 as f32);
+    let half = |i: i32, at: f32, lo: f32, hi: f32| if i == 0 { lo < at } else { hi > at };
+    let mask = steps_in(world, c);
+    (0..4).any(|i| mask >> i & 1 == 1 && half(i & 1, x, lo.x, hi.x) && half(i >> 1, z, lo.z, hi.z))
+}
+
+/// Kutu kati bir bloga, arazi basamagina ya da ince bir dala giriyor mu
 fn box_hits(world: &World, lo: Vec3, hi: Vec3) -> bool {
     let (a, b) = (cell_of(lo), cell_of(hi));
     (a.1..=b.1).any(|y| {
@@ -47,6 +78,7 @@ fn box_hits(world: &World, lo: Vec3, hi: Vec3) -> bool {
                         let at = vec3(x as f32, y as f32, z as f32);
                         lo.cmplt(at + half).all() && hi.cmpgt(at - half).all()
                     }
+                    || hits_step(world, (x, y, z), lo, hi)
             })
         })
     })

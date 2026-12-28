@@ -1,6 +1,6 @@
 //! Blok kirilinca sacilan kucuk parcaciklar (Ayarlar > Detay > Parcaciklar).
 use super::blocks::face_color;
-use super::world::{cell_of, is_solid, World};
+use super::world::{solid_top, World};
 use macroquad::prelude::*;
 
 /// Ayni anda en fazla parcacik (eski olanlar atilir)
@@ -90,8 +90,7 @@ impl Particles {
             p.age += dt;
             p.vel.y -= 18.0 * dt;
             let next = p.pos + p.vel * dt;
-            let c = cell_of(next);
-            if is_solid(world.get(c.0, c.1, c.2)) {
+            if solid_top(world, next).is_some() {
                 // Zemine degince sekmeden dur
                 p.vel = Vec3::ZERO;
             } else {

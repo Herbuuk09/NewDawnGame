@@ -9,6 +9,7 @@
 //!   dikey:  ziplama 0.42; her tik (hiz - 0.08) * 0.98  (~1.25 blok yukseklik);
 //!           dusus cikistan agirdir, inis hizi keser ve kisa bir an bekletir
 //!   kosarak ziplama ileri 0.2 itis verir
+//!   yarim blokluk basamak ziplamadan cikilir ve inilir
 //! Kamera iki tik arasini yumusakca ara degerler: goruntu 20 FPS'e dusmez.
 use super::settings::Settings;
 use super::survival::fall_damage;
@@ -64,6 +65,10 @@ const LAND_KEEP: f32 = 0.78;
 const LAND_DIP_SECS: f32 = 0.34;
 /// Ziplama tusuna inmeden hemen once basildiysa hatirlanir (sn)
 const JUMP_MEMORY: f32 = 0.2;
+/// Ziplamadan cikilan / inilen yukseklik (bkz. world::steps)
+const STAIR: f32 = 0.5;
+/// Basamakta goruntunun oyuncuya yetisme hizi (1/sn)
+const STAIR_CATCH_UP: f32 = 14.0;
 
 /// Carpisma kutusunun yari genisligi (world::collides ile ayni)
 pub const HALF_W: f32 = 0.3;
@@ -190,6 +195,8 @@ pub struct Player {
     jump_wish: f32,
     /// Inis: kameranin cokmesi (blok) ve inisten beri gecen sure (sn)
     dip: (f32, f32),
+    /// Basamakta bir tikte alinan yuksekligin henuz gosterilmeyen kismi
+    stair: f32,
 }
 
 impl Player {
@@ -215,6 +222,7 @@ impl Player {
             rest: 0,
             jump_wish: 0.0,
             dip: (0.0, 0.0),
+            stair: 0.0,
         }
     }
 
@@ -228,6 +236,7 @@ impl Player {
         self.sprinting = false;
         self.hit_wall = false;
         self.prone = false;
+        self.stair = 0.0;
     }
 
     /// Yeni dunyaya giris: konum, bakis ve hareket durumu sifirlanir
@@ -254,7 +263,7 @@ impl Player {
     /// Cizim icin konum: iki fizik tiki arasinda yumusak ara deger
     pub fn render_pos(&self) -> Vec3 {
         let t = (self.tick_time / TICK).clamp(0.0, 1.0);
-        self.prev_pos.lerp(self.pos, t)
+        self.prev_pos.lerp(self.pos, t) - Vec3::Y * self.stair
     }
 
     pub fn eye(&self) -> Vec3 {
@@ -339,6 +348,7 @@ impl Player {
             self.sprinting = true;
         }
 
+        self.stair *= (-STAIR_CATCH_UP * dt).exp();
         // Cok yavas karede (takilma) en fazla 5 tik: oyuncu isinlanmasin
         self.tick_time = (self.tick_time + dt).min(TICK * 5.0);
         while self.tick_time >= TICK {
@@ -369,6 +379,38 @@ impl Player {
 
     pub fn collides_now(&self, world: &World) -> bool {
         self.blocked(world, self.pos)
+    }
+
+    /// Ayagi basamagin yuksekligine getirir; goruntu yumusakca yetisir
+    fn stand_at(&mut self, y: f32) {
+        self.stair += y - self.pos.y;
+        self.prev_pos.y = y;
+        self.pos.y = y;
+    }
+
+    /// Yerdeyken `to`ya giden yolu kapatan yarim blokluk basamaga cikar
+    fn step_up(&mut self, world: &World, to: Vec3) -> bool {
+        let y = ((self.pos.y + 0.01) / STAIR).floor() * STAIR + STAIR;
+        let free = self.on_ground
+            && !self.flying
+            && !self.blocked(world, vec3(self.pos.x, y, self.pos.z))
+            && !self.blocked(world, vec3(to.x, y, to.z));
+        if free {
+            self.stand_at(y);
+            (self.pos.x, self.pos.z) = (to.x, to.z);
+        }
+        free
+    }
+
+    /// Yururken ayagin altindan yarim blok inen zemine iner (dusmez)
+    fn step_down(&mut self, world: &World) -> bool {
+        let y = ((self.pos.y - 0.01) / STAIR).floor() * STAIR;
+        let down = |y: f32| vec3(self.pos.x, y, self.pos.z);
+        let found = !self.blocked(world, down(y)) && self.blocked(world, down(y - 0.06));
+        if found {
+            self.stand_at(y);
+        }
+        found
     }
 
     /// Surunme `prone` iken surer. Kalkmak istenince ustu kapaliysa acik yere
@@ -456,7 +498,7 @@ impl Player {
         let mut blocked = false;
         let mut np = self.pos;
         np.x += self.vel.x;
-        if self.blocked(world, np) {
+        if self.blocked(world, np) && !self.step_up(world, np) {
             blocked = true;
             // Duvara kadar ilerle (eskiden bu tikteki hareket tamamen iptal
             // oluyordu: oyuncu duvardan 0.3 bloga kadar uzakta duruyordu)
@@ -473,7 +515,7 @@ impl Player {
         }
         np = self.pos;
         np.z += self.vel.z;
-        if self.blocked(world, np) {
+        if self.blocked(world, np) && !self.step_up(world, np) {
             blocked = true;
             let wall = contact(self.pos.z, self.vel.z).map(|z| vec3(self.pos.x, self.pos.y, z)).filter(|&at| !self.blocked(world, at));
             let at = wall.unwrap_or_else(|| slide(self.pos, np, |p| self.blocked(world, p)));
@@ -514,20 +556,20 @@ impl Player {
         let mut landed = false;
         if self.blocked(world, np) {
             if self.vel.y < 0.0 {
-                // Zemine tam otur (bloklar tam sayi koordinata ortali: ust yuzey =
-                // hucre + 0.5). Ayak tam yuzeyde: eskiden 0.049 blok gomuluyordu
+                // Zemine tam otur (ust yuzey: blokta hucre + 0.5, arazi
+                // basamaginda hucre + 0). Ayak tam yuzeyde: eskiden 0.049 blok gomuluyordu
                 // (model zemine batiyor, dusme mesafesi 0.049 fazla olcuyordu).
                 // collides ayaktan 0.05 yukaridan baktigi icin yuzey kendi hucresi sayilmaz.
                 // Hizli duseste (tikte 3.9 bloga kadar) zemin birkac blok asagida
                 // olabilir: pos ile np arasindaki en alcak bos yuzeye in. Eskiden
                 // yalnizca np'nin hucresine bakiliyordu; o doluysa oyuncu havada
                 // "yere degmis" sayiliyor, dusme hasari eksik olculuyordu.
-                let mut surface = (self.pos.y - 0.45).floor() + 0.5;
+                let mut surface = ((self.pos.y + 0.05) / STAIR).floor() * STAIR;
                 while surface >= np.y - 0.001
                     && !self.blocked(world, vec3(self.pos.x, surface, self.pos.z))
                 {
                     self.pos.y = surface;
-                    surface -= 1.0;
+                    surface -= STAIR;
                 }
                 if let Some(top) = branch_floor(world, self.pos, self.pos.y - np.y) {
                     self.pos.y = top;
@@ -538,6 +580,8 @@ impl Player {
                 }
             }
             self.on_ground = self.vel.y < 0.0;
+            self.vel.y = 0.0;
+        } else if self.on_ground && self.vel.y <= 0.0 && !flying && !in_water && self.step_down(world) {
             self.vel.y = 0.0;
         } else {
             self.pos.y = np.y;
@@ -668,6 +712,59 @@ mod tests {
         assert!(p.on_ground && p.pos.y > 24.0);
         run(&mut p, &world, input(true, false, false, false), 40);
         assert_eq!(p.pos.y, 20.5, "dalin ucundan yere iner");
+    }
+
+    /// Dogal tepeye ziplamadan cikilir ve inilir: basamak basamak, kosu bozulmadan
+    #[test]
+    fn natural_slopes_are_walked_without_jumping() {
+        let mut world = World::new(1);
+        for (cx, cz) in (-3..=3).flat_map(|cz| (-3..=3).map(move |cx| (cx, cz))) {
+            let mut blocks = gen_chunk_data(cx, cz, 1.into()).blocks;
+            // Agaclar yolu kapatmasin
+            blocks.iter_mut().filter(|b| matches!(**b, crate::WOOD | crate::LEAVES) || crate::blocks::is_branch(**b)).for_each(|b| *b = crate::AIR);
+            world.accept_generated(cx, cz, blocks);
+        }
+        let h = |x: i32, z: i32| terrain_height(x, z, 1.into());
+        // Bir blok cikilan, sonra duz giden karadaki yer
+        let (x, z) = (-40..40)
+            .flat_map(|z| (-40..36).map(move |x| (x, z)))
+            .find(|&(x, z)| h(x, z) > crate::SEA && (-1..=1).all(|d| h(x - 1, z + d) == h(x, z + d) && h(x + 1, z + d) == h(x, z) + 1 && h(x + 2, z + d) == h(x, z) + 1 && h(x, z + d) == h(x, z))
+                && crate::world::solid_top(&world, vec3(x as f32 + 0.3, h(x, z) as f32 + 0.7, z as f32)).is_some())
+            .expect("arazide basamak yok");
+        let ground = h(x, z) as f32 + 0.5;
+        let mut p = Player::new();
+        p.yaw = 0.0;
+        p.place(vec3(x as f32 - 0.8, ground, z as f32));
+        run(&mut p, &world, MoveInput::default(), 5);
+        let mut levels = vec![p.pos.y];
+        for _ in 0..40 {
+            let go = p.pos.x < x as f32 + 1.4;
+            run(&mut p, &world, input(go, true, false, false), 1);
+            assert!(p.on_ground && (p.render_pos().y - p.pos.y).abs() < 0.8);
+            if levels.last() != Some(&p.pos.y) {
+                levels.push(p.pos.y);
+            }
+        }
+        assert_eq!(levels, [ground, ground + 0.5, ground + 1.0]);
+        // Geri donus: dusmeden iner
+        p.yaw = std::f32::consts::PI;
+        levels = vec![p.pos.y];
+        for _ in 0..40 {
+            let go = p.pos.x > x as f32 - 0.4;
+            run(&mut p, &world, input(go, false, false, false), 1);
+            assert!(p.on_ground);
+            if levels.last() != Some(&p.pos.y) {
+                levels.push(p.pos.y);
+            }
+        }
+        assert_eq!(levels, [ground + 1.0, ground + 0.5, ground]);
+        // Yukselen blok kirilinca basamagi da kalkar
+        let at = vec3(x as f32 + 0.3, ground + 0.2, z as f32);
+        assert!(crate::world::solid_top(&world, at).is_some());
+        for d in -1..=1 {
+            world.set(x + 1, h(x, z) + 1, z + d, crate::AIR);
+        }
+        assert!(crate::world::solid_top(&world, at).is_none());
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! doner. Sandik gibi acilir (E). Iskelet bir gun sonra icindekilerle tozlasir.
 use super::{Chest, Stack};
 use crate::protocol::{corpse_to_evict, new_corpse_id, CorpseData, SkinData, CORPSE_GONE_SECS, CORPSE_SKELETON_SECS, CORPSE_SLOT_COUNT};
-use crate::world::{cell_of, is_solid, World, REACH};
+use crate::world::{cell_of, solid_top, World, REACH};
 use macroquad::prelude::*;
 
 /// Ayakta durumdan yere serilme suresi (sn)
@@ -98,9 +98,8 @@ impl Corpse {
         self.fall_speed = (self.fall_speed + 24.0 * dt).min(30.0);
         // Karede en fazla yarim blok: blok atlanmaz
         let y = self.pos.y - (self.fall_speed * dt).clamp(0.001, 0.5);
-        let below = cell_of(vec3(self.pos.x, y, self.pos.z));
-        if is_solid(world.get(below.0, below.1, below.2)) {
-            self.pos.y = below.1 as f32 + 0.5;
+        if let Some(top) = solid_top(world, vec3(self.pos.x, y, self.pos.z)) {
+            self.pos.y = top;
             self.fall_speed = 0.0;
         } else {
             self.pos.y = y;
