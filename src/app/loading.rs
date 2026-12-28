@@ -49,6 +49,7 @@ pub fn random_seed() -> u32 {
 pub fn start_world(terrain: Terrain) -> (World, Vec3) {
     let mut world = World::new(terrain.seed);
     world.rivers = terrain.rivers;
+    world.tall_trees = terrain.tall_trees;
     let sp = find_spawn(terrain);
     let spawn = vec3(
         sp.0 as f32,
@@ -202,6 +203,7 @@ impl App {
             g.dropped.load_saved(&b);
         }
         g.particles.clear();
+        g.falling.clear();
         g.drop_repeat = None;
         // Bu ADIN kaydi: ciktigi yer, bakis, can, envanter, secili yuva. Bu
         // dunyada yeni bir ad (ya da yeni dunya): bos envanterle dogus noktasinda.

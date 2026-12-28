@@ -41,6 +41,7 @@ fn own_pose(g: &Game, held: Option<u8>) -> Pose {
         walk_amount: g.player_anim.amount,
         run: g.player_anim.run,
         swing: g.player_anim.swing_progress(),
+        axe: g.player_anim.axe,
         crouch: g.player.crouching,
         crawl: g.player_anim.crawl(),
         air: g.player_anim.air,
@@ -88,6 +89,7 @@ fn draw_entity_shadows(
         }
         draw_corpses(&g.world.corpses, camera_position, &|_| WHITE);
         g.mobs.draw(camera_position, &|_| WHITE);
+        g.falling.draw(&gfx.textures.blocks, |_| WHITE);
         g.dropped.draw(&gfx.textures.blocks, get_time() as f32, &|_| WHITE);
         unsafe {
             get_internal_gl().quad_gl.pop_model_matrix();
@@ -408,6 +410,7 @@ impl App {
                 frustum: self.settings.frustum_culling,
                 backface: self.settings.backface_culling,
                 occlusion: self.settings.occlusion_culling,
+                sprigs: self.settings.leaf_quality > 0,
             },
             &gfx.occlusion.hidden,
             &scene_light,
@@ -448,6 +451,7 @@ impl App {
         let tint = |p: Vec3| sky::tint_at(&g.world, &scene_light, p);
         draw_corpses(&g.world.corpses, camera_position, &tint);
         g.mobs.draw(camera_position, &tint);
+        g.falling.draw(&gfx.textures.blocks, tint);
         g.dropped.draw(&gfx.textures.blocks, get_time() as f32, &tint);
         sky::draw_clouds(camera_position, g.world.time_of_day, hours);
         crate::character::clear_light_tint();

@@ -34,6 +34,9 @@ struct ServerWorld {
     /// Nehirli arazi (eski dosya: nehirsiz kalir)
     #[serde(default)]
     rivers: bool,
+    /// Uzun agaclar (eski dosya: eski agaclariyla kalir)
+    #[serde(default)]
+    tall_trees: bool,
     edits: Vec<(i32, i32, i32, u8)>,
     /// Sandiklarin icerigi (konum, yuvalar)
     #[serde(default)]
@@ -59,10 +62,11 @@ fn arg_value(args: &[String], name: &str, default: &str) -> String {
 
 type Chests = HashMap<(i32, i32, i32), Vec<protocol::ChestSlot>>;
 
-fn save_edits(path: &PathBuf, (seed, rivers): (u32, bool), edits: &HashMap<(i32, i32, i32), u8>, chests: &Chests, corpses: &[protocol::CorpseData], crops: &Crops, pvp: bool) {
+fn save_edits(path: &PathBuf, (seed, rivers, tall_trees): (u32, bool, bool), edits: &HashMap<(i32, i32, i32), u8>, chests: &Chests, corpses: &[protocol::CorpseData], crops: &Crops, pvp: bool) {
     let data = ServerWorld {
         seed,
         rivers,
+        tall_trees,
         edits: edits.iter().map(|(p, id)| (p.0, p.1, p.2, *id)).collect(),
         chests: chests.iter().map(|(p, s)| (*p, s.clone())).collect(),
         corpses: corpses.to_vec(),
@@ -173,6 +177,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => arg_value(&args, "--seed", "20261126").parse()?,
     };
     let rivers = saved.as_ref().is_none_or(|w| w.rivers);
+    let tall_trees = saved.as_ref().is_none_or(|w| w.tall_trees);
     // PvP: komut satiri dosyadakinin onune gecer
     let pvp = match arg_value(&args, "--pvp", "").to_lowercase().as_str() {
         "on" | "1" | "true" => true,
@@ -262,7 +267,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let send = |server: &mut RenetServer, msg: &Msg| {
                         server.send_message(client_id, DefaultChannel::ReliableOrdered, encode(msg))
                     };
-                    send(&mut server, &Msg::Welcome { seed, rivers, spawn, pvp });
+                    send(&mut server, &Msg::Welcome { seed, rivers, tall_trees, spawn, pvp });
                     send(&mut server, &Msg::Time { hour, day });
                     for (id, name) in &names {
                         let skin = skins.get(id).copied().unwrap_or_default();
@@ -352,6 +357,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             sender,
                             DefaultChannel::ReliableOrdered,
                             encode(&Msg::Block { x, y, z, id }),
+                        );
+                    }
+                }
+                Some(Msg::Fell { at, dir, cells }) => {
+                    if positions.get(&sender).is_some_and(|p| valid_fell(*p, at, dir, &cells)) {
+                        for &(x, y, z) in &cells {
+                            edits.insert((at.0 + x as i32, at.1 + y as i32, at.2 + z as i32), 0);
+                        }
+                        dirty = true;
+                        server.broadcast_message_except(
+                            sender,
+                            DefaultChannel::ReliableOrdered,
+                            encode(&Msg::Fell { at, dir, cells }),
                         );
                     }
                 }
@@ -572,7 +590,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         transport.send_packets(&mut server);
         if dirty && last_save.elapsed() > Duration::from_secs(30) {
-            save_edits(&world_path, (seed, rivers), &edits, &chests, &corpses, &crops, pvp);
+            save_edits(&world_path, (seed, rivers, tall_trees), &edits, &chests, &corpses, &crops, pvp);
             last_save = Instant::now();
             dirty = false;
         }
@@ -580,7 +598,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     println!("Kapatılıyor, dünya kaydediliyor...");
-    save_edits(&world_path, (seed, rivers), &edits, &chests, &corpses, &crops, pvp);
+    save_edits(&world_path, (seed, rivers, tall_trees), &edits, &chests, &corpses, &crops, pvp);
     // Oyunculara hemen haber ver (15 sn zaman asimi beklemesinler): guvenilir
     // kanal + 3 kopya guvenilmez kanal, sonra netcode kapanisi.
     let bye = encode(&Msg::Disconnect { reason: HOST_CLOSED_TEXT.to_string() });

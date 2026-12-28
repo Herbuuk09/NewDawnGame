@@ -18,17 +18,19 @@ pub mod rivers;
 mod store;
 mod stream;
 mod terrain;
+mod trees;
 pub mod water;
 
 pub use cull::{chunk_face_hidden, compute_occlusion};
 pub use jobs::{prepare_area, AreaLoader};
-pub use mesh::{rot_for_front, PLANT_DIR};
+pub use mesh::{rot_for_front, PLANT_DIR, SPRIG_DIR};
 #[cfg(test)]
 pub use mesh::facing_tex_dir;
 pub use physics::{block_box, door_box, side_vec, torch_flame, torch_matrix, torch_mount, torch_support, torch_wall, TORCH_STICK};
-pub use physics::{cell_of, collides, collides_crawling, has_support, is_solid, raycast, REACH};
+pub use physics::{branch_floor, BRANCH_THICK, cell_of, collides, collides_crawling, has_support, is_solid, raycast, REACH};
 pub use store::{geometry_totals, rle_decode, rle_decode_chunk, rle_encode, rle_encode_chunk, Chunk, World};
 pub use stream::{cap_full_detail, full_detail_radius, lod_level, ChunkWorker, StreamParams};
+pub use trees::{cut_tree, find_tree, tree_parts, TreePart};
 pub use terrain::{biome_name, chunk_height, find_spawn, gen_chunk_data, hash2, idx, terrain_height, Terrain};
 
 // ======================= HIZLI HASH =======================

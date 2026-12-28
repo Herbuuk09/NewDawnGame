@@ -1,7 +1,7 @@
 //! 3B dunya sahnesinin cizimi: gorunen chunk'larin secilmesi (culling),
 //! siralanmasi ve GPU'da cizilmesi.
 use super::render::{BlockAtlas, ChunkRenderer, DrawItem, Frustum, GpuMesh, ShadowFrame};
-use super::world::{chunk_face_hidden, compute_occlusion, region_span, FastSet, World};
+use super::world::{chunk_face_hidden, compute_occlusion, region_span, FastSet, World, SPRIG_DIR};
 use macroquad::miniquad;
 use macroquad::prelude::*;
 
@@ -23,7 +23,12 @@ pub struct Culling {
     pub frustum: bool,
     pub backface: bool,
     pub occlusion: bool,
+    /// Yaprak bloklarinin yuzundeki yapraklar (yaprak kalitesi)
+    pub sprigs: bool,
 }
+
+/// Yapraklar bu uzakliktan (blok) sonra cizilmez: pikselden ince kalirlar
+const SPRIG_DISTANCE: f32 = 64.0;
 
 /// Tepelerin arkasinda kalan chunk listesi. Her karede degil, kamera
 /// belirgin hareket edince ya da yarim saniyede bir yeniden hesaplanir.
@@ -167,10 +172,13 @@ pub fn draw_chunks(
     visible.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
 
     let mut opaque: Vec<DrawItem> = Vec::with_capacity(visible.len() * 2);
-    for &(_, (cx, cz), max_y, mesh) in &visible {
+    for &(near, (cx, cz), max_y, mesh) in &visible {
         // Gorunen yonleri topla; arka arkaya gelen araliklar birlesir
         let mut pending: Option<(u32, u32)> = None;
         for r in &mesh.opaque {
+            if r.dir == SPRIG_DIR && (!culling.sprigs || near > SPRIG_DISTANCE * SPRIG_DISTANCE) {
+                continue;
+            }
             let hidden = culling.backface && r.dir < 6 && chunk_face_hidden(r.dir, cx, cz, max_y, camera);
             if hidden {
                 continue;

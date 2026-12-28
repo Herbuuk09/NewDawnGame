@@ -183,6 +183,8 @@ pub struct Game {
     pub wake_timer: f32,
     pub wake_from: Vec<Vec3>,
     pub particles: Particles,
+    /// Kesilip devrilen agaclar
+    pub falling: crate::falling::FallingTrees,
     /// (kirilan blok, ilerleme 0..1, baslarken eldeki). Eldeki degisince
     /// kirma bastan baslar: kazmaya gecince yarim kalan blok aninda kirilmaz.
     pub breaking: Option<(Cell, f32, Option<u8>)>,
@@ -245,6 +247,7 @@ impl Game {
             wake_timer: 0.0,
             wake_from: Vec::new(),
             particles: Particles::new(),
+            falling: Default::default(),
             breaking: None,
             break_cooldown: 0.0,
             place_cooldown: 0.0,
@@ -398,6 +401,8 @@ pub struct Net {
     pub pending_blocks: Vec<(i32, i32, i32, u8)>,
     /// Agdan gelen blok yonleri (bloklardan sonra uygulanir)
     pub pending_facings: Vec<(i32, i32, i32, u8)>,
+    /// Baskalarinin devirdigi agaclar: (kesilen blok, yon, bloklar)
+    pub pending_fells: Vec<(Cell, [f32; 2], Vec<(i8, i8, i8)>)>,
     pub position_timer: f32,
     /// Host: yerdeki esyalarin konumunu bildirme zamanlayicisi
     pub item_report_timer: f32,
@@ -416,6 +421,7 @@ impl Net {
             remotes: HashMap::new(),
             pending_blocks: Vec::new(),
             pending_facings: Vec::new(),
+            pending_fells: Vec::new(),
             position_timer: 0.0,
             item_report_timer: 0.0,
         }
@@ -783,6 +789,7 @@ impl App {
         g.breaking = None;
         g.dropped.clear();
         g.particles.clear();
+        g.falling.clear();
         g.health.reset();
         g.hunger.reset();
         g.breath.reset();
@@ -803,6 +810,7 @@ impl App {
         }
         self.net.pending_blocks.clear();
         self.net.pending_facings.clear();
+        self.net.pending_fells.clear();
     }
 
     /// Haritayi ac / kapat (kapaninca dokulari birakilir)

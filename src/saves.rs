@@ -164,6 +164,9 @@ struct SaveMeta {
     /// Nehirli arazi (eski kayit: nehirsiz kalir)
     #[serde(default)]
     rivers: bool,
+    /// Uzun agaclar (eski kayit: eski agaclariyla kalir)
+    #[serde(default)]
+    tall_trees: bool,
     spawn: [f32; 3],
     #[serde(default)]
     god_mode: bool,
@@ -704,6 +707,7 @@ fn build_meta(
         name: info.name.clone(),
         seed: world.seed,
         rivers: world.rivers,
+        tall_trees: world.tall_trees,
         spawn: [spawn.x, spawn.y, spawn.z],
         god_mode: flags.god_mode,
         created: if info.created > 0 { info.created } else { now_secs() },
@@ -740,7 +744,7 @@ fn migrate_legacy(dir: &Path) -> Result<SaveMeta, String> {
     let file: LegacyFile = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     drop(bytes);
     let seed = file.seed;
-    let terrain = Terrain { seed, rivers: false };
+    let terrain = Terrain { seed, rivers: false, tall_trees: false };
 
     // Her chunk'i uretilen haliyle karsilastir; sadece farkli olanlar kalir.
     let threads = std::thread::available_parallelism()
@@ -778,6 +782,7 @@ fn migrate_legacy(dir: &Path) -> Result<SaveMeta, String> {
         name: file.name,
         seed,
         rivers: false,
+        tall_trees: false,
         spawn: file.spawn,
         god_mode: file.god_mode,
         created: 0,
@@ -1083,6 +1088,7 @@ pub fn load_world(summary: &SaveSummary, player_name: &str) -> Result<LoadedWorl
     let mut meta = read_meta(&dir).ok_or_else(|| "Kayıt okunamadı".to_string())?;
     let mut world = World::new(meta.seed);
     world.rivers = meta.rivers;
+    world.tall_trees = meta.tall_trees;
     let chunks_path = dir.join(CHUNKS_FILE);
     if let Ok(bytes) = std::fs::read(&chunks_path) {
         let (chunks, truncated) = decode_chunks_partial(&bytes)?;

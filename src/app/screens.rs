@@ -409,6 +409,9 @@ impl App {
 
     /// Cikmadan once: dunya logosu ve kayit (istemcide sadece oyuncu verisi)
     fn save_on_exit(&mut self) {
+        for (at, id, count) in self.game.falling.finish() {
+            self.drop_felled(at, id, count);
+        }
         let is_client = self.game.world_info.client_of.is_some();
         if let Some(texture) = self.gfx.scene_target.texture().filter(|_| !is_client) {
             let _ = save_thumbnail(&self.game.world_info.folder, texture);
@@ -466,6 +469,7 @@ impl App {
         net.clear_remotes();
         net.pending_blocks.clear();
         net.pending_facings.clear();
+        net.pending_fells.clear();
         net.status.clear();
         self.game.in_game = false;
         self.game.dropped.clear();

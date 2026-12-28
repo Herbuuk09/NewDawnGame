@@ -327,12 +327,12 @@ fn remote_state_crouch_held_and_swing_once_per_seq() {
 #[test]
 fn local_swing_reports_only_new_swings() {
     let mut a = Animator::default();
-    assert!(a.swing());
-    assert!(!a.swing(), "calisan vurus yeniden sayilmaz");
+    assert!(a.swing(None));
+    assert!(!a.swing(None), "calisan vurus yeniden sayilmaz");
     for _ in 0..30 {
         a.update(Vec3::ZERO, true, 1.0 / 60.0);
     }
-    assert!(a.swing());
+    assert!(a.swing(None));
 }
 
 #[test]
@@ -444,4 +444,38 @@ fn head_faces_player_front() {
             }
         }
     }
+}
+
+/// Baltayla vururken iki el de sapta kalir, balta sagdan sola yatay gelir ve
+/// her vurusta bir kez degdigi bildirilir
+#[test]
+fn axe_is_swung_sideways_with_both_hands() {
+    let def = player_def();
+    let hand = |s: f32| {
+        let pose = Pose { body_yaw: FRAC_PI_2, held: Some(crate::blocks::IRON_AXE), swing: s, axe: 1.0, ..Default::default() };
+        let mats = player_mats(&def, Vec3::ZERO, &pose);
+        let right = def.parts[def.part("hand_right").unwrap()].pivot;
+        let palm = |arm: &str, p: Vec3| mats[def.part(arm).unwrap()].transform_point3(p);
+        (hand_matrix(&def, &mats), palm("forearm_right", right), palm("forearm_left", vec3(-right.x, right.y, right.z)))
+    };
+    for i in 0..=20 {
+        let (axe, right, left) = hand(i as f32 / 20.0);
+        for palm in [right, left] {
+            let p = axe.inverse().transform_point3(palm);
+            assert!(p.z.abs() < 0.2 && vec2(p.x, p.y).length() < 0.08, "{i}: {p:?}");
+        }
+    }
+    // body_yaw = PI/2: ileri +Z, sol +X
+    let (back, hit) = (hand(0.32).0.transform_vector3(Vec3::Z), hand(0.5).0.transform_vector3(Vec3::Z));
+    assert!(back.x < -0.5 && back.z < 0.0 && hit.z > 0.9 && hit.y.abs() < 0.2, "{back:?} {hit:?}");
+    assert!(hand(0.5).0.transform_vector3(-Vec3::Y).x > 0.9, "agiz sola bakar");
+
+    let mut a = Animator::default();
+    assert!(a.swing(Some(crate::blocks::STONE_AXE)));
+    let hits = (0..60).filter(|_| {
+        a.update(Vec3::ZERO, true, 1.0 / 60.0);
+        a.struck
+    });
+    assert_eq!(hits.count(), 1);
+    assert!(a.axe < 0.05, "vurus bitince tek ele doner");
 }

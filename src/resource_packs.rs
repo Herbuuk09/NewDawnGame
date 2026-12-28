@@ -1,4 +1,4 @@
-use crate::blocks::{FARMLAND, SHORT_GRASS, TALL_GRASS, WHEAT_RIPE, WHEAT_YOUNG, CHEST, COBBLESTONE, CRAFTING_TABLE, DOOR, DOOR_OPEN, DOOR_TOP, DOOR_TOP_OPEN, GLASS, IRON_ORE, TORCH};
+use crate::blocks::{FARMLAND, LEAF_SPRIG, SHORT_GRASS, TALL_GRASS, WHEAT_RIPE, WHEAT_YOUNG, CHEST, COBBLESTONE, CRAFTING_TABLE, DOOR, DOOR_OPEN, DOOR_TOP, DOOR_TOP_OPEN, GLASS, IRON_ORE, TORCH};
 use super::{
     BED, COAL_BLOCK, COAL_ORE, DIRT, FURNACE, GRASS, LEAVES, PLANKS, SAND, SNOW, STONE, WATER, WOOD,
 };
@@ -281,6 +281,7 @@ pub fn block_key(id: u8) -> &'static str {
         SAND => "sand",
         WOOD => "wood",
         LEAVES => "leaves",
+        LEAF_SPRIG => "leaf_sprig",
         SNOW => "snow",
         PLANKS => "planks",
         WATER => "water",
@@ -406,6 +407,7 @@ fn builtin_faces(id: u8) -> [Option<Image>; DIR_COUNT] {
         };
     }
     let bytes = match id {
+        LEAF_SPRIG => png!("leaf_sprig"),
         SHORT_GRASS => png!("short_grass"),
         TALL_GRASS => png!("tall_grass"),
         FARMLAND => png!("farmland"),
@@ -479,7 +481,7 @@ pub async fn load_pack_textures(pack: &ResourcePack) -> PackTextures {
     for id in [
         GRASS, STONE, DIRT, SAND, WOOD, LEAVES, SNOW, PLANKS, WATER, COAL_ORE, COAL_BLOCK, FURNACE, BED,
         COBBLESTONE, IRON_ORE, CRAFTING_TABLE, CHEST, GLASS, TORCH, DOOR, DOOR_TOP, DOOR_OPEN, DOOR_TOP_OPEN,
-        SHORT_GRASS, TALL_GRASS, FARMLAND, 28, 29, 30, WHEAT_RIPE,
+        SHORT_GRASS, TALL_GRASS, FARMLAND, 28, 29, 30, WHEAT_RIPE, LEAF_SPRIG,
     ] {
         let key = block_key(id);
         // Paketin dosyasi eksik / bozuk / fazla buyukse o yuz Default'tan
@@ -1092,7 +1094,7 @@ mod tests {
 
     #[test]
     fn plant_textures_are_built_in() {
-        for id in SHORT_GRASS..=WHEAT_RIPE {
+        for id in (SHORT_GRASS..=WHEAT_RIPE).chain([LEAF_SPRIG]) {
             assert!(builtin_faces(id).iter().all(|f| f.is_some()), "{id}");
         }
         assert!(builtin_faces(STONE).iter().all(|f| f.is_none()));

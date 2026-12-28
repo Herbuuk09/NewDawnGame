@@ -14,7 +14,7 @@ pub use mob_proto::*;
 /// Protokol degisince artir: eski surumle yeni surum birbirine baglanmaz
 /// (yanlis yorumlanan mesajlar yerine temiz bir "baglanamadi" olur).
 /// (Herkes araziyi kendi uretir: dunya uretimi degisince de artirilmali.)
-pub const PROTOCOL_ID: u64 = 0x4D43_4441_5769; // + zombi
+pub const PROTOCOL_ID: u64 = 0x4D43_4441_576A; // + uzun agaclar ve dal
 pub const DEFAULT_PORT: u16 = 5000;
 pub const MAX_CLIENTS: usize = 16;
 pub const MAX_NAME_CHARS: usize = 16;
@@ -388,6 +388,9 @@ pub enum Msg {
         /// Nehirli arazi (nehirlerden once kurulan dunyada kapali)
         #[serde(default)]
         rivers: bool,
+        /// Uzun agaclar (onlardan once kurulan dunyada kapali)
+        #[serde(default)]
+        tall_trees: bool,
         spawn: [f32; 3],
         /// Oyuncular birbirine vurabilir mi (eski host: acik)
         #[serde(default = "default_true")]
@@ -400,6 +403,10 @@ pub enum Msg {
     Chunk { cx: i32, cz: i32, data: String },
     /// Tek bir blok degisti (iki yone de gider)
     Block { x: i32, y: i32, z: i32, id: u8 },
+    /// Agac devrildi: `at` kesilen govde (bloku ayrica Block ile gider), `cells`
+    /// ona gore devrilen bloklar, `dir` yatay yon. Iki yone de gider, erimi
+    /// dogrulanir (bkz. valid_fell). Esyalarini kesen oyuncu sacar.
+    Fell { at: (i32, i32, i32), dir: [f32; 2], cells: Vec<(i8, i8, i8)> },
     /// Oyuncu durumu (konum, bakis, comelme, ucma, eldeki esya, vurus, olu mu).
     /// Unreliable, ~20 Hz. Istemci -> sunucuda id yok sayilir, sunucu gercek
     /// id'yi yazip digerlerine dagitir. (Eski `Pos` mesajinin yerine.)
@@ -608,16 +615,16 @@ pub fn valid_block_y(y: i32) -> bool {
 }
 
 /// Oyunun kendi (mod olmayan) blok id'leri: AIR=0 .. PLANKS=8, WATER=10,
-/// COAL_ORE=11 .. WHEAT_RIPE=31 (bkz. blocks.rs). Tek kaynak: survival::known_item
+/// COAL_ORE=11 .. WHEAT_RIPE=31, dallar 140..147 (bkz. blocks.rs). Tek kaynak: survival::known_item
 /// de bunu kullanir.
 pub fn is_vanilla_block(id: u8) -> bool {
-    matches!(id, 0..=8 | 10..=31)
+    matches!(id, 0..=8 | 10..=31 | 140..=147)
 }
 
 /// Yalnizca dunyada duran, envantere girmeyen bloklar: kapinin ust yarisi ve
-/// acik hali (esyasi DOOR), otlar, tarla ve ekili bugday
+/// acik hali (esyasi DOOR), otlar, tarla, ekili bugday ve dallar
 pub fn is_world_only_block(id: u8) -> bool {
-    matches!(id, 22..=31)
+    matches!(id, 22..=31 | 140..=147)
 }
 
 /// Ekili bugdayin ilk ve son (olgun) evresi (blocks.rs ile ayni)
@@ -737,6 +744,17 @@ pub fn within_reach(player: [f32; 3], x: i32, y: i32, z: i32) -> bool {
     let dy = y as f32 - (player[1] + 1.6);
     let dz = z as f32 - player[2];
     dx * dx + dy * dy + dz * dz <= MAX_REACH * MAX_REACH
+}
+
+/// Bir agacin en fazla blok sayisi ve kesildigi yerden uzanabildigi yer
+const MAX_FELL_CELLS: usize = 400;
+
+/// Gecerli `Fell` mesaji mi (agac boyunda, dunyanin icinde, erimde)
+pub fn valid_fell(player: [f32; 3], at: (i32, i32, i32), dir: [f32; 2], cells: &[(i8, i8, i8)]) -> bool {
+    within_reach(player, at.0, at.1, at.2)
+        && dir.iter().all(|d| d.is_finite())
+        && cells.len() <= MAX_FELL_CELLS
+        && cells.iter().all(|&(x, y, z)| x.abs() <= 4 && z.abs() <= 4 && y.abs() <= 20 && valid_block_y(at.1 + y as i32))
 }
 
 /// Envantere girebilen esya mi? (survival::known_item ile ayni kural; mod

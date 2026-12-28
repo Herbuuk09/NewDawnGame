@@ -76,7 +76,7 @@ impl ClientState {
 
     pub(super) fn handle_message(&mut self, msg: Msg, events: &mut Vec<NetEvent>) {
         match msg {
-            Msg::Welcome { seed, rivers, spawn, pvp } => events.push(NetEvent::World { seed, rivers, spawn, pvp }),
+            Msg::Welcome { seed, rivers, tall_trees, spawn, pvp } => events.push(NetEvent::World { seed, rivers, tall_trees, spawn, pvp }),
             // Host'tan gelen bilinmeyen bloklar atilmaz, TAS olur (atilsa
             // host'un degisiklikleri bu oyuncuda kaybolur, dunyalar ayrisirdi).
             Msg::Edits(list) => {
@@ -100,6 +100,12 @@ impl ClientState {
             Msg::Block { x, y, z, id } => {
                 let id = self.client_block(id, events);
                 events.push(NetEvent::Block { x, y, z, id })
+            }
+            Msg::Fell { at, dir, cells } => {
+                // Sunucu dogruladi: yalniz bicimi denetlenir
+                if valid_fell([at.0 as f32, at.1 as f32, at.2 as f32], at, dir, &cells) {
+                    events.push(NetEvent::Fell { at, dir, cells });
+                }
             }
             Msg::PlayerState { id, state } => {
                 if let Some(state) = validate_player_state(&state, known_item) {

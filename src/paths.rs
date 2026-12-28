@@ -99,6 +99,10 @@ pub enum BenchShot {
     Table,
     /// Dogusa en yakin nehir, yukaridan (`river:30`: agzindan 30 parca iceride)
     River(u8),
+    /// Dogusa en yakin agac, yandan (`tree:7`: yedinci en yakin)
+    Tree(u8),
+    /// `tree` sahnesi; agac 5. saniyede kesilir (`fell:7`)
+    Fell(u8),
     /// Akan suda kayalar, dar gecit ve yuzen esyalar
     Water,
 }
@@ -114,6 +118,12 @@ impl BenchShot {
         }
         if let Some(rest) = s.strip_prefix("river") {
             return rest.strip_prefix(':').map_or(Some(40), |n| n.parse().ok()).map(BenchShot::River);
+        }
+        if let Some(rest) = s.strip_prefix("fell") {
+            return rest.strip_prefix(':').map_or(Some(0), |n| n.parse().ok()).map(BenchShot::Fell);
+        }
+        if let Some(rest) = s.strip_prefix("tree") {
+            return rest.strip_prefix(':').map_or(Some(0), |n| n.parse().ok()).map(BenchShot::Tree);
         }
         match s.as_str() {
             "world" => Some(BenchShot::World),

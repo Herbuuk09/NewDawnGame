@@ -133,27 +133,64 @@ impl Player {
     }
 }
 
-/// Blok kirma sesleri; cihaz ilk seste acilir
+/// Oyun icindeki sesler; sira `WAVS` ile ayni
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Sound {
+    /// Kirilan tas ve maden
+    Stone,
+    /// Yaprak ve bitki
+    Leaves,
+    /// Oduna inen balta
+    Knock,
+    /// Devrilen govdenin gicirdamasi
+    Creak,
+    /// Agacin yere carpmasi: govde ve ezilen yapraklar
+    Crash,
+}
+
+const WAVS: [&[u8]; 5] = [
+    include_bytes!("../assets/sounds/tas.wav"),
+    include_bytes!("../assets/sounds/yaprak.wav"),
+    include_bytes!("../assets/sounds/balta.wav"),
+    include_bytes!("../assets/sounds/gicirti.wav"),
+    include_bytes!("../assets/sounds/devrilme.wav"),
+];
+
+impl Sound {
+    /// Yakindaki sesin yuksekligi ve duyulmaz oldugu uzaklik (blok)
+    fn reach(self) -> (f32, f32) {
+        match self {
+            Sound::Stone | Sound::Leaves => (0.6, 24.0),
+            Sound::Knock => (0.7, 24.0),
+            Sound::Creak => (0.75, 48.0),
+            Sound::Crash => (0.95, 64.0),
+        }
+    }
+}
+
+/// Blok ve agac sesleri; cihaz ilk seste acilir
 #[derive(Default)]
 pub struct BlockSounds {
     player: Option<Player>,
-    /// Cihaz acilamadi: her blokta yeniden denenmez
+    /// Cihaz acilamadi: her seste yeniden denenmez
     silent: bool,
     count: usize,
 }
 
-const STONE_WAV: &[u8] = include_bytes!("../assets/sounds/tas.wav");
-const LEAVES_WAV: &[u8] = include_bytes!("../assets/sounds/yaprak.wav");
-/// Kirilan blok bu uzaklikta (blok) duyulmaz olur
-const HEARING: f32 = 24.0;
+/// Baltanin tak diye vurdugu bloklar
+pub fn is_wooden(block: u8) -> bool {
+    use crate::blocks::{is_branch, CRAFTING_TABLE, PLANKS, WOOD};
+    matches!(block, WOOD | PLANKS | CRAFTING_TABLE) || is_branch(block)
+}
 
-/// Kirilan blogun sesi (`BlockSounds`taki sira): 0 tas ve maden, 1 yaprak ve bitki
-fn break_clip(block: u8) -> Option<usize> {
+/// Kirilan blogun sesi
+fn break_sound(block: u8) -> Option<Sound> {
     use crate::blocks::{is_plant, COAL_BLOCK, COAL_ORE, COBBLESTONE, FURNACE, IRON_ORE, LEAVES, STONE};
     match block {
-        STONE | COBBLESTONE | COAL_ORE | COAL_BLOCK | IRON_ORE | FURNACE => Some(0),
-        LEAVES => Some(1),
-        _ if is_plant(block) => Some(1),
+        STONE | COBBLESTONE | COAL_ORE | COAL_BLOCK | IRON_ORE | FURNACE => Some(Sound::Stone),
+        LEAVES => Some(Sound::Leaves),
+        _ if is_plant(block) => Some(Sound::Leaves),
+        _ if is_wooden(block) => Some(Sound::Knock),
         _ => None,
     }
 }
@@ -161,21 +198,26 @@ fn break_clip(block: u8) -> Option<usize> {
 impl BlockSounds {
     /// `block` kirildi, oyuncudan `distance` blok uzakta
     pub fn broken(&mut self, block: u8, distance: f32) {
-        let (Some(clip), near) = (break_clip(block), 1.0 - distance / HEARING) else {
-            return;
-        };
+        if let Some(sound) = break_sound(block) {
+            self.play(sound, distance);
+        }
+    }
+
+    pub fn play(&mut self, sound: Sound, distance: f32) {
+        let (gain, hearing) = sound.reach();
+        let near = 1.0 - distance / hearing;
         if near <= 0.0 || self.silent {
             return;
         }
         if self.player.as_ref().is_none_or(|p| p.lost.load(Ordering::Relaxed)) {
-            self.player = Player::open(&[STONE_WAV, LEAVES_WAV]).map_err(|e| eprintln!("Blok sesi calinamadi: {e}")).ok();
+            self.player = Player::open(&WAVS).map_err(|e| eprintln!("Ses calinamadi: {e}")).ok();
             self.silent = self.player.is_none();
         }
         if let Some(p) = &self.player {
-            // Her blokta biraz farkli: ayni ses tekrarlaniyor gibi olmasin
+            // Her seferinde biraz farkli: ayni ses tekrarlaniyor gibi olmasin
             let speed = [1.0, 0.93, 1.06, 0.97, 1.03][self.count % 5];
             self.count += 1;
-            p.play(clip, 0.6 * near * near, speed, Pan::Center);
+            p.play(sound as usize, gain * near * near, speed, Pan::Center);
         }
     }
 }
@@ -234,13 +276,15 @@ mod tests {
     }
 
     #[test]
-    fn stone_and_leaves_have_short_break_sounds() {
+    fn game_sounds_are_short_and_match_their_blocks() {
         use crate::blocks::*;
-        for wav in [STONE_WAV, LEAVES_WAV] {
+        for (i, wav) in WAVS.iter().enumerate() {
             let c = parse_wav(wav).expect("wav");
-            assert!((0.2..1.2).contains(&(c.samples.len() as f32 / c.rate)));
+            let secs = c.samples.len() as f32 / c.rate;
+            let longest = if i >= Sound::Creak as usize { 4.0 } else { 1.2 };
+            assert!((0.2..longest).contains(&secs), "{i}: {secs}");
         }
-        assert_eq!((break_clip(STONE), break_clip(LEAVES), break_clip(TALL_GRASS)), (Some(0), Some(1), Some(1)));
-        assert_eq!((break_clip(DIRT), break_clip(AIR)), (None, None));
+        assert_eq!((break_sound(STONE), break_sound(LEAVES), break_sound(TALL_GRASS)), (Some(Sound::Stone), Some(Sound::Leaves), Some(Sound::Leaves)));
+        assert_eq!((break_sound(WOOD), break_sound(DIRT), break_sound(AIR)), (Some(Sound::Knock), None, None));
     }
 }

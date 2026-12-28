@@ -174,6 +174,8 @@ pub struct World {
     pub seed: u32,
     /// Nehirli arazi (bkz. Terrain)
     pub rivers: bool,
+    /// Uzun agaclar (bkz. Terrain)
+    pub tall_trees: bool,
     pub id: u32,
     /// Son kayittan beri degisiklik var mi?
     pub unsaved_changes: bool,
@@ -268,7 +270,7 @@ impl World {
     }
 
     pub fn terrain(&self) -> Terrain {
-        Terrain { seed: self.seed, rivers: self.rivers }
+        Terrain { seed: self.seed, rivers: self.rivers, tall_trees: self.tall_trees }
     }
 
     pub fn new(seed: u32) -> Self {
@@ -277,6 +279,7 @@ impl World {
             stored: FastMap::default(),
             seed,
             rivers: true,
+            tall_trees: true,
             id: NEXT_WORLD_ID.fetch_add(1, Ordering::Relaxed),
             unsaved_changes: false,
             changed: true,

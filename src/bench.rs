@@ -46,7 +46,12 @@ pub struct Bench {
     /// --bench-shot water: sahnenin yeri (x, z) ve kuruldu mu
     pub water_site: Option<(i32, i32)>,
     pub water_ready: bool,
+    /// --bench-shot fell: agac kesildi mi
+    felled: bool,
 }
+
+/// `--bench-shot fell` agaci bu anda keser (sn): dunya yuklenmis olsun
+const FELL_AT: f32 = 5.0;
 
 /// Olculen bolumler (main.rs'de `bench.add(i, ...)`)
 pub const SECTIONS: [&str; 4] = ["chunk_isci", "occlusion", "cizim_chunk", "kare_cpu"];
@@ -85,6 +90,7 @@ impl Bench {
             outline_ready: false,
             water_site: None,
             water_ready: false,
+            felled: false,
         }
     }
 
@@ -145,6 +151,12 @@ impl Bench {
                 return (vec3(eye.x, crate::SEA as f32 + 17.0, eye.y), dir.y.atan2(dir.x), -0.55);
             }
         }
+        if let (BenchShot::Tree(nth) | BenchShot::Fell(nth), c) = (self.args.shot, crate::world::cell_of(spawn)) {
+            if let Some((x, y, z)) = crate::world::find_tree(c.0, c.2, SEED.into(), nth as usize) {
+                let to = vec2(-0.8, 0.6);
+                return (vec3(x as f32 - to.x * 14.0, y as f32 + 5.0, z as f32 - to.y * 14.0), to.y.atan2(to.x), 0.08);
+            }
+        }
         let spawn = spawn + self.args.origin.map_or(Vec3::ZERO, |(x, z)| vec3(x, 0.0, z));
         if self.args.outline {
             // Test bloguna yakindan, ust-on-capraz: ust, -x ve -z yuzleri ve
@@ -171,6 +183,16 @@ impl Bench {
 
     /// Gorsel kontrol: 4. saniyede (isinma icinde, olcumu bozmasin) ekran
     /// goruntusu, sonuc dosyasinin yanina
+    /// `--bench-shot fell`: kesilecek agacin sirasi (bir kez; `--bench-shot-at` ile devrilmenin istenen ani cekilir)
+    pub fn fell_now(&mut self) -> Option<usize> {
+        let BenchShot::Fell(nth) = self.args.shot else {
+            return None;
+        };
+        let due = !self.felled && self.elapsed() >= FELL_AT;
+        self.felled |= due;
+        due.then_some(nth as usize)
+    }
+
     pub fn maybe_screenshot(&mut self) {
         let at = self.args.shot_at.unwrap_or(4.0);
         if !self.shot_taken && self.elapsed() >= at {

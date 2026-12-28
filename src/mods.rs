@@ -2,7 +2,7 @@
 //! uretim / firin tarifleri ve yer alti madenleri yuklenir. Davranis eklemek
 //! icin mod bir Rhai betigi de verebilir (bkz. `scripting.rs`).
 //!
-//! Kimlik numaralari: oyunun kendi bloklari 1..31, esyalari 100..149 arasindadir.
+//! Kimlik numaralari: oyunun kendi bloklari 1..31, esyalari 100..139, agac dallari 140..147 arasindadir.
 //! Mod bloklarina 32..99, mod esyalarina 150..254 verilir. Bir mod icerigine
 //! ilk kez gorulunce verilen numara `mods/mod_ids.json`'a yazilir; boylece
 //! modlar eklenip cikarilsa da kayitli dunyalardaki bloklar karismaz.
@@ -277,8 +277,8 @@ pub const VANILLA_NAMES: [(&str, u8); 51] = [
 ];
 
 /// Atlasta yeri olan oyun bloklari (eski sirasi korunur)
-const VANILLA_ATLAS: [u8; 30] =
-    [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31];
+const VANILLA_ATLAS: [u8; 31] =
+    [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, LEAF_SPRIG];
 
 /// Gecerli mod kaydi. Yeniden yuklemede (`reload`) yenisiyle degistirilir.
 /// Eski kayit bilerek serbest birakilmaz: o an baska bir thread'de (chunk

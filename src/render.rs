@@ -34,11 +34,22 @@ highp vec3 wave(highp vec2 p) {
 }
 "#;
 
+/// Dal ve yapraklarin 1/16 blokluk konumu ve UV'si (bkz. ChunkVertex)
+const FINE_GLSL: &str = r#"
+// `top`: c0'in ust 5 biti, `l`: light.w
+vec3 fine_pos(float top, float l) {
+    float y = floor(l * 0.125);
+    float z = floor(l * 0.015625);
+    return vec3(l - y * 8.0, y - z * 8.0, z + 4.0 * step(8.0, mod(top, 16.0))) * 0.0625;
+}
+float uv_unit(float top) { return top >= 16.0 ? 0.0625 : 1.0; }
+"#;
+
 const CHUNK_VERTEX: &str = r#"#version 100
 // [World-RAM] 8 bayt, dort 16 bit alan (bkz. render/mesh.rs ChunkVertex):
-// x | golge << 11 | su << 13, y | sutun << 11, z | satir << 11, (u+128) | (v+128) << 8
+// x | golge << 11 | su << 13 | ince z << 14 | ince uv << 15, y | sutun << 11, z | satir << 11, (u+128) | (v+128) << 8
 attribute vec4 position;
-// Isik: x gokyuzu 0..60, y blok (mesale) 0..60, z isik geciren malzeme (mesh.rs)
+// Isik: x gokyuzu 0..60, y blok (mesale) 0..60, z isik geciren malzeme, w ince konum (mesh.rs)
 attribute vec4 light;
 
 varying mediump vec2 uv;
@@ -54,15 +65,17 @@ uniform vec4 Origin;
 uniform mediump vec4 Inset;
 uniform highp vec4 Eye;
 //WAVES
+//FINE
 
 void main() {
     // [World-RAM] alanlari ayir (2'nin kuvvetleriyle: tam sayi, kayipsiz)
     vec4 hi = floor(position * (1.0 / 2048.0));
     vec3 p = position.xyz - hi.xyz * 2048.0;
-    float water = step(4.0, hi.x);
-    float si = hi.x - 4.0 * water;
+    float kind = mod(hi.x, 8.0);
+    float water = step(4.0, kind);
+    float si = kind - 4.0 * water;
     // Konum bit bit eskisiyle ayni (yarim blok birimi); su yuzeyi y + 0.5 - 0.1 = y + 0.4
-    vec3 world = Origin.xyz + p * 0.5;
+    vec3 world = Origin.xyz + p * 0.5 + fine_pos(hi.x, light.w);
     world.y -= 0.1 * water;
     // Dalga: uzakta duzlesir (uzak arazinin suyu buyuk dortgenlerdir)
     if (water > 0.5 && Wave.w > 0.5) world.y += wave(world.xz).y * (1.0 - smoothstep(40.0, 64.0, distance(world.xz, Eye.xz)));
@@ -72,7 +85,7 @@ void main() {
     lit = vec4(shade / 255.0, light.xy / 60.0, light.z);
     wpos = world;
     float v8 = floor(position.w * (1.0 / 256.0));
-    uv = vec2(position.w - v8 * 256.0, v8) - 128.0;
+    uv = (vec2(position.w - v8 * 256.0, v8) - 128.0) * uv_unit(hi.x);
     cell = hi.yz * Inset.y;
 }"#;
 
@@ -398,11 +411,12 @@ varying highp vec2 cell;
 uniform mat4 Projection;
 uniform vec4 Origin;
 uniform vec4 Inset;
+//FINE
 void main() {
     vec4 hi = floor(position * (1.0 / 2048.0));
-    gl_Position = Projection * vec4(Origin.xyz + (position.xyz - hi.xyz * 2048.0) * 0.5, 1.0);
+    gl_Position = Projection * vec4(Origin.xyz + (position.xyz - hi.xyz * 2048.0) * 0.5 + fine_pos(hi.x, light.w), 1.0);
     float v8 = floor(position.w * (1.0 / 256.0));
-    uv = vec2(position.w - v8 * 256.0, v8) - 128.0;
+    uv = (vec2(position.w - v8 * 256.0, v8) - 128.0) * uv_unit(hi.x);
     cell = hi.yz * Inset.y;
 }"#;
 
@@ -592,7 +606,7 @@ impl ChunkRenderer {
         let ctx = unsafe { get_internal_gl() }.quad_context;
         // MIPMAP (Dev-A): GLSL surumune gore aday shader'lar (atlas.rs);
         // hicbiri turev desteklemezse mipmap kapali kalir (mip_ok = false).
-        let (shader, mip_ok) = new_chunk_shader(ctx, &CHUNK_VERTEX.replace("//WAVES", WAVE_GLSL), &CHUNK_FRAGMENT.replace("//VOXELS", VOXEL_GLSL).replace("//WAVES", WAVE_GLSL), || ShaderMeta {
+        let (shader, mip_ok) = new_chunk_shader(ctx, &CHUNK_VERTEX.replace("//WAVES", WAVE_GLSL).replace("//FINE", FINE_GLSL), &CHUNK_FRAGMENT.replace("//VOXELS", VOXEL_GLSL).replace("//WAVES", WAVE_GLSL), || ShaderMeta {
             images: ["Texture", "ShadowMap", "Clouds", "VoxColor", "VoxLight", "Flow", "Ripple"].map(String::from).to_vec(),
             uniforms: UniformBlockLayout {
                 uniforms: vec![
@@ -649,7 +663,7 @@ impl ChunkRenderer {
         let water = ctx.new_pipeline(&[BufferLayout::default()], &attributes, shader, water_params);
         let shadow = ctx
             .new_shader(
-                ShaderSource::Glsl { vertex: SHADOW_VERTEX, fragment: SHADOW_FRAGMENT },
+                ShaderSource::Glsl { vertex: &SHADOW_VERTEX.replace("//FINE", FINE_GLSL), fragment: SHADOW_FRAGMENT },
                 ShaderMeta {
                     images: vec!["Texture".to_string()],
                     uniforms: UniformBlockLayout {
@@ -711,11 +725,11 @@ impl ChunkRenderer {
         ctx.apply_scissor_rect(x, y, w, h);
         ctx.apply_pipeline(pipeline);
         for mesh in meshes {
-            // Opak araliklar arka arkaya: tek cagri (sondaki bitkiler ve su golge dusurmez)
+            // Opak araliklar arka arkaya: tek cagri (sondaki bitkiler, yapraklar ve su golge dusurmez)
             let (Some(buffers), Some(first)) = (mesh.buffers, mesh.opaque.first()) else {
                 continue;
             };
-            let count: u32 = mesh.opaque.iter().filter(|r| r.dir != crate::world::PLANT_DIR).map(|r| r.count).sum();
+            let count: u32 = mesh.opaque.iter().filter(|r| r.dir < crate::world::PLANT_DIR).map(|r| r.count).sum();
             ctx.apply_bindings_from_slice(&[buffers.0], buffers.1, &[tex]);
             let o = vec3(mesh.origin[0], mesh.origin[1], mesh.origin[2]) - rel;
             ctx.apply_uniforms(miniquad::UniformsSource::table(&ShadowUniforms {

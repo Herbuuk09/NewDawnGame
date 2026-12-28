@@ -9,9 +9,10 @@ pub fn cell_of(p: Vec3) -> Cell {
     )
 }
 
-/// Carpisan blok mu (mesale, acik kapi ve bitkilerden gecilir)
+/// Hucreyi dolduran, carpisan blok mu (mesale, acik kapi ve bitkilerden
+/// gecilir; ince dala oyuncu carpar, bkz. box_hits)
 pub fn is_solid(b: u8) -> bool {
-    b != AIR && b != WATER && b != TORCH && b != DOOR_OPEN && b != DOOR_TOP_OPEN && !is_plant(b)
+    b != AIR && b != WATER && b != TORCH && b != DOOR_OPEN && b != DOOR_TOP_OPEN && !is_plant(b) && !is_branch(b)
 }
 
 /// Nisan alinabilen (kirilabilen / kullanilabilen) blok mu
@@ -21,39 +22,60 @@ pub fn is_targetable(b: u8) -> bool {
 
 pub fn collides(world: &World, feet: Vec3) -> bool {
     // Oyuncu boyu ~1.8 blok (2 bloktan biraz kisa)
-    collides_at(world, feet, &[0.05, 0.9, 1.8])
+    collides_at(world, feet, 1.8)
 }
 
 /// Surunen oyuncu: bir blokluk bosluga sigar
 pub fn collides_crawling(world: &World, feet: Vec3) -> bool {
-    collides_at(world, feet, &[0.05, 0.9])
+    collides_at(world, feet, 0.9)
 }
 
-fn collides_at(world: &World, feet: Vec3, heights: &[f32]) -> bool {
-    for dx in [-0.3f32, 0.3] {
-        for dz in [-0.3f32, 0.3] {
-            for &dy in heights {
-                let c = cell_of(vec3(feet.x + dx, feet.y + dy, feet.z + dz));
-                if is_solid(world.get(c.0, c.1, c.2)) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+fn collides_at(world: &World, feet: Vec3, height: f32) -> bool {
+    box_hits(world, feet + vec3(-0.3, 0.05, -0.3), feet + vec3(0.3, height, 0.3))
+}
+
+/// Kutu kati bir bloga ya da ince bir dala giriyor mu
+fn box_hits(world: &World, lo: Vec3, hi: Vec3) -> bool {
+    let (a, b) = (cell_of(lo), cell_of(hi));
+    (a.1..=b.1).any(|y| {
+        (a.2..=b.2).any(|z| {
+            (a.0..=b.0).any(|x| {
+                let block = world.get(x, y, z);
+                is_solid(block)
+                    || is_branch(block) && {
+                        let half = branch_size(block) * 0.5;
+                        let at = vec3(x as f32, y as f32, z as f32);
+                        lo.cmplt(at + half).all() && hi.cmpgt(at - half).all()
+                    }
+            })
+        })
+    })
+}
+
+/// Dalin govdeden uca uzanan cubugunun boyutu
+fn branch_size(b: u8) -> Vec3 {
+    let ((x, z), _) = branch_dir(b).unwrap_or_default();
+    vec3(if x != 0 { 1.0 } else { BRANCH_THICK }, BRANCH_THICK, if z != 0 { 1.0 } else { BRANCH_THICK })
+}
+
+/// `feet`ten asagi `down` blok inerken ayagin basacagi dalin ustu
+pub fn branch_floor(world: &World, feet: Vec3, down: f32) -> Option<f32> {
+    let (a, b) = (cell_of(feet - vec3(0.3, down, 0.3)), cell_of(feet + vec3(0.3, 0.0, 0.3)));
+    (a.1..=b.1).rev().find_map(|y| {
+        let top = y as f32 + BRANCH_THICK * 0.5;
+        let hit = |x: i32, z: i32| {
+            let block = world.get(x, y, z);
+            let half = branch_size(block) * 0.5 + Vec3::splat(0.3);
+            is_branch(block) && (feet.x - x as f32).abs() < half.x && (feet.z - z as f32).abs() < half.z
+        };
+        (top <= feet.y + 0.051 && top >= feet.y - down && (a.2..=b.2).any(|z| (a.0..=b.0).any(|x| hit(x, z)))).then_some(top)
+    })
 }
 
 // Ayagin altinda (herhangi bir kosede) zemin var mi? (egilirken kenar kontrolu)
 pub fn has_support(world: &World, feet: Vec3) -> bool {
-    for dx in [-0.3f32, 0.3] {
-        for dz in [-0.3f32, 0.3] {
-            let c = cell_of(vec3(feet.x + dx, feet.y - 0.25, feet.z + dz));
-            if is_solid(world.get(c.0, c.1, c.2)) {
-                return true;
-            }
-        }
-    }
-    false
+    let c = feet - Vec3::Y * 0.25;
+    box_hits(world, c - vec3(0.3, 0.0, 0.3), c + vec3(0.3, 0.0, 0.3)) || branch_floor(world, feet, 0.25).is_some()
 }
 
 /// Yan yonun birim vektoru (2 +X, 3 -X, 4 +Z, 5 -Z)
@@ -121,6 +143,9 @@ pub fn door_box(b: u8, facing: u8) -> (Vec3, Vec3) {
     (n * (0.5 - thick / 2.0), Vec3::ONE - n.abs() * (1.0 - thick))
 }
 
+/// Dal cubugunun kalinligi
+pub const BRANCH_THICK: f32 = 0.375;
+
 /// Uzun otun boyu: kendi hucresinden tasar (bkz. raycast)
 const TALL_GRASS_HEIGHT: f32 = 1.6;
 
@@ -140,6 +165,9 @@ pub fn block_box(world: &World, c: Cell) -> (Vec3, Vec3) {
             _ => 0.3 + 0.2 * (b - WHEAT_YOUNG) as f32,
         };
         return (vec3(0.0, height * 0.5 - 0.5, 0.0), vec3(0.8, height, 0.8));
+    }
+    if is_branch(b) {
+        return (Vec3::ZERO, branch_size(b));
     }
     if is_door(b) {
         return door_box(b, world.facing_of(c.0, c.1, c.2));

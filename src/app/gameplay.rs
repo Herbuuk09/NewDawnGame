@@ -229,6 +229,14 @@ impl App {
             g.god_mode = false;
         }
         let moved = g.player.update(&g.world, input, g.god_mode || bench_survival, g.spawn, f.dt);
+        if let Some(nth) = self.bench.as_mut().and_then(|b| b.fell_now()) {
+            let c = cell_of(g.spawn);
+            if let Some((x, h, z)) = find_tree(c.0, c.2, g.world.terrain(), nth) {
+                g.world.set(x, h + 1, z, AIR);
+                let cells = cut_tree(&g.world, (x, h + 1, z));
+                g.falling.fell(&mut g.world, (x, h + 1, z), vec2(0.6, 0.8), &cells, Some(2));
+            }
+        }
         // Olcum: kamera sabit rotada ucar (fizik/girdi yok sayilir)
         if let Some(b) = &self.bench {
             let (pos, yaw, pitch) = b.camera_at(g.spawn);
@@ -237,7 +245,7 @@ impl App {
             g.player.pitch = pitch;
             // --bench-shot: gorsel kontrol icin istenen gorunum hep acik
             match b.shot() {
-                bench::BenchShot::World | bench::BenchShot::Poses(_) | bench::BenchShot::Water | bench::BenchShot::River(_) => {}
+                bench::BenchShot::World | bench::BenchShot::Poses(_) | bench::BenchShot::Water | bench::BenchShot::River(_) | bench::BenchShot::Tree(_) | bench::BenchShot::Fell(_) => {}
                 bench::BenchShot::Inventory => {
                     if !g.inventory_open {
                         g.inventory_open = true;

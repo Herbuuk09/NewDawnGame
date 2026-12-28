@@ -1,6 +1,7 @@
 use super::*;
-use super::mesh::{finish_builders, pack_geometry, shade_color, water_mesh, MeshBuilder, MeshOutput};
-use super::terrain::{sampled_height, surface_for_height, top_block_y, tree_at};
+use super::mesh::{finish_builders, pack_geometry, shade_color, side_uv, water_mesh, MeshBuilder, MeshOutput};
+use super::terrain::{sampled_height, surface_for_height, top_block_y};
+use super::trees::tree_at;
 use super::jobs::RegionJob;
 
 /// Yuzey blogunun altindaki katman (gen_chunk_data ile ayni kural)
@@ -188,6 +189,30 @@ fn emit_tops(
     }
 }
 
+/// Uzak agac: govde ve tepe birer kutu. `ground`: topragin ustu
+fn lod_tree(builders: &mut FastMap<(u8, u8), MeshBuilder>, (x, ground, z): (f32, f32, f32), th: f32, tall: bool, crown: bool) {
+    let mut lump = |block: u8, half: f32, y0: f32, y1: f32| {
+        let (x0, x1, z0, z1) = (x - half, x + half, z - half, z + half);
+        let top = [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]];
+        let sides = [
+            (2, [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]]),
+            (3, [[x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [x0, y0, z0]]),
+            (4, [[x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [x0, y0, z1]]),
+            (5, [[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]]),
+        ];
+        let (w, h) = ((half * 2.0) as usize, (y1 - y0).round() as usize);
+        for (face, quad) in std::iter::once((0, top)).chain(sides) {
+            let uv = side_uv(w, if face == 0 { w } else { h });
+            builders.entry((block, face as u8)).or_insert_with(MeshBuilder::new).quad_uv(quad, uv, shade_color(face));
+        }
+    };
+    lump(WOOD, 0.5, ground, ground + th);
+    if crown {
+        let (half, low, high) = if tall { (2.5, 1.5, 3.5) } else { (2.0, 1.0, 1.5) };
+        lump(LEAVES, half, ground + th - low, ground + th + high);
+    }
+}
+
 /// Bir chunk'in LOD hucreleri, duvar parcalari ve agaclari.
 /// `region` verilirse (bolge mesh'i) ayni bolgedeki komsu chunk'larin ayni
 /// adimla cizildigi bilinir: kenar duvarlari gereksiz yere derine inmez.
@@ -207,9 +232,14 @@ fn lod_parts(
         if let Some(blocks) = blocks {
             if (0..16).contains(&x) && (0..16).contains(&z) {
                 let mut top_y = scan_top;
-                let skipped = |b: u8| matches!(b, AIR | WOOD | LEAVES) || is_plant(b);
+                let skipped = |b: u8| matches!(b, AIR | WOOD | LEAVES) || is_plant(b) || is_branch(b);
                 while top_y > 0 && skipped(blocks[idx(x, top_y, z)]) {
                     top_y -= 1;
+                }
+                // Govdenin koku topraga iner: yuzey yine cimendir
+                let ground = terrain_height(cx * 16 + x, cz * 16 + z, terrain);
+                if top_y < ground && blocks.get(idx(x, ground, z)) == Some(&WOOD) {
+                    return (ground, GRASS);
                 }
                 return (top_y, blocks[idx(x, top_y, z)]);
             }
@@ -318,66 +348,13 @@ fn lod_parts(
                 }
             }
 
-            let tree_x = cx * 16 + x as i32 + (step / 2) as i32;
-            let tree_z = cz * 16 + z as i32 + (step / 2) as i32;
-            // Uzakta genisletilen nehrin icinde agac kalmasin
-            if let Some((tree_h, tree_height)) = tree_at(tree_x, tree_z, terrain).filter(|_| block != WATER) {
-                let tx = tree_x as f32;
-                let tz = tree_z as f32;
-                let trunk_y0 = tree_h as f32 + 0.5;
-                let trunk_y1 = trunk_y0 + tree_height as f32;
-                builders.entry((WOOD, 2)).or_insert_with(MeshBuilder::new).quad(
-                    [
-                        [tx - 1.0, trunk_y0, tz - 1.0],
-                        [tx - 1.0, trunk_y0, tz + 1.0],
-                        [tx + 1.0, trunk_y0, tz + 1.0],
-                        [tx + 1.0, trunk_y0, tz - 1.0],
-                    ],
-                    shade_color(0),
-                );
-
-                if leaf_quality > 0 {
-                    let crown_y0 = trunk_y1 - 1.0;
-                    let crown_y1 = crown_y0 + 2.5;
-                    let leaves = builders.entry((LEAVES, 0)).or_insert_with(MeshBuilder::new);
-                    leaves.quad(
-                        [
-                            [tx - 2.0, crown_y1, tz - 2.0],
-                            [tx - 2.0, crown_y1, tz + 2.0],
-                            [tx + 2.0, crown_y1, tz + 2.0],
-                            [tx + 2.0, crown_y1, tz - 2.0],
-                        ],
-                        shade_color(0),
-                    );
-                    for quad in [
-                        [
-                            [tx - 2.0, crown_y0, tz - 2.0],
-                            [tx + 2.0, crown_y0, tz - 2.0],
-                            [tx + 2.0, crown_y1, tz - 2.0],
-                            [tx - 2.0, crown_y1, tz - 2.0],
-                        ],
-                        [
-                            [tx + 2.0, crown_y0, tz + 2.0],
-                            [tx - 2.0, crown_y0, tz + 2.0],
-                            [tx - 2.0, crown_y1, tz + 2.0],
-                            [tx + 2.0, crown_y1, tz + 2.0],
-                        ],
-                        // Dogu / bati yuzleri (eskiden yoktu: yandan bakinca tac delikti)
-                        [
-                            [tx + 2.0, crown_y0, tz - 2.0],
-                            [tx + 2.0, crown_y0, tz + 2.0],
-                            [tx + 2.0, crown_y1, tz + 2.0],
-                            [tx + 2.0, crown_y1, tz - 2.0],
-                        ],
-                        [
-                            [tx - 2.0, crown_y0, tz + 2.0],
-                            [tx - 2.0, crown_y0, tz - 2.0],
-                            [tx - 2.0, crown_y1, tz - 2.0],
-                            [tx - 2.0, crown_y1, tz + 2.0],
-                        ],
-                    ] {
-                        leaves.quad(quad, shade_color(2));
-                    }
+            // Yakin halkada hucrenin butun agaclari, uzakta yalniz ortasindaki
+            let spots = if step == 2 { 0..2 } else { step as i32 / 2..step as i32 / 2 + 1 };
+            for (dx, dz) in spots.clone().flat_map(|dz| spots.clone().map(move |dx| (dx, dz))) {
+                let (tx, tz) = (cx * 16 + x as i32 + dx, cz * 16 + z as i32 + dz);
+                // Uzakta genisletilen nehrin icinde agac kalmasin
+                if let Some((h, th)) = tree_at(tx, tz, terrain).filter(|_| block != WATER) {
+                    lod_tree(&mut builders, (tx as f32, h as f32 + 0.5, tz as f32), th as f32, terrain.tall_trees, leaf_quality > 0);
                 }
             }
         }

@@ -1,5 +1,7 @@
 //! Yere esya birakma (spawn_drop) ve yerdeki esyalarin her kare islenmesi.
 use super::*;
+use crate::falling::TreeEvent;
+use crate::sound::Sound;
 
 /// Yere esya birakabilen ag oturumu (testte sahtesi kullanilir)
 pub trait ItemSink {
@@ -106,6 +108,17 @@ pub fn spawn_drop<S: ItemSink>(
 }
 
 impl App {
+    /// Devrilen agactan dusen esya
+    pub(super) fn drop_felled(&mut self, at: Vec3, id: u8, count: u32) {
+        let g = &mut self.game;
+        if g.god_mode {
+            return;
+        }
+        // Host esyayi yalniz oyuncunun eriminde kabul eder
+        let at = if self.net.session.is_some() { g.player.pos + (at - g.player.pos).clamp_length_max(protocol::MAX_DROP_DISTANCE - 2.5) } else { at };
+        spawn_drop(&mut g.dropped, self.net.session.as_mut(), at, id, count, 1.5, 0.4);
+    }
+
     /// Yerdeki esyalar (fizik ve toplama) ve parcaciklar
     pub(super) fn tick_items(&mut self, f: &Frame) {
         if !self.world_ticking(f) {
@@ -113,6 +126,19 @@ impl App {
         }
         let g = &mut self.game;
         g.particles.update(&g.world, f.dt);
+        // Devrilen agaclar: sesleri, parcaciklari ve (kesen oyuncuda) kutukleri
+        let dust = self.settings.particles.then_some(&mut g.particles);
+        let events = g.falling.update(&g.world, f.dt, dust);
+        let ear = g.player.pos;
+        for e in events {
+            match e {
+                TreeEvent::Creak(at) => self.block_sounds.play(Sound::Creak, at.distance(ear)),
+                TreeEvent::Rustle(at) => self.block_sounds.play(Sound::Leaves, at.distance(ear)),
+                TreeEvent::Crash(at) => self.block_sounds.play(Sound::Crash, at.distance(ear)),
+                TreeEvent::Drop(at, id, count) => self.drop_felled(at, id, count),
+            }
+        }
+        let g = &mut self.game;
         let mut requests = Vec::new();
         if g.dropped.update(&g.world, f.dt, g.player.pos, !g.health.dead, &mut g.inventory, &mut requests) {
             g.name_timer = g.name_timer.max(1.2);

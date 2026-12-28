@@ -12,7 +12,7 @@
 //! Kamera iki tik arasini yumusakca ara degerler: goruntu 20 FPS'e dusmez.
 use super::settings::Settings;
 use super::survival::fall_damage;
-use super::world::{cell_of, collides, collides_crawling, has_support, World};
+use super::world::{branch_floor, cell_of, collides, collides_crawling, has_support, World};
 use super::WATER;
 use macroquad::prelude::*;
 
@@ -85,6 +85,21 @@ fn contact(pos: f32, vel: f32) -> Option<f32> {
     };
     let ahead = (at - pos) * vel.signum();
     (ahead > 0.0 && ahead <= vel.abs()).then_some(at)
+}
+
+/// Ince dala dayanirken: `from`dan `to`ya giden yolun bos kalan kismi
+fn slide(from: Vec3, to: Vec3, blocked: impl Fn(Vec3) -> bool) -> Vec3 {
+    let (mut free, mut hit) = (0.0, 1.0);
+    for _ in 0..7 {
+        let mid = (free + hit) * 0.5;
+        if blocked(from.lerp(to, mid)) {
+            hit = mid;
+        } else {
+            free = mid;
+        }
+    }
+    // Duvara zaten dayaliysa oldugu yerde kalir
+    if from.distance(to) * free > 0.01 { from.lerp(to, free) } else { from }
 }
 
 /// Bu karedeki hareket girdisi (menu / sohbet acikken hepsi kapali)
@@ -445,11 +460,10 @@ impl Player {
             blocked = true;
             // Duvara kadar ilerle (eskiden bu tikteki hareket tamamen iptal
             // oluyordu: oyuncu duvardan 0.3 bloga kadar uzakta duruyordu)
-            if let Some(x) = contact(self.pos.x, self.vel.x) {
-                let at = vec3(x, self.pos.y, self.pos.z);
-                if !self.blocked(world, at) && !(guard && !has_support(world, at)) {
-                    self.pos.x = x;
-                }
+            let wall = contact(self.pos.x, self.vel.x).map(|x| vec3(x, self.pos.y, self.pos.z)).filter(|&at| !self.blocked(world, at));
+            let at = wall.unwrap_or_else(|| slide(self.pos, np, |p| self.blocked(world, p)));
+            if !(guard && !has_support(world, at)) {
+                self.pos.x = at.x;
             }
             self.vel.x = 0.0;
         } else if guard && !has_support(world, np) {
@@ -461,11 +475,10 @@ impl Player {
         np.z += self.vel.z;
         if self.blocked(world, np) {
             blocked = true;
-            if let Some(z) = contact(self.pos.z, self.vel.z) {
-                let at = vec3(self.pos.x, self.pos.y, z);
-                if !self.blocked(world, at) && !(guard && !has_support(world, at)) {
-                    self.pos.z = z;
-                }
+            let wall = contact(self.pos.z, self.vel.z).map(|z| vec3(self.pos.x, self.pos.y, z)).filter(|&at| !self.blocked(world, at));
+            let at = wall.unwrap_or_else(|| slide(self.pos, np, |p| self.blocked(world, p)));
+            if !(guard && !has_support(world, at)) {
+                self.pos.z = at.z;
             }
             self.vel.z = 0.0;
         } else if guard && !has_support(world, np) {
@@ -515,6 +528,9 @@ impl Player {
                 {
                     self.pos.y = surface;
                     surface -= 1.0;
+                }
+                if let Some(top) = branch_floor(world, self.pos, self.pos.y - np.y) {
+                    self.pos.y = top;
                 }
                 landed = !self.on_ground;
                 if flying {
@@ -627,6 +643,31 @@ mod tests {
         run(&mut p, world, MoveInput::default(), 20);
         assert!(p.on_ground);
         p
+    }
+
+    /// Ince dal: yandan durdurur, ustunde durulur, altindan gecilir
+    #[test]
+    fn branch_blocks_and_carries_the_player() {
+        let mut world = flat_world();
+        // x = 3'te, z boyunca uzanan dal; goz hizasinda
+        world.set(3, 22, 0, crate::blocks::BRANCH + 2);
+        let mut p = standing(&world);
+        run(&mut p, &world, input(true, false, false, false), 60);
+        let gap = 3.0 - crate::world::BRANCH_THICK * 0.5 - HALF_W - p.pos.x;
+        assert!((0.0..0.05).contains(&gap), "{gap}");
+        // Bas hizasinin ustundeki dalin altindan gecer
+        world.set(3, 22, 0, crate::AIR);
+        world.set(3, 24, 0, crate::blocks::BRANCH + 2);
+        run(&mut p, &world, input(true, false, false, false), 40);
+        assert!(p.pos.x > 5.0);
+        // Dalin ustune duser, orada durur ve egilince kenarindan dusmez
+        p.place(vec3(3.0, 27.0, 0.0));
+        run(&mut p, &world, MoveInput::default(), 40);
+        assert!(p.on_ground && (p.pos.y - 24.0 - crate::world::BRANCH_THICK * 0.5).abs() < 0.001, "{}", p.pos.y);
+        run(&mut p, &world, input(true, false, true, false), 60);
+        assert!(p.on_ground && p.pos.y > 24.0);
+        run(&mut p, &world, input(true, false, false, false), 40);
+        assert_eq!(p.pos.y, 20.5, "dalin ucundan yere iner");
     }
 
     #[test]

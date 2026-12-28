@@ -86,12 +86,30 @@ impl MeshBuilder {
     pub(super) fn new() -> Self {
         MeshBuilder { v: Vec::new() }
     }
-    pub(super) fn quad(&mut self, p: [[f32; 3]; 4], c: Color) {
-        self.quad_uv(p, [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]], c);
-    }
     /// Her kose icin doku UV'si disaridan verilir (birlestirilmis yuzeylerde 0..N tekrar eder).
     pub(super) fn quad_uv(&mut self, p: [[f32; 3]; 4], uv: [[f32; 2]; 4], c: Color) {
         self.quad_uv_lit(p, uv, c, [[crate::render::VERTEX_LIGHT, 0]; 4]);
+    }
+    /// Konumu vertex'in tuttugu 1/16 bloga yuvarlar
+    pub(super) fn snap(p: Vec3) -> Vec3 {
+        (p * 16.0).round() / 16.0
+    }
+    /// Ince odun cubuk: `a` yari boyu, `p` ve `q` yari kalinliklari. Doku ezilmez:
+    /// UV dokunun pikseli. Her yuz `push(yon, dortgen)` ile verilir
+    fn stick(center: Vec3, a: Vec3, p: Vec3, q: Vec3, mut push: impl FnMut(Vec3, Vec<MeshVertex>), shade: impl Fn(Vec3) -> Color, light: [u8; 2]) {
+        for (n, u, v) in [(p, q, a), (-p, q, a), (q, p, a), (-q, p, a), (a, p, q), (-a, p, q)] {
+            let c = center + n;
+            let mut b = MeshBuilder::new();
+            let (w, h) = ((u.length() * 16.0).round(), (v.length() * 16.0).round());
+            b.quad_uv_lit(
+                [c + u - v, c + u + v, c - u + v, c - u - v].map(|p| Self::snap(p).to_array()),
+                [[8.0 + w, 2.0 * h], [8.0 + w, 0.0], [8.0 - w, 0.0], [8.0 - w, 2.0 * h]],
+                shade(n),
+                [light; 4],
+            );
+            b.v.iter_mut().for_each(|v| v.tex[2] = crate::render::FINE_UV);
+            push(n, b.v);
+        }
     }
     /// Isikli dortgen; `light` her kosenin isigi (bkz. CornerLight)
     fn quad_uv_lit(&mut self, p: [[f32; 3]; 4], uv: [[f32; 2]; 4], c: Color, light: CornerLight) {
@@ -266,6 +284,26 @@ pub fn rot_for_front(front: usize) -> u8 {
 
 /// Tam detay mesh'i; yonlu bloklar (`facing`) birlestirilmeden, donmus
 /// dokuyla tek tek cizilir.
+/// Dalin yuzleri: govdeden uca yatay cubuk ve ortasindan 45 derece cikan kucuk
+/// dal. `add(yon, dortgen)`; egik yuzler yon culling'ine girmez (PLANT_DIR).
+pub(super) fn branch_quads(at: Vec3, b: u8, light: [u8; 2], mut add: impl FnMut(u8, Vec<MeshVertex>)) {
+    let Some(((dx, dz), up)) = branch_dir(b) else {
+        return;
+    };
+    let (along, side) = (vec3(dx as f32, 0.0, dz as f32), vec3(dz as f32, 0.0, dx as f32));
+    let face = |n: Vec3| match n {
+        n if n.y.abs() > n.x.abs().max(n.z.abs()) => (n.y < 0.0) as usize,
+        n if n.x.abs() > n.z.abs() => 2 + (n.x < 0.0) as usize,
+        n => 4 + (n.z < 0.0) as usize,
+    };
+    let shade = |n: Vec3| shade_color(face(n));
+    let half = super::physics::BRANCH_THICK * 0.5;
+    MeshBuilder::stick(at, along * 0.5, Vec3::Y * half, side * half, |n, q| add(face(n) as u8, q), shade, light);
+    let rise = along + Vec3::Y * up as f32;
+    let across = along - Vec3::Y * up as f32;
+    MeshBuilder::stick(at + rise * 0.28, rise * 0.32, across * 0.09, side * 0.125, |_, q| add(PLANT_DIR, q), shade, light);
+}
+
 pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: &Facings) -> MeshOutput {
     let v = Volume(vol);
     let rotated = |x: i32, y: i32, z: i32| !facing.is_empty() && facing.contains_key(&(x, y, z));
@@ -492,6 +530,23 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
                 .quad_uv_lit(quad, uv, Color::new(shade[face], shade[face], shade[face], 1.0), l);
         }
     }
+    // Dallar: yatay cubuk ve ortasindan 45 derece cikan kucuk dal
+    for y in 0..=max_y {
+        for z in 0..16 {
+            for x in 0..16 {
+                let b = v.get(x, y, z);
+                if !is_branch(b) {
+                    continue;
+                }
+                let l = lit(x, y, z);
+                let light = [light::sky_of(l) * 4, light::block_of(l) * 4];
+                let at = vec3((base_x + x) as f32, y as f32, (base_z + z) as f32);
+                branch_quads(at, b, light, |dir, quad| {
+                    rot_builders.entry((WOOD, dir, 2)).or_insert_with(MeshBuilder::new).v.extend(quad);
+                });
+            }
+        }
+    }
     let mut opaque = finish_builders(builders, true);
     for ((block, face, tex), builder) in rot_builders {
         let vertices = builder.finish();
@@ -509,7 +564,8 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
             center_light[dst..dst + 16].copy_from_slice(&lights[src..src + 16]);
         }
     }
-    // Ayri cizilen bloklar (mesale, kapi) ve bitkiler
+    // Ayri cizilen bloklar (mesale, kapi), bitkiler ve yaprak bloklarinin yapraklari
+    let mut sprigs: FastMap<u8, MeshBuilder> = FastMap::default();
     let mut plants: FastMap<(u8, u8), MeshBuilder> = FastMap::default();
     let mut specials = Vec::new();
     for y in 0..=max_y {
@@ -518,6 +574,23 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
                 let b = v.get(x, y, z);
                 if b == TORCH || is_door(b) {
                     specials.push((base_x + x, y, base_z + z));
+                } else if b == LEAVES {
+                    for (dir, n) in [(0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)].into_iter().enumerate() {
+                        let front = (x + n.0, y + n.1, z + n.2);
+                        if v.get(front.0, front.1, front.2) != AIR {
+                            continue;
+                        }
+                        let l = lit(front.0, front.1, front.2);
+                        let light = [light::sky_of(l) * 4, light::block_of(l) * 4];
+                        super::trees::sprigs((base_x + x, y, base_z + z), dir, |kind, quad| {
+                            sprigs.entry(kind).or_insert_with(MeshBuilder::new).quad_uv_lit(
+                                quad.map(|p| p.to_array()),
+                                [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]],
+                                shade_color(dir),
+                                [light; 4],
+                            )
+                        });
+                    }
                 } else if is_plant(b) {
                     let l = lit(x, y, z);
                     let light = [light::sky_of(l) * 4, light::block_of(l) * 4];
@@ -532,6 +605,7 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
         }
     }
     opaque.extend(plants.into_iter().map(|(tex, b)| RawMesh { tex, dir: PLANT_DIR, vertices: b.finish() }));
+    opaque.extend(sprigs.into_iter().map(|(kind, b)| RawMesh { tex: (LEAF_SPRIG, kind), dir: SPRIG_DIR, vertices: b.finish() }));
     MeshOutput {
         opaque,
         water: water_mesh(water_builder),
@@ -541,8 +615,11 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
 }
 
 /// Bitki yuzlerinin yonu: hep cizilir (iki yandan gorunur) ve golge dusurmez.
-/// Yonlerin sonuncusu: opak araliklarin en sonunda durur.
+/// Opak araliklarin sonunda durur.
 pub const PLANT_DIR: u8 = 6;
+/// Yaprak bloklarinin yuzundeki yapraklar: bitkiler gibi, ama yalniz yakinda
+/// cizilir (bkz. scene::SPRIG_DISTANCE). Yonlerin sonuncusu.
+pub const SPRIG_DIR: u8 = 7;
 
 /// Bir hucreye capraz iki dik yuz. Kimi hucrede resim aynalanir: yan yana
 /// otlar birbirinin aynisi durmasin.
@@ -558,14 +635,14 @@ fn add_plant(builder: &mut MeshBuilder, (x, y, z): Cell, light: [u8; 2]) {
     }
 }
 
-/// Kup olarak mesh'e giren blok (mesale, kapi ve bitkiler ayri cizilir)
+/// Kup olarak mesh'e giren blok (mesale, kapi, dal ve bitkiler ayri cizilir)
 pub fn is_cube(b: u8) -> bool {
-    b != AIR && b != WATER && b != TORCH && !is_door(b) && !is_plant(b)
+    b != AIR && b != WATER && b != TORCH && !is_door(b) && !is_plant(b) && !is_branch(b)
 }
 
 /// Arkasindaki yuzu gostermeyen (gizlemeyen) blok
 pub fn shows_behind(n: u8) -> bool {
-    matches!(n, AIR | WATER | GLASS | TORCH) || is_door(n) || is_plant(n)
+    matches!(n, AIR | WATER | GLASS | TORCH) || is_door(n) || is_plant(n) || is_branch(n)
 }
 
 pub(super) fn water_mesh(builder: MeshBuilder) -> Vec<RawMesh> {
@@ -604,7 +681,7 @@ mod tests {
         let mut end = 0;
         let mut last_dir = None;
         for r in &mesh.opaque {
-            assert!(r.dir <= PLANT_DIR, "tam detayda yon bilinmeli");
+            assert!(r.dir <= SPRIG_DIR, "tam detayda yon bilinmeli");
             assert!(last_dir.is_none_or(|d| d < r.dir), "yonler sirali ve tekil olmali");
             assert_eq!(r.start, end, "araliklar bitisik olmali");
             assert!(r.count > 0 && r.count % 6 == 0);

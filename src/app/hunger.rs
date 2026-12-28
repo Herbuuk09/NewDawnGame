@@ -51,7 +51,7 @@ impl App {
             g.name_timer = g.name_timer.max(1.2);
         }
         // Yerken kol sallanir (digerleri de gorur)
-        if g.hunger.eating.is_some() && g.player_anim.swing() {
+        if g.hunger.eating.is_some() && g.player_anim.swing(None) {
             g.swing_seq = g.swing_seq.wrapping_add(1);
         }
         if g.hunger.food != food_before {

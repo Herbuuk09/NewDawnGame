@@ -198,11 +198,16 @@ fn client_gets_saved_world_names_and_validated_edits() {
     net.clients[0].send_block(0, -1, 0, 3); // dunya yuksekligi disi: reddedilmeli
     net.clients[0].send_block(900, 3, 3, 3); // cok uzak: reddedilmeli
     net.clients[0].send_block(1, 3, 3, 3); // erisim icinde: kabul
+    // Agac: erimde olan ulasir, uzaktaki reddedilir
+    net.clients[0].send_fell((900, 3, 3), [1.0, 0.0], vec![(0, 1, 0)]);
+    net.clients[0].send_fell((1, 3, 3), [1.0, 0.0], vec![(0, 1, 0), (-3, 14, 3)]);
     net.clients[0].send_chat("merhaba");
     net.pump("blok ve sohbet", |_, _| {}, |net| {
         net.host_saw(|e| matches!(e, NetEvent::Chat(l) if l.starts_with("Ali:")))
     });
     assert!(net.host_saw(|e| matches!(e, NetEvent::Block { x: 1, y: 3, z: 3, id: 3 })));
+    assert!(net.host_saw(|e| matches!(e, NetEvent::Fell { at: (1, 3, 3), cells, .. } if cells.len() == 2)));
+    assert!(!net.host_saw(|e| matches!(e, NetEvent::Fell { at: (900, ..), .. })));
     assert!(!net.host_saw(|e| matches!(e, NetEvent::Block { x: 900, .. } | NetEvent::Block { y: -1, .. })));
     assert!(net.host_saw(|e| *e == NetEvent::Chat("Ali: merhaba".to_string())));
 }

@@ -251,7 +251,25 @@ pub fn draw_first_person_hand(
     if let Some(id) = held {
         let view = Mat4::from_cols(right.extend(0.0), up.extend(0.0), (-front).extend(0.0), eye.extend(1.0));
         let bob = Mat4::from_translation(vec3(bob_x, bob_y + breathe, 0.0)) * Mat4::from_rotation_x(breath * 0.008);
-        draw_item(view * bob * held_in_view(id, s), id, textures);
+        if anim.axe <= 0.0 || !crate::survival::is_axe(held) {
+            draw_item(view * bob * held_in_view(id, s), id, textures);
+            return;
+        }
+        // Balta iki elle: kollar da gorunur
+        let axe = axe::in_view(held_in_view(id, 0.0), s, anim.axe);
+        draw_item(view * bob * axe, id, textures);
+        let reg = models::registry();
+        let Some((pi, def)) = models::index_in(&reg, models::PLAYER_NAME).and_then(|pi| Some((pi, reg.get(pi as usize)?))) else {
+            return;
+        };
+        let texture = player_texture(def, look, false);
+        let mut batch = CubeBatch::new();
+        for (name, place) in axe::arms_in_view(def, axe, anim.axe).into_iter().flatten() {
+            if let Some(i) = def.part(name) {
+                models::add_parts(&mut batch, pi, &models::subtree(def, i, view * bob * place), 0.0, brightness, texture.as_ref());
+            }
+        }
+        batch.flush();
         return;
     }
 

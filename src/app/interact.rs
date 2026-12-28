@@ -1,5 +1,6 @@
 //! Bakilan blok, blok kirma / koyma ve firin acma.
 use super::*;
+use crate::sound::Sound;
 
 /// Oyuncunun carpisma kutusunun yari genisligi (world::collides ile ayni)
 const PLAYER_HALF_W: f32 = 0.3;
@@ -341,14 +342,27 @@ impl App {
             }
         }
         // Tiklayinca / kazarken kol sallanir (birinci ve ucuncu sahis)
-        if can_interact
-            && (is_mouse_button_pressed(MouseButton::Left)
-                || is_mouse_button_pressed(MouseButton::Right)
-                || g.breaking.is_some())
+        let posing = self.bench.as_ref().is_some_and(|b| matches!(b.shot(), crate::bench::BenchShot::Poses(_))) && is_axe(f.held);
+        if posing
+            || can_interact
+                && (is_mouse_button_pressed(MouseButton::Left)
+                    || is_mouse_button_pressed(MouseButton::Right)
+                    || g.breaking.is_some())
         {
             // Yeni baslayan her vurus sayilir: digerleri sayac degisince vurusu oynatir
-            if g.player_anim.swing() {
+            if g.player_anim.swing(f.held) {
                 g.swing_seq = g.swing_seq.wrapping_add(1);
+            }
+        }
+        // Balta oduna indi: tak
+        if let Some((cell, ..)) = g.breaking.filter(|_| g.player_anim.struck) {
+            let id = g.world.get(cell.0, cell.1, cell.2);
+            if crate::sound::is_wooden(id) {
+                self.block_sounds.play(Sound::Knock, 0.0);
+                if self.settings.particles {
+                    let at = vec3(cell.0 as f32, cell.1 as f32, cell.2 as f32);
+                    g.particles.chips(at + (f.eye - at).normalize_or_zero() * 0.75, id);
+                }
             }
         }
         match (can_interact, f.target) {
@@ -487,7 +501,7 @@ impl App {
         }
         // Basili tutarak tekrarlanan koyma / tanri modu kirma da kolu sallar
         let fresh_click = is_mouse_button_pressed(MouseButton::Left) || is_mouse_button_pressed(MouseButton::Right);
-        if !fresh_click && (placed_block.is_some() || (g.god_mode && broke_block.is_some())) && g.player_anim.swing() {
+        if !fresh_click && (placed_block.is_some() || (g.god_mode && broke_block.is_some())) && g.player_anim.swing(f.held) {
             g.swing_seq = g.swing_seq.wrapping_add(1);
         }
         if let Some(cell) = use_cell {
@@ -625,10 +639,20 @@ impl App {
             if is_plant(a) {
                 extra.push((above, plant_drops(a, macroquad::rand::gen_range(0.0, 1.0))));
             }
-            // Bu bloga tutunan mesaleler (ustundeki ve yanlarindaki)
-            for facing in 0..=4u8 {
+            // Dogal agac en altindan baltayla kesildi: kesildigi yana, oyuncuya dogru devrilir
+            let felled = if old_id == WOOD && is_axe(held) { cut_tree(&g.world, hit) } else { Vec::new() };
+            if !felled.is_empty() {
+                let dir = [g.player.pos.x - center.x, g.player.pos.z - center.z];
+                if let Some(session) = self.net.session.as_mut() {
+                    let cells = felled.iter().map(|c| ((c.0 - hit.0) as i8, (c.1 - hit.1) as i8, (c.2 - hit.2) as i8)).collect();
+                    session.send_fell(hit, dir, cells);
+                }
+                g.falling.fell(&mut g.world, hit, Vec2::from_array(dir), &felled, Some(branch_sticks(held)));
+            }
+            // Giden bloklara tutunan mesaleler (ustundeki ve yanlarindaki)
+            for (from, facing) in felled.iter().chain([&hit]).flat_map(|c| (0..=4u8).map(move |facing| (*c, facing))) {
                 let s = torch_support(facing);
-                let c = (hit.0 - s.0, hit.1 - s.1, hit.2 - s.2);
+                let c = (from.0 - s.0, from.1 - s.1, from.2 - s.2);
                 if g.world.get(c.0, c.1, c.2) == TORCH && g.world.facing_of(c.0, c.1, c.2) == facing {
                     extra.push((c, one(TORCH)));
                 }
@@ -666,6 +690,9 @@ impl App {
                     g.xp += XP_COAL_ORE;
                 }
                 spawn_drop(&mut g.dropped, self.net.session.as_mut(), center, drop_id, 1, 2.0, 0.4);
+            }
+            if is_branch(old_id) {
+                spawn_drop(&mut g.dropped, self.net.session.as_mut(), center, STICK, branch_sticks(held), 2.0, 0.4);
             }
             for (id, count) in plant_drops(old_id, macroquad::rand::gen_range(0.0, 1.0)) {
                 spawn_drop(&mut g.dropped, self.net.session.as_mut(), center, id, count, 2.0, 0.4);

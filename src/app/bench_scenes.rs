@@ -22,7 +22,8 @@ pub(super) fn draw_pose_sheet(eye: Vec3, textures: &std::collections::HashMap<(u
         Pose { walk_phase: anim.phase, walk_amount: anim.amount, run: anim.run, feet: anim.feet(yaw), hips: anim.hips, ..side }
     };
     let chop = |swing: f32| Pose { swing, held: Some(IRON_PICKAXE), ..side };
-    let top = [base, hold(IRON_PICKAXE), hold(STONE_AXE), hold(IRON_SHOVEL), hold(TORCH), hold(STONE), hold(RAW_BEEF), hold(IRON_INGOT)];
+    let axe = |swing: f32| Pose { swing, axe: 1.0, held: Some(IRON_AXE), ..base };
+    let top = [axe(0.0), axe(0.32), axe(0.43), axe(0.5), hold(TORCH), hold(STONE), hold(IRON_SHOVEL), hold(IRON_INGOT)];
     let mid = [
         walk(4.3, 90),
         walk(4.3, 94),

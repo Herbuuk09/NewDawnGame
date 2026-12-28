@@ -89,7 +89,7 @@ pub(super) fn player_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
     // Her adimda govde hafifce yukari kalkar, omuzlar adima karsi doner
     let bounce = if pose.feet.is_some() { pose.hips } else { (sin * cos * 2.0).abs() * 0.03 * amount.min(1.0) };
     let hit = (pose.swing * PI).sin().max(0.0);
-    let twist = sin * 0.10 * amount + hit * 0.22;
+    let twist = sin * 0.10 * amount + hit * 0.22 * (1.0 - pose.axe) + axe::twist(pose.swing) * pose.axe;
     let breath = (pose.time * 1.7).sin() * (1.0 - amount.min(1.0));
     // `side`: sol +1, sag -1. Kalca one / geri; one giden bacagin dizi bukulur
     let first = if pose.lead < 0.0 { -1.0 } else { 1.0 };
@@ -240,6 +240,7 @@ pub(super) fn player_mats(def: &ModelDef, feet: Vec3, pose: &Pose) -> Vec<Mat4> 
     // Model +Z'si oyuncunun bakis yonune (cos yaw, sin yaw) donsun
     let root = body_root(feet, pose) * def.anchor();
     let [left, right] = [0, 1].map(|i| planted_leg(def, i, pose));
+    let chop = if pose.axe > 0.0 && pose.crawl <= 0.0 && pose.lying <= 0.0 { axe::arms(def, pose.swing) } else { None };
     models::pose_parts(def, &root, |n| {
         let planted = match n {
             "leg_left" => left.map(|l| l.0),
@@ -248,7 +249,13 @@ pub(super) fn player_mats(def: &ModelDef, feet: Vec3, pose: &Pose) -> Vec<Mat4> 
             "shin_right" => right.map(|l| l.1),
             _ => None,
         };
-        let stand = || planted.or_else(|| player_part_pose(n, pose));
+        let stand = || {
+            let own = planted.or_else(|| player_part_pose(n, pose));
+            match chop.iter().flatten().find(|a| a.0 == n) {
+                Some(a) => Some(blend(own.unwrap_or_default(), a.1, smooth(pose.axe))),
+                None => own,
+            }
+        };
         match pose.crawl {
             k if k <= 0.0 || pose.lying > 0.0 => stand(),
             k if k >= 1.0 => crawl_part_pose(n, pose),

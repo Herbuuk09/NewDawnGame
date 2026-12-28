@@ -639,7 +639,7 @@ mod tests {
 
     /// `water(x, z)`: derinlik. 4 x 2 chunk'lik havuz, akinti +x yonunde
     fn pool(water: impl Fn(i32, i32) -> u8, steps: usize) -> Sim {
-        let mut s = Sim::new(Terrain { seed: 1, rivers: false });
+        let mut s = Sim::new(Terrain { rivers: false, ..1.into() });
         let mut chunks = Vec::new();
         for cz in 0..2 {
             for cx in 0..4 {
@@ -777,7 +777,7 @@ mod tests {
     #[test]
     #[ignore]
     fn su_suresi() {
-        let mut s = Sim::new(Terrain { seed: 1, rivers: false });
+        let mut s = Sim::new(Terrain { rivers: false, ..1.into() });
         s.load((0..169).map(|i| ((i % 13, i / 13), Some(vec![(20, 6); 256]))).collect());
         let t = std::time::Instant::now();
         (0..50).for_each(|_| s.flow_step());

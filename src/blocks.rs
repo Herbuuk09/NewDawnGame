@@ -52,6 +52,14 @@ pub const FARMLAND: u8 = 27;
 pub const WHEAT_YOUNG: u8 = 28;
 pub const WHEAT_RIPE: u8 = 31;
 
+/// Agac dali: govdeden bir yana uzanan ince odun, ortasindan yukari ya da asagi
+/// capraz bir kucuk dal cikar. 8 hali var (bkz. `branch_dir`); cubuk duser.
+/// Numarasi esyalarin ustunde: 32..99 modlarin
+pub const BRANCH: u8 = 140;
+/// Blok degil, yalniz doku: yaprak bloklarinin yuzundeki sapli yapraklar.
+/// Alti yuzu alti ayri demet (bkz. world::trees::sprigs)
+pub const LEAF_SPRIG: u8 = 148;
+
 // ---- Esyalar (100 ve ustu): envanterde durur ama yere konamaz
 pub const COAL: u8 = 100;
 pub const WOODEN_PICKAXE: u8 = 101;
@@ -95,6 +103,17 @@ pub fn is_wheat_crop(b: u8) -> bool {
 /// blok gidince kirilir
 pub fn is_plant(b: u8) -> bool {
     is_wild_grass(b) || is_wheat_crop(b)
+}
+
+/// Dalin uzandigi yon (x, z) ve kucuk dalin yonu (1 yukari, -1 asagi)
+pub fn branch_dir(b: u8) -> Option<((i32, i32), i32)> {
+    let i = b.checked_sub(BRANCH).filter(|&i| i < 8)?;
+    Some(([(1, 0), (-1, 0), (0, 1), (0, -1)][i as usize % 4], if i >= 4 { 1 } else { -1 }))
+}
+
+/// Agac dali mi
+pub fn is_branch(b: u8) -> bool {
+    branch_dir(b).is_some()
 }
 
 /// Kapi blogu mu (dort hali)
@@ -181,6 +200,7 @@ pub fn face_color(b: u8, ny: i32, var: f32, shade: f32) -> Color {
         DIRT => (0.50, 0.35, 0.22),
         SAND => (0.86, 0.80, 0.55),
         WOOD => (0.45, 0.32, 0.18),
+        _ if is_branch(b) => (0.45, 0.32, 0.18),
         LEAVES => (0.20, 0.48, 0.16),
         SNOW => (0.95, 0.96, 0.98),
         PLANKS => (0.80, 0.60, 0.30),
@@ -227,6 +247,7 @@ pub fn block_name(b: u8) -> &'static str {
         SAND => "Kum",
         WOOD => "Odun",
         LEAVES => "Yaprak",
+        _ if is_branch(b) => "Dal",
         PLANKS => "Tahta",
         SNOW => "Kar",
         COAL_ORE => "Kömür Cevheri",

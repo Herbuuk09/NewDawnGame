@@ -36,7 +36,7 @@ pub const HOST_ID: u64 = 0;
 #[derive(Clone, Debug, PartialEq)]
 pub enum NetEvent {
     /// `pvp`: oyuncular birbirine vurabilir mi (host'un dunya ayari)
-    World { seed: u32, rivers: bool, spawn: [f32; 3], pvp: bool },
+    World { seed: u32, rivers: bool, tall_trees: bool, spawn: [f32; 3], pvp: bool },
     /// Oyuncu sohbeti ("Isim: metin", isim host tarafindan yazilir)
     Chat(String),
     /// Sistem satiri (olum, katildi / ayrildi). Oyuncular taklit edemez.
@@ -46,6 +46,8 @@ pub enum NetEvent {
     /// Bir oyuncunun gorunumu (katilinca ve degisince; host'unki dahil)
     PlayerSkin { id: u64, skin: SkinData },
     Block { x: i32, y: i32, z: i32, id: u8 },
+    /// Baskasi agac devirdi (bkz. Msg::Fell)
+    Fell { at: (i32, i32, i32), dir: [f32; 2], cells: Vec<(i8, i8, i8)> },
     /// Host'un kayitli dunyasindan degistirilmis chunk (RLE)
     Chunk { cx: i32, cz: i32, data: Vec<u8> },
     Name { id: u64, name: String },
@@ -299,6 +301,7 @@ impl MultiplayerSession {
                         let welcome = encode(&Msg::Welcome {
                             seed: host.terrain.seed,
                             rivers: host.terrain.rivers,
+                            tall_trees: host.terrain.tall_trees,
                             spawn: host.spawn,
                             pvp: host.pvp,
                         });
@@ -515,6 +518,16 @@ impl MultiplayerSession {
     /// Bu oyuncunun yaptigi blok degisikligini herkese duyurur.
     pub fn send_block(&mut self, x: i32, y: i32, z: i32, id: u8) {
         let msg = Msg::Block { x, y, z, id };
+        if let Some(state) = self.client.as_mut() {
+            state.send_reliable(&msg);
+        } else if let Some(host) = self.host.as_mut() {
+            host.broadcast_reliable(None, &msg);
+        }
+    }
+
+    /// Bu oyuncunun devirdigi agac (herkese)
+    pub fn send_fell(&mut self, at: (i32, i32, i32), dir: [f32; 2], cells: Vec<(i8, i8, i8)>) {
+        let msg = Msg::Fell { at, dir, cells };
         if let Some(state) = self.client.as_mut() {
             state.send_reliable(&msg);
         } else if let Some(host) = self.host.as_mut() {

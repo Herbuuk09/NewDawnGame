@@ -41,6 +41,11 @@ pub struct Animator {
     /// Vurus ilerlemesi (0..1); `swing()` ile baslar
     swing_t: f32,
     swinging: bool,
+    /// Bu vurus baltayla iki elle mi, iki elli tutusa gecis (0..1) ve son
+    /// karede balta hedefe degdi mi
+    two_handed: bool,
+    pub axe: f32,
+    pub struck: bool,
     /// Son karedeki yatay hiz (blok / saniye)
     pub speed: f32,
     /// Havada olma miktari (0..1) ve nefes alma saati (sn)
@@ -103,8 +108,14 @@ impl Animator {
             // Adimlar gercekten gidilen yol kadar ilerler: bacaklar hizla eslesir
             self.phase = (self.phase + moved.min(1.0) * PI / step_length(self.speed)) % TAU;
         }
+        // Ust uste vururken eller saptan ayrilmaz
+        let chopping = self.swinging && self.two_handed;
+        self.axe = (self.axe + if chopping { dt / 0.12 } else { -dt / 0.3 }).clamp(0.0, 1.0);
+        self.struck = false;
         if self.swinging {
-            self.swing_t += dt / 0.28;
+            let before = self.swing_t;
+            self.swing_t += dt / if self.two_handed { axe::SECS } else { 0.28 };
+            self.struck = self.two_handed && before < axe::IMPACT && self.swing_t >= axe::IMPACT;
             if self.swing_t >= 1.0 {
                 self.swing_t = 0.0;
                 self.swinging = false;
@@ -252,12 +263,14 @@ impl Animator {
         }))
     }
 
-    /// Kol vurusunu baslatir (calisan vurus bitmeden yenisi baslamaz).
+    /// Kol vurusunu baslatir (calisan vurus bitmeden yenisi baslamaz). `held`
+    /// baltaysa iki elle yandan vurulur.
     /// Yeni bir vurus basladiysa true (ag: PlayerState::swing_seq bunu sayar).
-    pub fn swing(&mut self) -> bool {
+    pub fn swing(&mut self, held: Option<u8>) -> bool {
         if self.swinging {
             return false;
         }
+        self.two_handed = crate::survival::is_axe(held);
         self.swinging = true;
         self.swing_t = 0.0;
         true
@@ -334,7 +347,7 @@ impl RemoteAvatar {
                 self.last_y = target.y;
             }
             Some(prev) if prev != s.swing_seq => {
-                self.anim.swing();
+                self.anim.swing((s.held != 0).then_some(s.held));
             }
             Some(_) => {}
         }
@@ -412,6 +425,7 @@ impl RemoteAvatar {
             walk_amount: self.anim.amount,
             run: self.anim.run,
             swing: self.anim.swing_progress(),
+            axe: self.anim.axe,
             crouch: self.crouch,
             hurt: (self.hurt / HURT_FLASH_SECS).clamp(0.0, 1.0),
             air: self.anim.air,

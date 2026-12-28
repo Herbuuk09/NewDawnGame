@@ -167,6 +167,14 @@ impl App {
                 }
             }
         }
+        // Devrilen agaclar: kesilen blok yukarida kalkti
+        if self.game.in_game {
+            for (at, dir, cells) in std::mem::take(&mut self.net.pending_fells) {
+                let cells: Vec<Cell> = cells.iter().map(|c| (at.0 + c.0 as i32, at.1 + c.1 as i32, at.2 + c.2 as i32)).collect();
+                let g = &mut self.game;
+                g.falling.fell(&mut g.world, at, Vec2::from_array(dir), &cells, None);
+            }
+        }
         // Blok yonleri: bloklardan sonra (yeni blok yonunu siler, bkz. World::set)
         if self.game.in_game && !self.net.pending_facings.is_empty() {
             for (x, y, z, rot) in std::mem::take(&mut self.net.pending_facings) {
@@ -288,10 +296,11 @@ impl App {
             NetEvent::World {
                 seed,
                 rivers,
+                tall_trees,
                 spawn: remote_spawn,
                 pvp,
             } => {
-                let (loaded, loaded_spawn) = start_world(Terrain { seed, rivers });
+                let (loaded, loaded_spawn) = start_world(Terrain { seed, rivers, tall_trees });
                 self.game.world = loaded;
                 let mut spawn = vec3(remote_spawn[0], remote_spawn[1], remote_spawn[2]);
                 if spawn == Vec3::ZERO {
@@ -336,6 +345,7 @@ impl App {
             NetEvent::Chat(message) => self.chat.push(message),
             NetEvent::System { text } => self.chat.push_system(text),
             NetEvent::Block { x, y, z, id } => self.net.pending_blocks.push((x, y, z, id)),
+            NetEvent::Fell { at, dir, cells } => self.net.pending_fells.push((at, dir, cells)),
             NetEvent::Chunk { cx, cz, data } => self.game.world.apply_remote_chunk(cx, cz, data),
             // Host kendi adimizi / gorunumumuzu da bize yollar: kendimizi cizmeyiz
             NetEvent::Name { id, .. } | NetEvent::PlayerSkin { id, .. } | NetEvent::PlayerState { id, .. }

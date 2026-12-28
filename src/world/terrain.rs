@@ -1,3 +1,4 @@
+use super::trees::{grow, tree_at, tree_top, REACH as TREE_REACH};
 use super::*;
 
 // ======================= GURULTU =======================
@@ -51,12 +52,14 @@ pub fn fbm(x: f32, z: f32, seed: u32, octaves: u32) -> f32 {
 pub struct Terrain {
     pub seed: u32,
     pub rivers: bool,
+    /// Dalli ve koklu uzun agaclar (onlardan once kurulan dunyada kapali)
+    pub tall_trees: bool,
 }
 
 /// Yeni dunya
 impl From<u32> for Terrain {
     fn from(seed: u32) -> Terrain {
-        Terrain { seed, rivers: true }
+        Terrain { seed, rivers: true, tall_trees: true }
     }
 }
 
@@ -113,20 +116,6 @@ pub fn biome_name(x: i32, z: i32, terrain: Terrain) -> &'static str {
     } else {
         "Çayır"
     }
-}
-
-// Agac varsa (zemin yuksekligi, govde boyu) doner
-pub fn tree_at(x: i32, z: i32, terrain: Terrain) -> Option<(i32, i32)> {
-    let seed = terrain.seed;
-    if hash2(x, z, seed.wrapping_add(777)) >= 0.012 {
-        return None;
-    }
-    let h = terrain_height(x, z, terrain);
-    if h <= SEA + 1 || h >= 40 {
-        return None;
-    }
-    let th = 4 + (hash2(x, z, seed.wrapping_add(999)) * 2.0) as i32;
-    Some((h, th))
 }
 
 /// Cimenin ustunde yetisen ot. Otlar obek obektir: kimi yer sik, kimi yer seyrek
@@ -235,7 +224,7 @@ pub fn put(blocks: &mut [u8], x: i32, y: i32, z: i32, b: u8, force: bool) {
 
 pub fn gen_chunk_data(cx: i32, cz: i32, terrain: Terrain) -> ChunkData {
     let seed = terrain.seed;
-    // Arazi GEN_HEIGHT'in altinda kalir (en yuksek dag 56, agac tepesi +6)
+    // Arazi GEN_HEIGHT'in altinda kalir (en yuksek dag 56; agac 39'un ustunde yetismez, en cok 16 yukselir)
     let mut blocks = vec![AIR; GEN_VOLUME];
     let mut meadow: Vec<(i32, i32, i32)> = Vec::with_capacity(LAYER);
 
@@ -287,26 +276,11 @@ pub fn gen_chunk_data(cx: i32, cz: i32, terrain: Terrain) -> ChunkData {
     }
 
     // Agaclar (komsu chunk'tan tasan yapraklar icin kenar payi var)
-    for tz in -2..18 {
-        for tx in -2..18 {
-            let wx = cx * 16 + tx;
-            let wz = cz * 16 + tz;
-            if let Some((h, th)) = tree_at(wx, wz, terrain) {
-                let top = h + th;
-                for ly in (top - 2)..=(top + 1) {
-                    let r: i32 = if ly >= top { 1 } else { 2 };
-                    for dz in -r..=r {
-                        for dx in -r..=r {
-                            if r == 2 && dx.abs() == 2 && dz.abs() == 2 {
-                                continue;
-                            }
-                            put(&mut blocks, tx + dx, ly, tz + dz, LEAVES, false);
-                        }
-                    }
-                }
-                for ly in (h + 1)..=top {
-                    put(&mut blocks, tx, ly, tz, WOOD, true);
-                }
+    for tz in -TREE_REACH..16 + TREE_REACH {
+        for tx in -TREE_REACH..16 + TREE_REACH {
+            let at = (cx * 16 + tx, cz * 16 + tz);
+            if let Some(tree) = tree_at(at.0, at.1, terrain) {
+                grow(&mut blocks, (tx, tz), at, tree, terrain);
             }
         }
     }
@@ -357,10 +331,10 @@ pub(super) fn procedural_bounds(cx: i32, cz: i32, terrain: Terrain) -> (i32, i32
             max_y = max_y.max((h + 1).max(SEA));
         }
     }
-    for tz in -2..18 {
-        for tx in -2..18 {
+    for tz in -TREE_REACH..16 + TREE_REACH {
+        for tx in -TREE_REACH..16 + TREE_REACH {
             if let Some((h, th)) = tree_at(cx * 16 + tx, cz * 16 + tz, terrain) {
-                max_y = max_y.max(h + th + 1);
+                max_y = max_y.max(tree_top(h, th, terrain));
             }
         }
     }

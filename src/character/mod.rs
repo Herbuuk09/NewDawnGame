@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 mod animator;
+mod axe;
 mod body;
 mod cubes;
 mod held;
@@ -63,6 +64,8 @@ pub struct Pose {
     pub run: f32,
     /// Sag kol vurusu (0..1, 0 = vurmuyor)
     pub swing: f32,
+    /// Baltayi iki elle tutma (0..1): vurus yandan savrulur
+    pub axe: f32,
     pub crouch: bool,
     /// Hasar kizarmasi (0..1, 0 = yok): model kirmiziya boyanir
     pub hurt: f32,

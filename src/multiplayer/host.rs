@@ -294,6 +294,12 @@ impl HostState {
                     self.broadcast_reliable(Some(sender), &Msg::Block { x, y, z, id });
                 }
             }
+            Msg::Fell { at, dir, cells } => {
+                if self.positions.get(&sender).is_some_and(|p| valid_fell(*p, at, dir, &cells)) {
+                    self.broadcast_reliable(Some(sender), &Msg::Fell { at, dir, cells: cells.clone() });
+                    self.local_events.push(NetEvent::Fell { at, dir, cells });
+                }
+            }
             Msg::Chest { pos, slots } => {
                 let Some(p) = self.positions.get(&sender).copied() else {
                     return;

@@ -28,7 +28,7 @@ pub fn draw_block_cube_faces(center: Vec3, size: Vec3, textures: [&Texture2D; CU
 }
 
 /// Kup yuzlerinin koseleri ve UV'leri (`draw_block_cube_faces` sirasi)
-pub(super) fn block_cube_corners(center: Vec3, size: Vec3) -> [([Vec3; 4], [[f32; 2]; 4]); CUBE_FACES] {
+pub fn block_cube_corners(center: Vec3, size: Vec3) -> [([Vec3; 4], [[f32; 2]; 4]); CUBE_FACES] {
     let (min, max) = (center - size * 0.5, center + size * 0.5);
     const SIDE_UV: [[f32; 2]; 4] = [[1.0, 1.0], [1.0, 0.0], [0.0, 0.0], [0.0, 1.0]];
     const TOP_UV: [[f32; 2]; 4] = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
@@ -125,6 +125,11 @@ impl CubeBatch {
         let base = verts.len() as u16;
         verts.extend_from_slice(&v);
         idx.extend_from_slice(&[base, base + 1, base + 2]);
+    }
+
+    /// Dunyadaki yonune gore golgelenen dortgen
+    pub fn shaded_quad(&mut self, texture: Option<&Texture2D>, m: &Mat4, corners: [Vec3; 4], uv: [[f32; 2]; 4]) {
+        self.quad(texture, m, corners, uv, shaded(m, corners, WHITE));
     }
 
     pub(super) fn quad(&mut self, texture: Option<&Texture2D>, m: &Mat4, corners: [Vec3; 4], uv: [[f32; 2]; 4], color: Color) {

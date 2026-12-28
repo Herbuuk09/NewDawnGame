@@ -43,12 +43,20 @@ impl Particles {
 
     /// Kirilan blogun icinden, blogun renginde parcaciklar
     pub fn burst(&mut self, cell: (i32, i32, i32), block: u8) {
-        let center = vec3(cell.0 as f32, cell.1 as f32, cell.2 as f32);
-        for _ in 0..PER_BLOCK {
+        self.throw(vec3(cell.0 as f32, cell.1 as f32, cell.2 as f32), 0.8, PER_BLOCK, block);
+    }
+
+    /// Balta vurdukca odundan sicrayan yongalar
+    pub fn chips(&mut self, at: Vec3, block: u8) {
+        self.throw(at, 0.15, 5, block);
+    }
+
+    fn throw(&mut self, center: Vec3, size: f32, count: usize, block: u8) {
+        for _ in 0..count {
             if self.items.len() >= MAX_PARTICLES {
                 self.items.remove(0);
             }
-            let offset = vec3(self.rand() - 0.5, self.rand() - 0.5, self.rand() - 0.5) * 0.8;
+            let offset = vec3(self.rand() - 0.5, self.rand() - 0.5, self.rand() - 0.5) * size;
             let vel = vec3(
                 (self.rand() - 0.5) * 3.0,
                 1.5 + self.rand() * 2.5,

@@ -5,6 +5,19 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.28.0 ===
+
+Yeni
+- Yeni agaclar: uzun govde, yana uzanan dallar, kat kat ve sarkan yapraklar. Yalnizca yeni acilan dunyalarda cikar.
+- Ince dallara carpilir ve ustlerinde durulur.
+- Agac devirme: govdenin en alttaki blogunu baltayla kes, agac gicirdayarak sana dogru devrilsin. Altindan cekil!
+- Devrilen agac yere carpar, sonra ucundan dibine dogru dagilip kutuklerini birakir.
+- Baltayla kesilen her dal 2 cubuk verir.
+- Balta iki elle yandan vurur. Odun kesme, gicirdama ve devrilme sesleri.
+
+Degisiklik
+- Cok oyunculuda herkesin bu surumde olmasi gerekir.
+
 === Pre-Alpha v0.27.0 ===
 
 Yeni

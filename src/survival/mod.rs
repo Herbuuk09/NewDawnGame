@@ -132,6 +132,7 @@ pub fn tool_kind_for(block: u8) -> Option<ToolKind> {
     match block {
         STONE | COBBLESTONE | COAL_ORE | COAL_BLOCK | FURNACE | IRON_ORE => Some(Pickaxe),
         WOOD | PLANKS | BED | CRAFTING_TABLE | CHEST | DOOR | DOOR_TOP | DOOR_OPEN | DOOR_TOP_OPEN => Some(Axe),
+        _ if is_branch(block) => Some(Axe),
         GRASS | DIRT | SAND | SNOW | FARMLAND => Some(Shovel),
         _ => crate::mods::block_def(block).is_some_and(|b| b.needs_pickaxe).then_some(Pickaxe),
     }
@@ -187,6 +188,7 @@ pub fn max_stack(id: u8) -> u32 {
 fn hand_time(id: u8) -> f32 {
     match id {
         LEAVES => 0.35,
+        _ if is_branch(id) => 0.5,
         SNOW | GLASS => 0.5,
         TORCH => 0.05,
         _ if is_plant(id) => 0.05,
@@ -232,6 +234,8 @@ pub fn drop_for(id: u8) -> Option<u8> {
         COAL_ORE => Some(COAL),
         // Simdilik yapraktan bir sey dusmez (fidan sonra)
         LEAVES => None,
+        // Dal: `branch_sticks`
+        _ if is_branch(id) => None,
         DOOR | DOOR_TOP | DOOR_OPEN | DOOR_TOP_OPEN => Some(DOOR),
         WATER | 0 => None,
         other => match crate::mods::block_def(other) {
@@ -251,6 +255,16 @@ pub fn plant_drops(id: u8, roll: f32) -> Vec<(u8, u32)> {
         _ if is_wheat_crop(id) => vec![(SEEDS, 1)],
         _ => Vec::new(),
     }
+}
+
+/// Eldeki balta mi (yalniz balta agac devirir ve daldan cubuk cikarir)
+pub fn is_axe(held: Option<u8>) -> bool {
+    matches!(held.and_then(tool_info), Some((ToolKind::Axe, _)))
+}
+
+/// Bir daldan cikan cubuk
+pub fn branch_sticks(held: Option<u8>) -> u32 {
+    if is_axe(held) { 2 } else { 0 }
 }
 
 /// Hayatta kalmada kirilan blogun dusurdugu esya (kirilamiyorsa None)
@@ -724,6 +738,9 @@ mod tests {
         assert_eq!(break_time(WOOD, Some(WOODEN_PICKAXE)), break_time(WOOD, None));
         // Yapraktan simdilik bir sey dusmez; yatak kendini dusurur
         assert_eq!(mined_drop(LEAVES, None), None);
+        // Dal yalniz baltayla cubuk verir
+        assert_eq!(mined_drop(BRANCH, Some(WOODEN_AXE)), None);
+        assert_eq!([None, Some(WOODEN_PICKAXE), Some(WOODEN_AXE)].map(branch_sticks), [0, 0, 2]);
         assert_eq!(mined_drop(BED, None), Some(BED));
         for t in [WOODEN_PICKAXE, WOODEN_AXE, WOODEN_SHOVEL] {
             assert!(is_tool(t) && max_stack(t) == 1 && item_group(t) == 0 && !is_placeable(t));
