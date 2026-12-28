@@ -8,7 +8,7 @@ use macroquad::prelude::*;
 use std::f32::consts::TAU;
 
 /// Kovalama hizi (blok / sn): yuruyen oyuncudan yavas
-pub const CHASE_SPEED: f32 = 3.0;
+pub const CHASE_SPEED: f32 = 2.3;
 /// Bu kadar yakindaki oyuncuyu fark eder, bu kadar uzaklasinca birakir (blok)
 const NOTICE: f32 = 20.0;
 const LOSE: f32 = 30.0;
@@ -21,7 +21,7 @@ const ATTACK_INTERVAL: f32 = 1.2;
 const DARK: f32 = 0.2;
 const BRIGHT: f32 = 0.5;
 /// Bir oyuncunun cevresindeki en fazla zombi ve sayilan alan (yatay blok)
-const CAP: usize = 6;
+const CAP: usize = 4;
 const CAP_RADIUS: f32 = 60.0;
 /// Oyuncudan dogma uzakligi
 const SPAWN_MIN: f32 = 22.0;
