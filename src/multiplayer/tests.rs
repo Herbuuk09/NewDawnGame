@@ -77,7 +77,7 @@ fn group(
             let port = probe.local_addr().ok()?.port();
             drop(probe);
             let bind: SocketAddr = format!("127.0.0.1:{port}").parse().ok()?;
-            MultiplayerSession::host(bind, vec![bind], 123, [1.0, 2.0, 3.0], host_name)
+            MultiplayerSession::host(bind, vec![bind], 123.into(), [1.0, 2.0, 3.0], host_name)
                 .ok()
                 .map(|h| (h, bind))
         })
@@ -454,7 +454,7 @@ fn replication_matrix() {
 fn rate_limited_death_line_still_spawns_corpse() {
     let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let mut session =
-        MultiplayerSession::host(bind, vec![bind], 1, [0.0, 30.0, 0.0], "Host").unwrap();
+        MultiplayerSession::host(bind, vec![bind], 1.into(), [0.0, 30.0, 0.0], "Host").unwrap();
     let host = session.host.as_mut().unwrap();
     let sender = 42;
     host.positions.insert(sender, [0.0, 20.0, 0.0]);

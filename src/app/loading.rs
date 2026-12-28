@@ -46,12 +46,13 @@ pub fn random_seed() -> u32 {
     )
 }
 
-pub fn start_world(seed: u32) -> (World, Vec3) {
-    let mut world = World::new(seed);
-    let sp = find_spawn(seed);
+pub fn start_world(terrain: Terrain) -> (World, Vec3) {
+    let mut world = World::new(terrain.seed);
+    world.rivers = terrain.rivers;
+    let sp = find_spawn(terrain);
     let spawn = vec3(
         sp.0 as f32,
-        terrain_height(sp.0, sp.1, seed) as f32 + 1.0,
+        terrain_height(sp.0, sp.1, terrain) as f32 + 1.0,
         sp.1 as f32,
     );
     prepare_spawn(&mut world, spawn);
@@ -132,10 +133,10 @@ impl App {
             PendingLoad::New { name, seed, god_mode } => {
                 g.loading_new = true;
                 g.world = World::new(seed);
-                let sp = find_spawn(seed);
+                let sp = find_spawn(seed.into());
                 g.spawn = vec3(
                     sp.0 as f32,
-                    terrain_height(sp.0, sp.1, seed) as f32 + 1.0,
+                    terrain_height(sp.0, sp.1, seed.into()) as f32 + 1.0,
                     sp.1 as f32,
                 );
                 g.world_info = SaveInfo {

@@ -86,7 +86,7 @@ impl App {
         let Some((x, z)) = b.water_site else {
             let c = cell_of(g.spawn);
             let deep = |x: i32, z: i32| {
-                (-2..=2).all(|i| (-2..=2).all(|j| crate::world::terrain_height(x + i * 9, z + j * 9, g.world.seed) < crate::SEA - 5))
+                (-2..=2).all(|i| (-2..=2).all(|j| crate::world::terrain_height(x + i * 9, z + j * 9, g.world.terrain()) < crate::SEA - 5))
             };
             let sites = (0..60 * 60).map(|i| (c.0 + (i % 60 - 30) * 16, c.2 + (i / 60 - 30) * 16));
             b.water_site = sites.filter(|&(x, z)| deep(x, z)).min_by_key(|&(x, z)| (x - c.0).pow(2) + (z - c.2).pow(2));

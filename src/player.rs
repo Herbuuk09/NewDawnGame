@@ -588,7 +588,7 @@ mod tests {
         let mut world = World::new(1);
         for cz in -1..=1 {
             for cx in -1..=1 {
-                let mut blocks = gen_chunk_data(cx, cz, 1).blocks;
+                let mut blocks = gen_chunk_data(cx, cz, 1.into()).blocks;
                 for y in 0..crate::world::chunk_height(&blocks) {
                     for z in 0..16 {
                         for x in 0..16 {
@@ -955,7 +955,7 @@ mod tests {
     #[test]
     fn deep_water_slows_swimming() {
         let mut world = World::new(0);
-        world.accept_generated(0, 0, vec![crate::AIR; gen_chunk_data(0, 0, 0).blocks.len()]);
+        world.accept_generated(0, 0, vec![crate::AIR; gen_chunk_data(0, 0, 0.into()).blocks.len()]);
         for (x, z) in (0..256).map(|i| (i % 16, i / 16)) {
             (10..=30).for_each(|y| world.set(x, y, z, WATER));
         }

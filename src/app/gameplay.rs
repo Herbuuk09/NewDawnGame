@@ -237,7 +237,7 @@ impl App {
             g.player.pitch = pitch;
             // --bench-shot: gorsel kontrol icin istenen gorunum hep acik
             match b.shot() {
-                bench::BenchShot::World | bench::BenchShot::Poses(_) | bench::BenchShot::Water => {}
+                bench::BenchShot::World | bench::BenchShot::Poses(_) | bench::BenchShot::Water | bench::BenchShot::River(_) => {}
                 bench::BenchShot::Inventory => {
                     if !g.inventory_open {
                         g.inventory_open = true;

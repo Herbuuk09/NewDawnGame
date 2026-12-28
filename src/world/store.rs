@@ -172,6 +172,8 @@ pub struct World {
     /// yapilar kaybolmaz ve kayit dosyasi sadece bunlari icerir.
     pub stored: FastMap<(i32, i32), Vec<u8>>,
     pub seed: u32,
+    /// Nehirli arazi (bkz. Terrain)
+    pub rivers: bool,
     pub id: u32,
     /// Son kayittan beri degisiklik var mi?
     pub unsaved_changes: bool,
@@ -265,11 +267,16 @@ impl World {
         self.region_uploads.push(rk);
     }
 
+    pub fn terrain(&self) -> Terrain {
+        Terrain { seed: self.seed, rivers: self.rivers }
+    }
+
     pub fn new(seed: u32) -> Self {
         World {
             chunks: FastMap::default(),
             stored: FastMap::default(),
             seed,
+            rivers: true,
             id: NEXT_WORLD_ID.fetch_add(1, Ordering::Relaxed),
             unsaved_changes: false,
             changed: true,
@@ -449,7 +456,7 @@ impl World {
             .stored
             .get(&key)
             .and_then(|d| rle_decode_chunk(d))
-            .unwrap_or_else(|| gen_chunk_data(key.0, key.1, self.seed).blocks);
+            .unwrap_or_else(|| gen_chunk_data(key.0, key.1, self.terrain()).blocks);
         if blocks.get(i).copied().unwrap_or(AIR) == b {
             return;
         }
@@ -677,7 +684,7 @@ mod tests {
 
     #[test]
     fn rle_roundtrip() {
-        let data = gen_chunk_data(3, -7, 42).blocks;
+        let data = gen_chunk_data(3, -7, 42.into()).blocks;
         let packed = rle_encode(&data);
         assert!(packed.len() < data.len() / 4);
         assert_eq!(rle_decode(&packed, GEN_VOLUME).unwrap(), data);
@@ -695,7 +702,7 @@ mod tests {
         let mut world = World::new(11);
         for cz in -1..=1 {
             for cx in -1..=1 {
-                world.accept_generated(cx, cz, gen_chunk_data(cx, cz, 11).blocks);
+                world.accept_generated(cx, cz, gen_chunk_data(cx, cz, 11.into()).blocks);
             }
         }
         let c = &world.chunks[&(0, 0)];

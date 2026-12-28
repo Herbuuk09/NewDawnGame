@@ -139,6 +139,12 @@ impl Bench {
 
     /// t anindaki kamera: konum, yaw, pitch
     pub fn camera_at(&self, spawn: Vec3) -> (Vec3, f32, f32) {
+        if let (BenchShot::River(inland), c) = (self.args.shot, crate::world::cell_of(spawn)) {
+            if let Some((p, dir)) = crate::world::rivers::find_river(c.0, c.2, SEED.into(), inland as usize) {
+                let eye = p - dir * 22.0;
+                return (vec3(eye.x, crate::SEA as f32 + 17.0, eye.y), dir.y.atan2(dir.x), -0.55);
+            }
+        }
         let spawn = spawn + self.args.origin.map_or(Vec3::ZERO, |(x, z)| vec3(x, 0.0, z));
         if self.args.outline {
             // Test bloguna yakindan, ust-on-capraz: ust, -x ve -z yuzleri ve

@@ -231,7 +231,7 @@ impl App {
             self.menus.map.draw(&mut g.world.map, g.player.pos, g.player.yaw, f.mouse);
         } else if !g.inventory_open {
             let pc = cell_of(g.player.pos);
-            draw_top_hud(biome_name(pc.0, pc.2, g.world.seed), g.world.time_of_day, g.world.day);
+            draw_top_hud(biome_name(pc.0, pc.2, g.world.terrain()), g.world.time_of_day, g.world.day);
             if self.mouse_free {
                 // Ctrl+F ile serbest birakilan fare: oyun girdisi kapali
                 let t = "Fare serbest";
@@ -380,7 +380,7 @@ impl App {
                 self.game.name_timer = 2.0;
                 let g = &self.game;
                 let pc = cell_of(g.player.pos);
-                draw_top_hud(biome_name(pc.0, pc.2, g.world.seed), g.world.time_of_day, g.world.day);
+                draw_top_hud(biome_name(pc.0, pc.2, g.world.terrain()), g.world.time_of_day, g.world.day);
                 draw_hotbar(&g.inventory, g.selected, g.name_timer);
                 draw_health_bar(g.health.hp, 0.0);
                 draw_hunger_bar(g.hunger.food, None);
@@ -491,8 +491,8 @@ impl App {
             }
             PauseAction::OpenToInternet => {
                 // Bu dunya (kayitli yapilariyla) baska bilgisayarlardan oynanabilir olur.
-                let (seed, spawn) = (self.game.world.seed, self.game.spawn);
-                match self.start_hosting(seed, spawn) {
+                let (terrain, spawn) = (self.game.world.terrain(), self.game.spawn);
+                match self.start_hosting(terrain, spawn) {
                     Ok(()) => {
                         self.state = State::Playing;
                         self.grab_mouse();
@@ -557,8 +557,8 @@ impl App {
     /// Yeni bir dunya ac ve hemen paylas
     fn host_new_world(&mut self) {
         let seed = loading::random_seed();
-        let (new_world, new_spawn) = start_world(seed);
-        match open_host(seed, new_spawn, &self.settings.player_name) {
+        let (new_world, new_spawn) = start_world(seed.into());
+        match open_host(seed.into(), new_spawn, &self.settings.player_name) {
             Ok((session, mapper, lan)) => {
                 self.game.world = new_world;
                 self.game.spawn = new_spawn;

@@ -164,7 +164,7 @@ mod tests {
         let mut chunks = FastMap::default();
         for cz in -5..=5 {
             for cx in -5..=5 {
-                chunks.insert((cx, cz), Chunk::new_full(gen_chunk_data(cx, cz, 9).blocks, false));
+                chunks.insert((cx, cz), Chunk::new_full(gen_chunk_data(cx, cz, 9.into()).blocks, false));
             }
         }
         let mut map = ExploredMap::default();

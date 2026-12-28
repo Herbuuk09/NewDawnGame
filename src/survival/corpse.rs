@@ -176,7 +176,7 @@ mod tests {
     #[test]
     fn rests_on_ground_follows_digging_and_turns_to_bones() {
         let mut world = World::new(3);
-        let data = crate::world::gen_chunk_data(0, 0, 3);
+        let data = crate::world::gen_chunk_data(0, 0, 3.into());
         world.accept_generated(0, 0, data.blocks);
         for y in 0..200 {
             world.set(4, y, 4, if y <= 20 { STONE } else { crate::AIR });

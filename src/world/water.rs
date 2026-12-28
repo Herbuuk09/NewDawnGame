@@ -9,7 +9,8 @@
 //!
 //! Diziler 16 x 16 chunk'lik halkadir: chunk'in yeri koordinatinin 16'ya gore
 //! kalanidir (GPU dokulari da ayni duzende, bkz. render/water.rs).
-use super::terrain::{chunk_height, value_noise};
+use super::rivers::river_near;
+use super::terrain::{chunk_height, value_noise, Terrain};
 use super::{idx, is_solid, World};
 use crate::WATER;
 use macroquad::prelude::*;
@@ -41,6 +42,8 @@ const DRIVE: f32 = 0.5;
 const BED_DRAG: f32 = 0.08;
 /// Kopuk akintiyla suruklenirken bu surede soner (sn)
 const FOAM_SECS: f32 = 3.5;
+/// Onu kapatilan nehirde basinc sinirsiz birikmesin
+const LEAK: f32 = 0.002;
 const PRESSURE_ROUNDS: usize = 14;
 
 #[inline]
@@ -74,6 +77,20 @@ fn stream(x: f32, z: f32, seed: u32) -> f32 {
     125.0 * value_noise(x / 88.0, z / 88.0, seed.wrapping_add(7070)) + 26.0 * value_noise(x / 31.0 + 0.4, z / 31.0 + 0.7, seed.wrapping_add(7171))
 }
 
+/// Bolgenin akintisi: denizde `stream`, nehirde yatagin boyunca denize.
+/// Ikinci deger nehrin tasidigi su (hiz x derinlik payi).
+fn current(x: f32, z: f32, terrain: Terrain) -> (Vec2, Vec2) {
+    let s = |dx: f32, dz: f32| stream(x + dx, z + dz, terrain.seed);
+    let sea = vec2(s(0.5, 0.5) - s(0.5, -0.5), s(-0.5, 0.5) - s(0.5, 0.5));
+    let Some(r) = river_near(x, z, terrain) else {
+        return (sea, Vec2::ZERO);
+    };
+    let v = r.velocity();
+    // Nehrin agzinda deniz akintisina karisir
+    let own = (1.0 - (r.distance - r.half) * 0.5).clamp(0.0, 1.0) * r.strength();
+    (sea * (1.0 - own) + v, v * (r.depth() / DEEP).min(1.0))
+}
+
 /// Suya dokunan sey: konum (x, z), yaricap (blok), kuvvet
 type Splash = (Vec2, f32, f32);
 
@@ -92,7 +109,7 @@ struct Reply {
 
 /// Arka plandaki hesap
 struct Sim {
-    seed: u32,
+    terrain: Terrain,
     slots: Vec<Option<((i32, i32), bool)>>,
     level: Vec<i16>,
     depth: Vec<u8>,
@@ -104,6 +121,8 @@ struct Sim {
     /// Bolgenin akintisi (yuzlerde)
     drive_u: Vec<f32>,
     drive_w: Vec<f32>,
+    /// Hucreye disaridan katilan su: nehri besleyen kaynaklar (denizde geri alinir)
+    source: Vec<f32>,
     pressure: Vec<f32>,
     /// Kopuk 0..1: kayada dogar, akintiyla arkasina suruklenir
     foam: Vec<f32>,
@@ -116,10 +135,10 @@ struct Sim {
 }
 
 impl Sim {
-    fn new(seed: u32) -> Sim {
+    fn new(terrain: Terrain) -> Sim {
         let zero = || vec![0.0f32; FIELD * FIELD];
         Sim {
-            seed,
+            terrain,
             slots: vec![None; 256],
             level: vec![-1; FIELD * FIELD],
             depth: vec![0; FIELD * FIELD],
@@ -129,6 +148,7 @@ impl Sim {
             open_w: zero(),
             drive_u: zero(),
             drive_w: zero(),
+            source: zero(),
             pressure: zero(),
             foam: zero(),
             h: zero(),
@@ -166,9 +186,10 @@ impl Sim {
                 let k = at(x, z);
                 (self.level[k], self.depth[k]) = columns.as_ref().map_or((-1, 0), |c| c[i]);
                 if fresh {
-                    let s = |dx: i32, dz: i32| stream((x + dx) as f32, (z + dz) as f32, self.seed);
-                    self.drive_u[k] = s(0, 1) - s(0, 0);
-                    self.drive_w[k] = s(0, 0) - s(1, 0);
+                    let face = |dx: f32, dz: f32| current(x as f32 + dx, z as f32 + dz, self.terrain);
+                    let (west, north) = (face(-0.5, 0.0), face(0.0, -0.5));
+                    (self.drive_u[k], self.drive_w[k]) = (west.0.x, north.0.y);
+                    self.source[k] = face(0.5, 0.0).1.x - west.1.x + face(0.0, 0.5).1.y - north.1.y;
                     (self.u[k], self.w[k], self.pressure[k]) = (self.drive_u[k], self.drive_w[k], 0.0);
                     self.foam[k] = 0.0;
                 }
@@ -249,10 +270,10 @@ impl Sim {
                 if sum <= 0.0 {
                     return;
                 }
-                let out = b * self.u[e] - a * self.u[k] + d * self.w[s] - c * self.w[k];
+                let out = b * self.u[e] - a * self.u[k] + d * self.w[s] - c * self.w[k] - self.source[k];
                 let p = &self.pressure;
                 let near = a * p[at(x - 1, z)] + b * p[e] + c * p[at(x, z - 1)] + d * p[s];
-                self.pressure[k] += 1.6 * ((near - out) / sum - self.pressure[k]);
+                self.pressure[k] += 1.6 * ((near - out) / (sum + LEAK) - self.pressure[k]);
             });
         }
         each(&mut |x, z| {
@@ -284,23 +305,21 @@ impl Sim {
         vec2(self.u[k] + self.u[at(x + 1, z)], self.w[k] + self.w[at(x, z + 1)]) * 0.5
     }
 
-    /// Suyun carptigi ve yanindan gectigi kati blogun kopugu 0..1
+    /// Suyun carptigi kati blogun kopugu 0..1. Arkasi yine su olan kaya
+    /// (kopru ayagi, tas) cevresini kopurtur; kiyi boyunca akan su az kopurur.
     fn foam_source(&self, x: i32, z: i32) -> f32 {
+        let here = self.velocity(x, z);
         let mut foam = 0.0f32;
-        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
             if self.known(x + dx, z + dz) && self.depth[at(x + dx, z + dz)] == 0 {
-                foam = foam.max(if dx * dz == 0 { 1.0 } else { 0.7 });
+                // Kayanin tam onunde su yavaslar: carpan hiz bir gerideki hucreden
+                let hit = self.velocity(x - dx, z - dz).dot(vec2(dx as f32, dz as f32));
+                let rock = (2..6).any(|n| self.depth[at(x + dx * n, z + dz * n)] > 0);
+                let side = if rock { (here.length() - 0.1) * 1.6 } else { (here.length() - 0.2) * 0.3 };
+                foam = foam.max((hit - 0.05) * 2.4).max(side);
             }
         }
-        if foam == 0.0 {
-            return 0.0;
-        }
-        // Kayanin onunde su yavaslar: hiz cevreden de okunur
-        let speed = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)]
-            .iter()
-            .map(|&(dx, dz)| self.velocity(x + dx, z + dz).length())
-            .fold(0.0, f32::max);
-        (foam * (speed - 0.1).max(0.0) * 1.8).min(1.0)
+        foam.min(1.0)
     }
 
     /// Hucre ortasindaki hiz ve dokusu (hiz, kopuk, su var mi)
@@ -561,8 +580,8 @@ impl World {
                 splashes: std::mem::take(&mut w.splashes),
                 center: (cell(player.x), cell(player.z)),
             };
-            let seed = self.seed;
-            let (requests, _) = w.worker.get_or_insert_with(|| spawn(seed));
+            let terrain = self.terrain();
+            let (requests, _) = w.worker.get_or_insert_with(|| spawn(terrain));
             w.waiting = requests.send(request).is_ok();
         }
         self.water = w;
@@ -596,11 +615,11 @@ impl World {
     }
 }
 
-fn spawn(seed: u32) -> (Sender<Request>, Receiver<Reply>) {
+fn spawn(terrain: Terrain) -> (Sender<Request>, Receiver<Reply>) {
     let (requests, incoming) = channel::<Request>();
     let (done, results) = channel();
     let started = std::thread::Builder::new().name("su".into()).spawn(move || {
-        let mut sim = Sim::new(seed);
+        let mut sim = Sim::new(terrain);
         // Dunya kapaninca kanal kopar, is parcacigi biter
         while let Ok(r) = incoming.recv() {
             if done.send(sim.run(r)).is_err() {
@@ -620,7 +639,7 @@ mod tests {
 
     /// `water(x, z)`: derinlik. 4 x 2 chunk'lik havuz, akinti +x yonunde
     fn pool(water: impl Fn(i32, i32) -> u8, steps: usize) -> Sim {
-        let mut s = Sim::new(1);
+        let mut s = Sim::new(Terrain { seed: 1, rivers: false });
         let mut chunks = Vec::new();
         for cz in 0..2 {
             for cx in 0..4 {
@@ -631,6 +650,7 @@ mod tests {
         s.load(chunks);
         s.drive_u.fill(0.6);
         s.drive_w.fill(0.0);
+        s.source.fill(0.0);
         (0..steps).for_each(|_| s.flow_step());
         s
     }
@@ -712,11 +732,11 @@ mod tests {
     #[test]
     fn world_water_flows_in_the_background() {
         let mut world = World::new(20_261_128);
-        let sea = (0..200).map(|i| (i * 16, 0)).find(|&(x, z)| super::super::terrain_height(x, z, world.seed) < 14).expect("deniz");
+        let sea = (0..200).map(|i| (i * 16, 0)).find(|&(x, z)| super::super::terrain_height(x, z, world.seed.into()) < 14).expect("deniz");
         let (cx, cz) = (sea.0 / 16, 0);
         for z in cz - 2..=cz + 2 {
             for x in cx - 2..=cx + 2 {
-                let blocks = super::super::gen_chunk_data(x, z, world.seed).blocks;
+                let blocks = super::super::gen_chunk_data(x, z, world.seed.into()).blocks;
                 world.accept_generated(x, z, blocks);
             }
         }
@@ -732,11 +752,32 @@ mod tests {
         assert!(world.water_depth(p - vec3(0.0, 5.0, 0.0)) > world.water_depth(p) + 4.9);
     }
 
+    /// Uretilen nehirde su denize dogru akar
+    #[test]
+    fn rivers_flow_to_the_sea() {
+        let mut world = World::new(7);
+        let (p, dir) = super::super::rivers::find_river(0, 0, world.terrain(), 40).unwrap();
+        let at = vec3(p.x.round(), crate::SEA as f32, p.y.round());
+        let (cx, cz) = (at.x as i32 >> 4, at.z as i32 >> 4);
+        let mut sim = Sim::new(world.terrain());
+        let mut chunks = Vec::new();
+        for i in 0..81 {
+            let (x, z) = (cx + i % 9 - 4, cz + i / 9 - 4);
+            world.accept_generated(x, z, super::super::gen_chunk_data(x, z, world.terrain()).blocks);
+            let c = &world.chunks[&(x, z)];
+            chunks.push(((x, z), Some(scan(&c.blocks, c.max_y))));
+        }
+        sim.load(chunks);
+        (0..100).for_each(|_| sim.flow_step());
+        let v = sim.velocity(at.x as i32, at.z as i32);
+        assert!(v.dot(dir) > 0.35, "{v} {dir}");
+    }
+
     /// Sure olcumu: `cargo test --release su_suresi -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn su_suresi() {
-        let mut s = Sim::new(1);
+        let mut s = Sim::new(Terrain { seed: 1, rivers: false });
         s.load((0..169).map(|i| ((i % 13, i / 13), Some(vec![(20, 6); 256]))).collect());
         let t = std::time::Instant::now();
         (0..50).for_each(|_| s.flow_step());

@@ -23,7 +23,7 @@ pub fn local_skin() -> SkinData {
 
 /// Bu bilgisayarda host baslatir ve modemde portu acmayi dener (UPnP).
 pub fn open_host(
-    seed: u32,
+    terrain: Terrain,
     spawn: Vec3,
     name: &str,
 ) -> Result<(MultiplayerSession, Option<PortMapper>, Option<SocketAddr>), String> {
@@ -33,7 +33,7 @@ pub fn open_host(
     let mut public = vec![SocketAddr::from(([127, 0, 0, 1], port))];
     public.extend(lan);
     let mut session =
-        MultiplayerSession::host(bind, public, seed, [spawn.x, spawn.y, spawn.z], name)
+        MultiplayerSession::host(bind, public, terrain, [spawn.x, spawn.y, spawn.z], name)
             .map_err(|e| {
                 format!(
                     "{} portu açılamadı: {} | Başka bir oyun penceresi açık olabilir.",
@@ -113,8 +113,8 @@ impl Net {
 
 impl App {
     /// Bu dunyayi paylas (host ol). Basariliysa true.
-    pub(super) fn start_hosting(&mut self, seed: u32, spawn: Vec3) -> Result<(), String> {
-        let (mut session, mapper, lan) = open_host(seed, spawn, &self.settings.player_name)?;
+    pub(super) fn start_hosting(&mut self, terrain: Terrain, spawn: Vec3) -> Result<(), String> {
+        let (mut session, mapper, lan) = open_host(terrain, spawn, &self.settings.player_name)?;
         // Yerdeki (yerel) esyalar host'un kaydina gecer: katilanlar da gorur
         for (pos, id, count) in self.game.dropped.take_local() {
             session.spawn_item(id, count, pos.to_array(), [0.0; 3], 0.0);
@@ -287,10 +287,11 @@ impl App {
         match event {
             NetEvent::World {
                 seed,
+                rivers,
                 spawn: remote_spawn,
                 pvp,
             } => {
-                let (loaded, loaded_spawn) = start_world(seed);
+                let (loaded, loaded_spawn) = start_world(Terrain { seed, rivers });
                 self.game.world = loaded;
                 let mut spawn = vec3(remote_spawn[0], remote_spawn[1], remote_spawn[2]);
                 if spawn == Vec3::ZERO {

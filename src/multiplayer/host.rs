@@ -9,7 +9,7 @@ use std::time::Instant;
 pub(super) struct HostState {
     pub(super) server: RenetServer,
     pub(super) transport: HostTransport,
-    pub(super) seed: u32,
+    pub(super) terrain: crate::world::Terrain,
     pub(super) spawn: [f32; 3],
     pub(super) host_name: String,
     pub(super) host_skin: SkinData,

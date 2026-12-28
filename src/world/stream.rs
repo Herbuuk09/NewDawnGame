@@ -290,7 +290,7 @@ impl ChunkWorker {
     fn dispatch_gen(&mut self, world: &World, key: (i32, i32)) {
         if self.send(Job::Gen {
             world_id: world.id,
-            seed: world.seed,
+            terrain: world.terrain(),
             cx: key.0,
             cz: key.1,
         }) {
@@ -299,12 +299,13 @@ impl ChunkWorker {
     }
 
     fn dispatch_mesh(&mut self, world: &mut World, key: (i32, i32), lod: u8, leaf_quality: usize, source: MeshSource) {
+        let terrain = world.terrain();
         let Some(c) = world.chunks.get_mut(&key) else {
             return;
         };
         let job = MeshJob {
             world_id: world.id,
-            seed: world.seed,
+            terrain,
             cx: key.0,
             cz: key.1,
             version: c.version,
@@ -400,7 +401,7 @@ impl ChunkWorker {
                 .collect();
             let job = RegionJob {
                 world_id: world.id,
-                seed: world.seed,
+                terrain: world.terrain(),
                 rk: *rk,
                 version: *version,
                 lod: world.regions.get(rk).map_or(MAX_LOD, |r| r.lod),
@@ -786,12 +787,12 @@ mod tests {
     fn edits_survive_eviction() {
         let mut world = World::new(777);
         prepare_area(&mut world, 0, 0, 1);
-        let h = terrain_height(3, 3, 777);
+        let h = terrain_height(3, 3, 777.into());
         world.set(3, h + 1, 3, PLANKS);
         ChunkWorker::evict(&mut world, 100, 100, 2, 4);
         assert!(world.chunks.is_empty());
         assert!(world.stored.contains_key(&(0, 0)));
-        let data = gen_chunk_data(0, 0, 777).blocks;
+        let data = gen_chunk_data(0, 0, 777.into()).blocks;
         world.accept_generated(0, 0, data);
         assert_eq!(world.get(3, h + 1, 3), PLANKS);
     }

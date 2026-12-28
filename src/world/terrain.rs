@@ -45,7 +45,32 @@ pub fn fbm(x: f32, z: f32, seed: u32, octaves: u32) -> f32 {
 }
 
 // ======================= DUNYA URETIMI =======================
-pub fn terrain_height(x: i32, z: i32, seed: u32) -> i32 {
+/// Araziyi belirleyen her sey. `rivers`: nehirlerden once kurulan dunyalarda
+/// kapali kalir; yoksa oyuncunun degistirdigi yerlerin yaninda arazi yarilir.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Terrain {
+    pub seed: u32,
+    pub rivers: bool,
+}
+
+/// Yeni dunya
+impl From<u32> for Terrain {
+    fn from(seed: u32) -> Terrain {
+        Terrain { seed, rivers: true }
+    }
+}
+
+pub fn terrain_height(x: i32, z: i32, terrain: Terrain) -> i32 {
+    sampled_height(x, z, terrain, 1)
+}
+
+/// `step` araliklarla orneklenen uzak arazinin yuksekligi (bkz. rivers::carve)
+pub(super) fn sampled_height(x: i32, z: i32, terrain: Terrain, step: i32) -> i32 {
+    super::rivers::carve(base_height(x, z, terrain.seed), x, z, terrain, step)
+}
+
+/// Nehirler oyulmadan onceki arazi
+pub(super) fn base_height(x: i32, z: i32, seed: u32) -> i32 {
     let (fx, fz) = (x as f32, z as f32);
     let cont = fbm(fx * 0.006, fz * 0.006, seed, 4); // kitalar / okyanuslar
     let hills = fbm(fx * 0.03, fz * 0.03, seed.wrapping_add(50), 4); // tepeler
@@ -69,9 +94,11 @@ pub(super) fn surface_for_height(h: i32) -> (i32, u8) {
 }
 
 /// Oyuncunun bulundugu yerin biyom adi (arazi uretimiyle ayni kurallar)
-pub fn biome_name(x: i32, z: i32, seed: u32) -> &'static str {
-    let h = terrain_height(x, z, seed);
-    if h < SEA - 8 {
+pub fn biome_name(x: i32, z: i32, terrain: Terrain) -> &'static str {
+    let h = terrain_height(x, z, terrain);
+    if h < SEA && base_height(x, z, terrain.seed) >= SEA {
+        "Nehir"
+    } else if h < SEA - 8 {
         "Derin Okyanus"
     } else if h < SEA {
         "Okyanus"
@@ -89,11 +116,12 @@ pub fn biome_name(x: i32, z: i32, seed: u32) -> &'static str {
 }
 
 // Agac varsa (zemin yuksekligi, govde boyu) doner
-pub fn tree_at(x: i32, z: i32, seed: u32) -> Option<(i32, i32)> {
+pub fn tree_at(x: i32, z: i32, terrain: Terrain) -> Option<(i32, i32)> {
+    let seed = terrain.seed;
     if hash2(x, z, seed.wrapping_add(777)) >= 0.012 {
         return None;
     }
-    let h = terrain_height(x, z, seed);
+    let h = terrain_height(x, z, terrain);
     if h <= SEA + 1 || h >= 40 {
         return None;
     }
@@ -205,14 +233,15 @@ pub fn put(blocks: &mut [u8], x: i32, y: i32, z: i32, b: u8, force: bool) {
     }
 }
 
-pub fn gen_chunk_data(cx: i32, cz: i32, seed: u32) -> ChunkData {
+pub fn gen_chunk_data(cx: i32, cz: i32, terrain: Terrain) -> ChunkData {
+    let seed = terrain.seed;
     // Arazi GEN_HEIGHT'in altinda kalir (en yuksek dag 56, agac tepesi +6)
     let mut blocks = vec![AIR; GEN_VOLUME];
     let mut meadow: Vec<(i32, i32, i32)> = Vec::with_capacity(LAYER);
 
     for z in 0..16 {
         for x in 0..16 {
-            let h = terrain_height(cx * 16 + x, cz * 16 + z, seed);
+            let h = terrain_height(cx * 16 + x, cz * 16 + z, terrain);
             let surface = if h <= SEA + 1 {
                 SAND
             } else if h >= 48 {
@@ -262,7 +291,7 @@ pub fn gen_chunk_data(cx: i32, cz: i32, seed: u32) -> ChunkData {
         for tx in -2..18 {
             let wx = cx * 16 + tx;
             let wz = cz * 16 + tz;
-            if let Some((h, th)) = tree_at(wx, wz, seed) {
+            if let Some((h, th)) = tree_at(wx, wz, terrain) {
                 let top = h + th;
                 for ly in (top - 2)..=(top + 1) {
                     let r: i32 = if ly >= top { 1 } else { 2 };
@@ -317,12 +346,12 @@ pub fn chunk_bounds(blocks: &[u8]) -> (i32, i32) {
 }
 
 /// Blok verisi olmadan, seed'den hesaplanan sinirlar (uzak LOD chunk'lari icin)
-pub(super) fn procedural_bounds(cx: i32, cz: i32, seed: u32) -> (i32, i32) {
+pub(super) fn procedural_bounds(cx: i32, cz: i32, terrain: Terrain) -> (i32, i32) {
     let mut max_y = 0;
     let mut min_solid = CH - 1;
     for z in 0..16 {
         for x in 0..16 {
-            let h = terrain_height(cx * 16 + x, cz * 16 + z, seed);
+            let h = terrain_height(cx * 16 + x, cz * 16 + z, terrain);
             min_solid = min_solid.min(h);
             // + 1: ustundeki ot
             max_y = max_y.max((h + 1).max(SEA));
@@ -330,7 +359,7 @@ pub(super) fn procedural_bounds(cx: i32, cz: i32, seed: u32) -> (i32, i32) {
     }
     for tz in -2..18 {
         for tx in -2..18 {
-            if let Some((h, th)) = tree_at(cx * 16 + tx, cz * 16 + tz, seed) {
+            if let Some((h, th)) = tree_at(cx * 16 + tx, cz * 16 + tz, terrain) {
                 max_y = max_y.max(h + th + 1);
             }
         }
@@ -338,15 +367,15 @@ pub(super) fn procedural_bounds(cx: i32, cz: i32, seed: u32) -> (i32, i32) {
     (max_y.min(CH - 1), min_solid)
 }
 
-pub fn find_spawn(seed: u32) -> (i32, i32) {
+pub fn find_spawn(terrain: Terrain) -> (i32, i32) {
     let ok = |x: i32, z: i32| -> bool {
-        let h = terrain_height(x, z, seed);
+        let h = terrain_height(x, z, terrain);
         if h <= SEA + 1 || h >= 40 {
             return false;
         }
         for dz in -3..=3 {
             for dx in -3..=3 {
-                if tree_at(x + dx, z + dz, seed).is_some() {
+                if tree_at(x + dx, z + dz, terrain).is_some() {
                     return false;
                 }
             }

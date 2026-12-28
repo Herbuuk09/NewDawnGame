@@ -354,7 +354,7 @@ mod tests {
     /// 5 blok derin havuz (yuzey y = 14.4)
     fn pool() -> World {
         let mut world = World::new(0);
-        world.accept_generated(0, 0, vec![crate::AIR; crate::world::gen_chunk_data(0, 0, 0).blocks.len()]);
+        world.accept_generated(0, 0, vec![crate::AIR; crate::world::gen_chunk_data(0, 0, 0.into()).blocks.len()]);
         for x in 0..16 {
             for z in 0..16 {
                 world.set(x, 9, z, STONE);

@@ -14,7 +14,7 @@ pub fn prepare_area(
         for dx in -(r + 1)..=(r + 1) {
             let (cx, cz) = (pcx + dx, pcz + dz);
             if !world.is_full(cx, cz) {
-                let data = gen_chunk_data(cx, cz, world.seed);
+                let data = gen_chunk_data(cx, cz, world.terrain());
                 world.accept_generated(cx, cz, data.blocks);
             }
         }
@@ -67,7 +67,7 @@ impl AreaLoader {
             if self.done < self.generate.len() {
                 let (cx, cz) = self.generate[self.done];
                 if !world.is_full(cx, cz) {
-                    let data = gen_chunk_data(cx, cz, world.seed);
+                    let data = gen_chunk_data(cx, cz, world.terrain());
                     world.accept_generated(cx, cz, data.blocks);
                 }
             } else if self.done < self.total {
@@ -129,7 +129,7 @@ pub enum MeshSource {
 
 pub struct MeshJob {
     pub(super) world_id: u32,
-    pub(super) seed: u32,
+    pub(super) terrain: Terrain,
     pub(super) cx: i32,
     pub(super) cz: i32,
     pub(super) version: u32,
@@ -142,7 +142,7 @@ pub struct MeshJob {
 /// Uzak arazi bolgesi: bolgenin butun chunk'larinin LOD mesh'i tek geometride
 pub struct RegionJob {
     pub(super) world_id: u32,
-    pub(super) seed: u32,
+    pub(super) terrain: Terrain,
     pub(super) rk: RegionKey,
     pub(super) version: u32,
     /// Detay seviyesi 1..MAX_LOD (LOD adimi 2 / 4 / 8 / 16 blok)
@@ -153,7 +153,7 @@ pub struct RegionJob {
 }
 
 pub(super) enum Job {
-    Gen { world_id: u32, seed: u32, cx: i32, cz: i32 },
+    Gen { world_id: u32, terrain: Terrain, cx: i32, cz: i32 },
     Mesh(MeshJob),
     Region(RegionJob),
 }
@@ -204,11 +204,11 @@ pub(super) fn run_job(job: Job) -> JobResult {
         }
         Job::Gen {
             world_id,
-            seed,
+            terrain,
             cx,
             cz,
         } => {
-            let data = gen_chunk_data(cx, cz, seed);
+            let data = gen_chunk_data(cx, cz, terrain);
             JobResult::Gen {
                 world_id,
                 cx,
@@ -226,10 +226,10 @@ pub(super) fn run_job(job: Job) -> JobResult {
                         _ => None,
                     };
                     let step = LOD_STEPS[(lod as usize).clamp(1, MAX_LOD as usize)];
-                    let output = build_lod_mesh(blocks, job.cx, job.cz, job.seed, step, job.leaf_quality);
+                    let output = build_lod_mesh(blocks, job.cx, job.cz, job.terrain, step, job.leaf_quality);
                     let bounds = match blocks {
                         Some(b) => chunk_bounds(b),
-                        None => procedural_bounds(job.cx, job.cz, job.seed),
+                        None => procedural_bounds(job.cx, job.cz, job.terrain),
                     };
                     (output, Some(bounds))
                 }

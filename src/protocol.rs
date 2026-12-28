@@ -14,7 +14,7 @@ pub use mob_proto::*;
 /// Protokol degisince artir: eski surumle yeni surum birbirine baglanmaz
 /// (yanlis yorumlanan mesajlar yerine temiz bir "baglanamadi" olur).
 /// (Herkes araziyi kendi uretir: dunya uretimi degisince de artirilmali.)
-pub const PROTOCOL_ID: u64 = 0x4D43_4441_5767; // + otlar, tarla ve bugday
+pub const PROTOCOL_ID: u64 = 0x4D43_4441_5768; // + nehirler
 pub const DEFAULT_PORT: u16 = 5000;
 pub const MAX_CLIENTS: usize = 16;
 pub const MAX_NAME_CHARS: usize = 16;
@@ -383,6 +383,9 @@ pub enum Msg {
     /// Sunucu -> yeni baglanan istemci: dunya kodu ve dogma noktasi
     Welcome {
         seed: u32,
+        /// Nehirli arazi (nehirlerden once kurulan dunyada kapali)
+        #[serde(default)]
+        rivers: bool,
         spawn: [f32; 3],
         /// Oyuncular birbirine vurabilir mi (eski host: acik)
         #[serde(default = "default_true")]

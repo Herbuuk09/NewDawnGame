@@ -12,7 +12,7 @@
 use crate::daytime;
 use crate::mobs::{SavedMob, ANIMALS_FILE};
 use crate::survival::{Furnace, INVENTORY_LAYOUT, MAX_FOOD, MAX_HEALTH};
-use crate::world::{gen_chunk_data, rle_decode_chunk, rle_encode, World, GEN_VOLUME};
+use crate::world::{gen_chunk_data, rle_decode_chunk, rle_encode, Terrain, World, GEN_VOLUME};
 use macroquad::prelude::Vec3;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -161,6 +161,9 @@ struct SaveMeta {
     pvp: bool,
     name: String,
     seed: u32,
+    /// Nehirli arazi (eski kayit: nehirsiz kalir)
+    #[serde(default)]
+    rivers: bool,
     spawn: [f32; 3],
     #[serde(default)]
     god_mode: bool,
@@ -700,6 +703,7 @@ fn build_meta(
         pvp: flags.pvp,
         name: info.name.clone(),
         seed: world.seed,
+        rivers: world.rivers,
         spawn: [spawn.x, spawn.y, spawn.z],
         god_mode: flags.god_mode,
         created: if info.created > 0 { info.created } else { now_secs() },
@@ -736,6 +740,7 @@ fn migrate_legacy(dir: &Path) -> Result<SaveMeta, String> {
     let file: LegacyFile = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     drop(bytes);
     let seed = file.seed;
+    let terrain = Terrain { seed, rivers: false };
 
     // Her chunk'i uretilen haliyle karsilastir; sadece farkli olanlar kalir.
     let threads = std::thread::available_parallelism()
@@ -752,7 +757,7 @@ fn migrate_legacy(dir: &Path) -> Result<SaveMeta, String> {
                     part.iter()
                         // v1 kayitlari 64 katmanlik dunyadan
                         .filter(|c| c.blocks.len() == GEN_VOLUME)
-                        .filter(|c| gen_chunk_data(c.cx, c.cz, seed).blocks != c.blocks)
+                        .filter(|c| gen_chunk_data(c.cx, c.cz, terrain).blocks != c.blocks)
                         .map(|c| ((c.cx, c.cz), rle_encode(&c.blocks)))
                         .collect::<Vec<_>>()
                 })
@@ -772,6 +777,7 @@ fn migrate_legacy(dir: &Path) -> Result<SaveMeta, String> {
         pvp: true,
         name: file.name,
         seed,
+        rivers: false,
         spawn: file.spawn,
         god_mode: file.god_mode,
         created: 0,
@@ -1076,6 +1082,7 @@ pub fn load_world(summary: &SaveSummary, player_name: &str) -> Result<LoadedWorl
     let dir = saves_dir().join(&summary.folder);
     let mut meta = read_meta(&dir).ok_or_else(|| "Kayıt okunamadı".to_string())?;
     let mut world = World::new(meta.seed);
+    world.rivers = meta.rivers;
     let chunks_path = dir.join(CHUNKS_FILE);
     if let Ok(bytes) = std::fs::read(&chunks_path) {
         let (chunks, truncated) = decode_chunks_partial(&bytes)?;
@@ -1402,8 +1409,8 @@ mod tests {
 
     #[test]
     fn chunk_file_roundtrip() {
-        let a = rle_encode(&gen_chunk_data(1, 2, 3).blocks);
-        let b = rle_encode(&gen_chunk_data(-4, 5, 3).blocks);
+        let a = rle_encode(&gen_chunk_data(1, 2, 3.into()).blocks);
+        let b = rle_encode(&gen_chunk_data(-4, 5, 3.into()).blocks);
         let encoded = encode_chunks(&[((1, 2), a.clone()), ((-4, 5), b.clone())]);
         let decoded = decode_chunks(&encoded).unwrap();
         assert_eq!(decoded, vec![((1, 2), a), ((-4, 5), b)]);
@@ -1470,7 +1477,7 @@ mod tests {
     fn old_64_high_chunk_file_loads_into_tall_world() {
         use crate::world::{idx, rle_decode, CHUNK_VOLUME};
         let seed = 3;
-        let mut old = gen_chunk_data(0, 0, seed).blocks;
+        let mut old = gen_chunk_data(0, 0, seed.into()).blocks;
         assert_eq!(old.len(), 16 * 64 * 16, "eski bicim: 64 katman");
         old[idx(2, 63, 2)] = crate::PLANKS; // eski dunyanin tavanindaki blok
         old[idx(5, 1, 5)] = crate::AIR;
@@ -1493,7 +1500,7 @@ mod tests {
         }
         for cz in -1..=1 {
             for cx in -1..=1 {
-                world.accept_generated(cx, cz, gen_chunk_data(cx, cz, seed).blocks);
+                world.accept_generated(cx, cz, gen_chunk_data(cx, cz, seed.into()).blocks);
             }
         }
         assert!(world.chunks[&(0, 0)].modified);
@@ -1518,8 +1525,8 @@ mod tests {
 
     #[test]
     fn truncated_chunk_file_keeps_valid_prefix() {
-        let a = rle_encode(&gen_chunk_data(1, 2, 3).blocks);
-        let b = rle_encode(&gen_chunk_data(-4, 5, 3).blocks);
+        let a = rle_encode(&gen_chunk_data(1, 2, 3.into()).blocks);
+        let b = rle_encode(&gen_chunk_data(-4, 5, 3.into()).blocks);
         let encoded = encode_chunks(&[((1, 2), a.clone()), ((-4, 5), b.clone())]);
         let first_end = 12 + 12 + a.len();
 

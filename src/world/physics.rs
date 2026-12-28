@@ -240,7 +240,7 @@ mod tests {
     #[test]
     fn torch_hangs_on_walls_and_is_aimed_by_its_own_shape() {
         let mut world = World::new(1);
-        let mut blocks = gen_chunk_data(0, 0, 1).blocks;
+        let mut blocks = gen_chunk_data(0, 0, 1.into()).blocks;
         blocks.iter_mut().for_each(|b| *b = AIR);
         world.accept_generated(0, 0, blocks);
         world.set(5, 30, 5, STONE);
@@ -268,10 +268,10 @@ mod tests {
         let mut world = World::new(seed);
         for cz in -1..=1 {
             for cx in -1..=1 {
-                world.accept_generated(cx, cz, gen_chunk_data(cx, cz, seed).blocks);
+                world.accept_generated(cx, cz, gen_chunk_data(cx, cz, seed.into()).blocks);
             }
         }
-        let h = terrain_height(3, 3, seed);
+        let h = terrain_height(3, 3, seed.into());
         let eye = vec3(3.0, h as f32 + 2.0, 3.0);
         // Dumduz asagi: tam alttaki blok, komsu hucre onun ustu
         let (hit, prev) = raycast(&world, eye, vec3(0.0, -1.0, 0.0)).unwrap();

@@ -97,6 +97,8 @@ pub enum BenchShot {
     Admin,
     /// Acik calisma masasi (izgarada kazma tarifi)
     Table,
+    /// Dogusa en yakin nehir, yukaridan (`river:30`: agzindan 30 parca iceride)
+    River(u8),
     /// Akan suda kayalar, dar gecit ve yuzen esyalar
     Water,
 }
@@ -109,6 +111,9 @@ impl BenchShot {
         let s = s.trim().to_ascii_lowercase();
         if let Some(rest) = s.strip_prefix("poses") {
             return rest.strip_prefix(':').map_or(Some(0), |id| id.parse().ok()).map(BenchShot::Poses);
+        }
+        if let Some(rest) = s.strip_prefix("river") {
+            return rest.strip_prefix(':').map_or(Some(40), |n| n.parse().ok()).map(BenchShot::River);
         }
         match s.as_str() {
             "world" => Some(BenchShot::World),

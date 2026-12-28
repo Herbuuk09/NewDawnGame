@@ -14,6 +14,7 @@ mod lod;
 mod mesh;
 pub mod light;
 mod physics;
+pub mod rivers;
 mod store;
 mod stream;
 mod terrain;
@@ -28,7 +29,7 @@ pub use physics::{block_box, door_box, side_vec, torch_flame, torch_matrix, torc
 pub use physics::{cell_of, collides, collides_crawling, has_support, is_solid, raycast, REACH};
 pub use store::{geometry_totals, rle_decode, rle_decode_chunk, rle_encode, rle_encode_chunk, Chunk, World};
 pub use stream::{cap_full_detail, full_detail_radius, lod_level, ChunkWorker, StreamParams};
-pub use terrain::{biome_name, chunk_height, find_spawn, gen_chunk_data, hash2, idx, terrain_height};
+pub use terrain::{biome_name, chunk_height, find_spawn, gen_chunk_data, hash2, idx, terrain_height, Terrain};
 
 // ======================= HIZLI HASH =======================
 // Chunk anahtarlari (i32, i32) icin std'nin SipHash'i gereksiz yavas; her karede

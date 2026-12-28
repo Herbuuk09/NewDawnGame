@@ -36,7 +36,7 @@ pub const HOST_ID: u64 = 0;
 #[derive(Clone, Debug, PartialEq)]
 pub enum NetEvent {
     /// `pvp`: oyuncular birbirine vurabilir mi (host'un dunya ayari)
-    World { seed: u32, spawn: [f32; 3], pvp: bool },
+    World { seed: u32, rivers: bool, spawn: [f32; 3], pvp: bool },
     /// Oyuncu sohbeti ("Isim: metin", isim host tarafindan yazilir)
     Chat(String),
     /// Sistem satiri (olum, katildi / ayrildi). Oyuncular taklit edemez.
@@ -180,7 +180,7 @@ impl MultiplayerSession {
     pub fn host(
         bind: SocketAddr,
         public_addrs: Vec<SocketAddr>,
-        seed: u32,
+        terrain: crate::world::Terrain,
         spawn: [f32; 3],
         host_name: &str,
     ) -> Result<Self, String> {
@@ -200,7 +200,7 @@ impl MultiplayerSession {
             host: Some(HostState {
                 server: RenetServer::new(ConnectionConfig::default()),
                 transport,
-                seed,
+                terrain,
                 spawn,
                 host_name: sanitize_name(host_name),
                 host_skin: SkinData::default(),
@@ -297,7 +297,8 @@ impl MultiplayerSession {
                     ServerEvent::ClientConnected { client_id } => {
                         host.queues.insert(client_id, VecDeque::new());
                         let welcome = encode(&Msg::Welcome {
-                            seed: host.seed,
+                            seed: host.terrain.seed,
+                            rivers: host.terrain.rivers,
                             spawn: host.spawn,
                             pvp: host.pvp,
                         });

@@ -783,7 +783,7 @@ mod water_tests {
     #[test]
     fn hoe_tills_and_seeds_are_planted_once() {
         let mut g = Game::new();
-        let mut blocks = crate::world::gen_chunk_data(0, 0, 1).blocks;
+        let mut blocks = crate::world::gen_chunk_data(0, 0, 1.into()).blocks;
         blocks.iter_mut().for_each(|b| *b = AIR);
         g.world.accept_generated(0, 0, blocks);
         g.world.set(5, 30, 5, GRASS);

@@ -802,7 +802,7 @@ mod tests {
             for dz in -1..=1 {
                 for dx in -1..=1 {
                     let (x, z) = (cx + dx, cz + dz);
-                    world.accept_generated(x, z, gen_chunk_data(x, z, seed).blocks);
+                    world.accept_generated(x, z, gen_chunk_data(x, z, seed.into()).blocks);
                 }
             }
             let vol = world.padded_volume(cx, cz).unwrap();
@@ -810,7 +810,7 @@ mod tests {
             total += check(build_full_mesh(&vol, cx, cz, max_y));
             for step in LOD_STEPS[1..].iter() {
                 for leaf in 0..3 {
-                    total += check(super::super::lod::build_lod_mesh(None, cx, cz, seed, *step, leaf));
+                    total += check(super::super::lod::build_lod_mesh(None, cx, cz, seed.into(), *step, leaf));
                 }
             }
         }

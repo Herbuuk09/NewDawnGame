@@ -1,6 +1,6 @@
 use super::*;
 use super::mesh::{finish_builders, pack_geometry, shade_color, water_mesh, MeshBuilder, MeshOutput};
-use super::terrain::{surface_for_height, top_block_y, tree_at};
+use super::terrain::{sampled_height, surface_for_height, top_block_y, tree_at};
 use super::jobs::RegionJob;
 
 /// Yuzey blogunun altindaki katman (gen_chunk_data ile ayni kural)
@@ -15,13 +15,13 @@ fn lod_sub_block(surface: u8) -> u8 {
 /// (x, z) sutununu iceren LOD hucresinin `step` adimla cizildigi yukseklik.
 /// Koordinat chunk disinda olabilir: komsu chunk'in ornekleme noktasi taklit edilir
 /// (build_lod_mesh'teki `(x + step / 2).min(15)` ile ayni kural).
-fn lod_cell_height(surface: &impl Fn(i32, i32) -> (i32, u8), x: i32, z: i32, step: i32) -> i32 {
+fn lod_cell_height(surface: &impl Fn(i32, i32, i32) -> (i32, u8), x: i32, z: i32, step: i32) -> i32 {
     let sample = |c: i32| {
         let base = c.div_euclid(16) * 16;
         let start = c.rem_euclid(16) / step * step;
         base + (start + step / 2).min(15)
     };
-    surface(sample(x), sample(z)).0
+    surface(sample(x), sample(z), step).0
 }
 
 /// LOD duvar parcasi. Koordinatlar 2 kati tam sayi (blok kenarlari .5'te):
@@ -116,8 +116,8 @@ struct LodParts {
 
 /// Dusuk detay (LOD 1..3) mesh. `blocks` verilirse (degistirilmis chunk) yuzey
 /// ondan okunur, yoksa dogrudan seed'den hesaplanir (blok verisi gerekmez).
-pub(super) fn build_lod_mesh(blocks: Option<&[u8]>, cx: i32, cz: i32, seed: u32, step: usize, leaf_quality: usize) -> MeshOutput {
-    let mut parts = lod_parts(blocks, cx, cz, seed, step, leaf_quality, None);
+pub(super) fn build_lod_mesh(blocks: Option<&[u8]>, cx: i32, cz: i32, terrain: Terrain, step: usize, leaf_quality: usize) -> MeshOutput {
+    let mut parts = lod_parts(blocks, cx, cz, terrain, step, leaf_quality, None);
     let mut water = MeshBuilder::new();
     emit_walls(parts.walls, &mut parts.builders);
     emit_tops(&mut parts.tops, 16 / step, (cx * 16, cz * 16), step, &mut parts.builders, &mut water);
@@ -195,7 +195,7 @@ fn lod_parts(
     blocks: Option<&[u8]>,
     cx: i32,
     cz: i32,
-    seed: u32,
+    terrain: Terrain,
     step: usize,
     leaf_quality: usize,
     region: Option<RegionKey>,
@@ -203,7 +203,7 @@ fn lod_parts(
     // Taramaya chunk'in en yuksek dolu katmanindan basla (512'lik dunyada bos
     // ust katmanlari her sutunda tekrar tarama)
     let scan_top = blocks.map_or(0, top_block_y);
-    let surface = |x: i32, z: i32| -> (i32, u8) {
+    let surface = |x: i32, z: i32, step: i32| -> (i32, u8) {
         if let Some(blocks) = blocks {
             if (0..16).contains(&x) && (0..16).contains(&z) {
                 let mut top_y = scan_top;
@@ -214,7 +214,7 @@ fn lod_parts(
                 return (top_y, blocks[idx(x, top_y, z)]);
             }
         }
-        surface_for_height(terrain_height(cx * 16 + x, cz * 16 + z, seed))
+        surface_for_height(sampled_height(cx * 16 + x, cz * 16 + z, terrain, step))
     };
 
     let mut builders: FastMap<(u8, u8), MeshBuilder> = FastMap::default();
@@ -226,7 +226,7 @@ fn lod_parts(
         for x in (0..16).step_by(step) {
             let sx = (x + step / 2).min(15) as i32;
             let sz = (z + step / 2).min(15) as i32;
-            let (top_y, block) = surface(sx, sz);
+            let (top_y, block) = surface(sx, sz, step as i32);
             if block == AIR {
                 continue;
             }
@@ -320,7 +320,8 @@ fn lod_parts(
 
             let tree_x = cx * 16 + x as i32 + (step / 2) as i32;
             let tree_z = cz * 16 + z as i32 + (step / 2) as i32;
-            if let Some((tree_h, tree_height)) = tree_at(tree_x, tree_z, seed) {
+            // Uzakta genisletilen nehrin icinde agac kalmasin
+            if let Some((tree_h, tree_height)) = tree_at(tree_x, tree_z, terrain).filter(|_| block != WATER) {
                 let tx = tree_x as f32;
                 let tz = tree_z as f32;
                 let trunk_y0 = tree_h as f32 + 0.5;
@@ -406,7 +407,7 @@ pub(super) fn build_region(job: &RegionJob) -> (PackedGeometry, i32) {
             .iter()
             .find(|(k, _)| *k == (cx, cz))
             .and_then(|(_, rle)| rle_decode_chunk(rle));
-        let parts = lod_parts(blocks.as_deref(), cx, cz, job.seed, step, job.leaf_quality, Some(job.rk));
+        let parts = lod_parts(blocks.as_deref(), cx, cz, job.terrain, step, job.leaf_quality, Some(job.rk));
         let ox = (cx - job.rk.0 * span) as usize * n;
         let oz = (cz - job.rk.1 * span) as usize * n;
         for row in 0..n {
@@ -493,7 +494,7 @@ mod tests {
         assert_eq!(region_near_d2((1, 0, 0), 7, 3), 1);
         assert_eq!(region_near_d2((1, 0, 1), 7, 3), 25 * 25);
         // 64 chunk tek geometride; degistirilmis chunk kayittan cizilir
-        let mut blocks = gen_chunk_data(8, 0, 5).blocks;
+        let mut blocks = gen_chunk_data(8, 0, 5.into()).blocks;
         // Dev bir direk (dunyanin tepesine kadar), en kaba LOD'un ornekledigi
         // sutunda (8'lik hucrenin ortasi)
         crate::world::terrain::grow_chunk(&mut blocks, CH - 1);
@@ -502,7 +503,7 @@ mod tests {
         }
         let job = RegionJob {
             world_id: 0,
-            seed: 5,
+            terrain: 5.into(),
             rk: (1, 0, 0),
             version: 1,
             lod: 3,
@@ -544,7 +545,7 @@ mod tests {
                 let mut tops = vec![None; size * size];
                 let mut walls = Vec::new();
                 for (cx, cz) in region_chunks(rk) {
-                    let parts = lod_parts(None, cx, cz, 1234, step, 1, Some(rk));
+                    let parts = lod_parts(None, cx, cz, 1234.into(), step, 1, Some(rk));
                     let (ox, oz) = ((cx - rk.0 * REGION) as usize * n, (cz - rk.1 * REGION) as usize * n);
                     for row in 0..n {
                         let dst = (oz + row) * size + ox;
@@ -572,7 +573,7 @@ mod tests {
             let started = std::time::Instant::now();
             let mut verts = 0;
             for i in 0..200 {
-                let out = build_lod_mesh(None, i % 20, i / 20, 1234, step, 1);
+                let out = build_lod_mesh(None, i % 20, i / 20, 1234.into(), step, 1);
                 verts += out.opaque.iter().map(|m| m.vertices.len()).sum::<usize>();
             }
             println!(
@@ -586,11 +587,11 @@ mod tests {
 
     #[test]
     fn lod_mesh_procedural_matches_bounds() {
-        let (max_y, min_solid) = procedural_bounds(5, 5, 99);
-        let (bmax, bmin) = chunk_bounds(&gen_chunk_data(5, 5, 99).blocks);
+        let (max_y, min_solid) = procedural_bounds(5, 5, 99.into());
+        let (bmax, bmin) = chunk_bounds(&gen_chunk_data(5, 5, 99.into()).blocks);
         assert_eq!(min_solid, bmin);
         assert!(max_y >= bmax);
-        let out = build_lod_mesh(None, 5, 5, 99, 4, 1);
+        let out = build_lod_mesh(None, 5, 5, 99.into(), 4, 1);
         assert!(!out.opaque.is_empty() || !out.water.is_empty());
     }
 }
