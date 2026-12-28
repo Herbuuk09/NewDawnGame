@@ -201,6 +201,8 @@ pub struct World {
     /// yanlari farkli (yonlu) bloklarda kullanir. Paket sonradan bir bloga on
     /// yuz verirse eskiden koyulanlar da dogru doner. Blok degisince silinir.
     facing: FastMap<(i32, i32), FastMap<Cell, u8>>,
+    /// Akinti, dalga ve halkalar (kaydedilmez)
+    pub water: super::water::Water,
 }
 
 impl World {
@@ -282,6 +284,7 @@ impl World {
             region_uploads: Vec::new(),
             map: crate::map::ExploredMap::default(),
             facing: FastMap::default(),
+            water: Default::default(),
         }
     }
 

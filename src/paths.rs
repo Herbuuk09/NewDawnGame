@@ -97,6 +97,8 @@ pub enum BenchShot {
     Admin,
     /// Acik calisma masasi (izgarada kazma tarifi)
     Table,
+    /// Akan suda kayalar, dar gecit ve yuzen esyalar
+    Water,
 }
 
 /// Butun isik efektleri en yuksekte (bkz. BenchArgs::fx)
@@ -118,6 +120,7 @@ impl BenchShot {
             "corpse" => Some(BenchShot::Corpse),
             "admin" => Some(BenchShot::Admin),
             "table" => Some(BenchShot::Table),
+            "water" => Some(BenchShot::Water),
             _ => None,
         }
     }

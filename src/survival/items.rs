@@ -1,13 +1,18 @@
 // Yere dusen esyalar: fizik, toplama ve cizim.
 use super::{is_tool_or_item, Inventory, Stack};
 use crate::world::{cell_of, is_solid, World};
-use crate::{WATER, WOODEN_PICKAXE};
+use crate::WOODEN_PICKAXE;
 use macroquad::prelude::*;
 use std::collections::HashMap;
 
 // ---------------------------------------------------------------- yerdeki esyalar
 const ITEM_HALF: f32 = 0.125;
 const MAX_ITEMS: usize = 600;
+/// Yuzen esyanin suyun altinda kalan payi
+const SUBMERGED: f32 = 0.6;
+/// Ag esyasinin akintiyla gidebilecegi yol (blok). Sunucu toplama uzakligini
+/// kendi bildigi yerden olcer (protocol::MAX_PICKUP_DISTANCE, 6 blok).
+const DRIFT_MAX: f32 = 4.0;
 
 /// Ag esyasi: toplama istegine bu kadar sn cevap gelmezse yeniden istenir
 pub const PICKUP_RETRY_SECS: f32 = 1.0;
@@ -24,6 +29,10 @@ pub struct DroppedItem {
     /// Cok oyunculu: host'un verdigi esya numarasi. None = tek oyunculu
     /// (yerel) esya, dogrudan toplanir.
     pub eid: Option<u64>,
+    /// Dogdugu yer: ag esyasi akintiyla buradan DRIFT_MAX'tan fazla uzaklasmaz
+    from: Vec3,
+    /// Suda yuzuyor mu
+    afloat: bool,
     /// Ag esyasi: toplama istegi gonderileli kac sn oldu (None = istenmedi)
     pending: Option<f32>,
 }
@@ -41,6 +50,8 @@ fn pickup_request_due(pending: &mut Option<f32>) -> bool {
 
 pub struct DroppedItems {
     pub items: Vec<DroppedItem>,
+    /// Bu karede suya dusenler: yer ve carpma kuvveti 0..1 (halka cikarir)
+    pub splashes: Vec<(Vec3, f32)>,
     seed: u32,
 }
 
@@ -48,6 +59,7 @@ impl DroppedItems {
     pub fn new() -> DroppedItems {
         DroppedItems {
             items: Vec::new(),
+            splashes: Vec::new(),
             seed: 0x9E37_79B9,
         }
     }
@@ -89,6 +101,8 @@ impl DroppedItems {
     pub fn insert_local_stack(&mut self, at: Vec3, vel: Vec3, stack: Stack, delay: f32) {
         self.push(DroppedItem {
             pos: at,
+            from: at,
+            afloat: false,
             vel,
             id: stack.id,
             count: stack.count,
@@ -131,6 +145,8 @@ impl DroppedItems {
         }
         self.push(DroppedItem {
             pos: at,
+            from: at,
+            afloat: false,
             vel,
             id,
             count,
@@ -199,23 +215,36 @@ impl DroppedItems {
                 *t += dt;
             }
 
-            let in_water = {
-                let c = cell_of(item.pos);
-                world.get(c.0, c.1, c.2) == WATER
-            };
             // Blogun icinde kaldiysa (ustune blok kondu) yukari it
             let inside = cell_of(item.pos);
             if is_solid(world.get(inside.0, inside.1, inside.2)) {
                 item.pos.y = inside.1 as f32 + 0.5 + ITEM_HALF + 0.01;
                 item.vel = Vec3::ZERO;
             }
-            if in_water {
-                item.vel.y = (item.vel.y - 4.0 * dt).max(-1.0);
-                item.vel.x *= 0.9;
-                item.vel.z *= 0.9;
+            // Suyun kaldirma kuvveti: batan pay kadar iter; SUBMERGED'de
+            // agirligi dengeler, esya yuzeyde dalgayla inip kalkar
+            let surface = world.water_surface(item.pos).or_else(|| world.water_surface(item.pos - vec3(0.0, ITEM_HALF, 0.0)));
+            if let Some(surface) = surface {
+                if !item.afloat && item.vel.y < -1.0 {
+                    self.splashes.push((item.pos, item.vel.y * -0.12));
+                }
+                let step = dt.min(0.05);
+                let under = ((surface - item.pos.y + ITEM_HALF) / (2.0 * ITEM_HALF)).clamp(0.0, 1.0);
+                item.vel.y = (item.vel.y + 20.0 * (under / SUBMERGED - 1.0) * step) * (-5.0 * step).exp();
+                let mut flow = world.flow_at(vec3(item.pos.x, surface - 0.5, item.pos.z));
+                if item.eid.is_some() {
+                    let away = vec3(item.pos.x - item.from.x, 0.0, item.pos.z - item.from.z);
+                    if away.dot(flow) > 0.0 {
+                        flow *= (1.0 - away.length() / DRIFT_MAX).max(0.0);
+                    }
+                }
+                let follow = 1.0 - (-3.0 * dt).exp();
+                item.vel.x += (flow.x - item.vel.x) * follow;
+                item.vel.z += (flow.z - item.vel.z) * follow;
             } else {
                 item.vel.y -= 20.0 * dt;
             }
+            item.afloat = surface.is_some();
 
             // Toplanabilir esya oyuncuya dogru cekilir
             let to_player = player_center - item.pos;
@@ -246,6 +275,11 @@ impl DroppedItems {
             if item.vel.y < 0.0 && is_solid(world.get(below.0, below.1, below.2)) {
                 item.pos.y = below.1 as f32 + 0.5 + ITEM_HALF;
                 item.vel = Vec3::ZERO; // yere degince kaymaz
+            } else if item.afloat && item.vel.y > 0.0 && {
+                let above = cell_of(np + vec3(0.0, ITEM_HALF, 0.0));
+                is_solid(world.get(above.0, above.1, above.2))
+            } {
+                item.vel.y = 0.0; // ustu kapali suda tavana dayanir
             } else {
                 item.pos = np;
             }
@@ -276,6 +310,8 @@ impl DroppedItems {
         for (i, item) in self.items.iter().enumerate() {
             let tex = crate::character::block_cube_textures(textures, item.id);
             let bob = ((time * 2.5 + i as f32 * 0.7).sin() * 0.5 + 0.5) * 0.12;
+            // Sudaki esyayi dalga oynatir
+            let bob = if item.afloat { 0.0 } else { bob };
             let angle = time * 1.6 + i as f32 * 1.3;
             let center = item.pos + vec3(0.0, bob, 0.0);
             let copies = if item.count > 16 { 3 } else if item.count > 1 { 2 } else { 1 };
@@ -314,6 +350,46 @@ impl DroppedItems {
 mod tests {
     use super::*;
     use crate::{STONE, WOOD};
+
+    /// 5 blok derin havuz (yuzey y = 14.4)
+    fn pool() -> World {
+        let mut world = World::new(0);
+        world.accept_generated(0, 0, vec![crate::AIR; crate::world::gen_chunk_data(0, 0, 0).blocks.len()]);
+        for x in 0..16 {
+            for z in 0..16 {
+                world.set(x, 9, z, STONE);
+                (10..15).for_each(|y| world.set(x, y, z, crate::WATER));
+            }
+        }
+        world
+    }
+
+    /// Dipten de birakilsa, yukaridan da dusse: esya yuzeyde, bir kismi suda durur
+    #[test]
+    fn items_float_partly_submerged() {
+        let world = pool();
+        for (y, id) in [(10.2, STONE), (20.0, WOOD), (12.0, crate::IRON_INGOT)] {
+            let mut dropped = DroppedItems::new();
+            dropped.insert_local(vec3(8.0, y, 8.0), Vec3::ZERO, id, 1, 99.0);
+            for _ in 0..600 {
+                dropped.update(&world, 1.0 / 60.0, vec3(0.0, 300.0, 0.0), true, &mut Inventory::new(), &mut Vec::new());
+            }
+            let p = dropped.items[0].pos;
+            let surface = world.water_surface(p).unwrap();
+            let under = (surface - (p.y - ITEM_HALF)) / (2.0 * ITEM_HALF);
+            assert!((under - SUBMERGED).abs() < 0.08, "{under}");
+            assert_eq!(dropped.splashes.len(), usize::from(y > 15.0));
+        }
+        // Tavana dayali suda tavanin altinda kalir
+        let mut covered = pool();
+        covered.set(8, 15, 8, STONE);
+        let mut dropped = DroppedItems::new();
+        dropped.insert_local(vec3(8.0, 11.0, 8.0), Vec3::ZERO, STONE, 1, 99.0);
+        for _ in 0..600 {
+            dropped.update(&covered, 0.05, vec3(0.0, 300.0, 0.0), true, &mut Inventory::new(), &mut Vec::new());
+        }
+        assert!((14.0..14.5).contains(&dropped.items[0].pos.y), "{}", dropped.items[0].pos.y);
+    }
 
     /// Ag esyasi: yakindaki esya icin tek istek, cevap gelmezse ~1 sn sonra tekrar
     #[test]

@@ -185,8 +185,9 @@ pub fn step(m: &mut Mob, world: &World, dt: f32, r: [f32; 3]) {
     }
     let water = in_water(world, m.pos);
     let slow = if water { 0.6 } else { 1.0 };
-    m.vel.x = walk.x * slow + m.knock.x;
-    m.vel.z = walk.y * slow + m.knock.z;
+    let flow = if water { world.flow_at(m.pos + vec3(0.0, 0.4, 0.0)) } else { Vec3::ZERO };
+    m.vel.x = walk.x * slow + m.knock.x + flow.x;
+    m.vel.z = walk.y * slow + m.knock.z + flow.z;
     m.knock *= (-dt * 6.0).exp();
     if water {
         // Suda yavasca yuzeye cikar

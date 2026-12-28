@@ -10,6 +10,7 @@ mod postfx_shaders;
 mod shadow;
 mod target;
 mod voxels;
+mod water;
 pub use atlas::*;
 pub use flame::*;
 pub use mesh::*;
@@ -17,6 +18,21 @@ pub use postfx::*;
 pub use shadow::*;
 pub use target::*;
 pub use voxels::*;
+pub use water::*;
+
+/// Su yuzunun dalgasi: vertex ve fragment shader'da. Ayni formul: world/water.rs `wave`
+const WAVE_GLSL: &str = r#"
+// xy: cizim kokunun 256'ya gore kalani, z: zaman (sn), w: su dokulari hazir
+uniform highp vec4 Wave;
+// xz: yuzeyin egimi, y: yuksekligi
+highp vec3 wave(highp vec2 p) {
+    highp vec2 k = mod(p + Wave.xy, 256.0) * (6.28318531 / 256.0);
+    highp vec3 a = vec3(21.0 * k.x + 12.0 * k.y + 1.2 * Wave.z, 31.0 * k.y - 17.0 * k.x + 1.7 * Wave.z, 47.0 * k.x + 9.0 * k.y - 2.3 * Wave.z);
+    highp vec3 h = vec3(0.045, 0.030, 0.018) * sin(a);
+    highp vec3 d = vec3(0.045, 0.030, 0.018) * cos(a) * (6.28318531 / 256.0);
+    return vec3(dot(d, vec3(21.0, -17.0, 47.0)), h.x + h.y + h.z, dot(d, vec3(12.0, 31.0, 9.0)));
+}
+"#;
 
 const CHUNK_VERTEX: &str = r#"#version 100
 // [World-RAM] 8 bayt, dort 16 bit alan (bkz. render/mesh.rs ChunkVertex):
@@ -36,6 +52,8 @@ uniform mat4 Projection;
 uniform vec4 Origin;
 // x: doku kenar payi, y: atlas hucre boyu (1 / izgara)
 uniform mediump vec4 Inset;
+uniform highp vec4 Eye;
+//WAVES
 
 void main() {
     // [World-RAM] alanlari ayir (2'nin kuvvetleriyle: tam sayi, kayipsiz)
@@ -46,6 +64,8 @@ void main() {
     // Konum bit bit eskisiyle ayni (yarim blok birimi); su yuzeyi y + 0.5 - 0.1 = y + 0.4
     vec3 world = Origin.xyz + p * 0.5;
     world.y -= 0.1 * water;
+    // Dalga: uzakta duzlesir (uzak arazinin suyu buyuk dortgenlerdir)
+    if (water > 0.5 && Wave.w > 0.5) world.y += wave(world.xz).y * (1.0 - smoothstep(40.0, 64.0, distance(world.xz, Eye.xz)));
     gl_Position = Projection * vec4(world, 1);
     // Golge tablosu: render/mesh.rs SHADES ile ayni sira
     float shade = si < 0.5 ? 255.0 : (si < 1.5 ? 128.0 : (si < 2.5 ? 204.0 : 166.0));
@@ -87,11 +107,15 @@ uniform highp vec4 Eye;
 uniform sampler2D Clouds;
 uniform highp vec4 Cloud;
 // Sudaki yansima (isin izleme): gokyuzunun rengi ufukta (Gunes'in tarafi ve
-// karsisi) ve tepede. SkySun.w: acik, SkyFar.w: bulutun parlakligi, SkyTop.w: zaman (sn)
+// karsisi) ve tepede. SkySun.w: acik, SkyFar.w: bulutun parlakligi
 uniform mediump vec4 SkySun;
 uniform mediump vec4 SkyFar;
-uniform highp vec4 SkyTop;
+uniform highp vec3 SkyTop;
 //VOXELS
+//WAVES
+// Akinti (rg: hiz, b: kopuk, a: su) ve halkalar (rg: egim; blok basina 4)
+uniform sampler2D Flow;
+uniform sampler2D Ripple;
 
 // Hucrenin isigi: rgb = renk * parlaklik, a = isigin gokyuzunden gelen payi.
 // Ayni formul: SceneLight::tint. `n` = yuzun yonu (bilinmiyorsa 0)
@@ -245,16 +269,61 @@ vec3 trace(vec3 p, vec3 d) {
     return sky_seen(p, d);
 }
 
+// Suyun yuzunun egimi: buyuk dalga, kipirti ve halkalar. Piksel piksel
+vec2 water_tilt(float far) {
+    highp vec2 p = (floor(wpos.xz * 8.0) + 0.5) / 8.0;
+    highp vec2 w = mod(p + Wave.xy, 256.0) * (6.28318 / 128.0);
+    float t = Wave.z;
+    vec2 tilt = vec2(sin(w.x * 23.0 + w.y * 11.0 + t * 1.3) + sin(w.x * 41.0 - w.y * 29.0 - t * 1.9),
+                     sin(w.y * 27.0 - w.x * 13.0 + t * 1.1) + sin(w.y * 47.0 + w.x * 31.0 + t * 1.7)) * 0.012;
+    if (Wave.w > 0.5) {
+        tilt -= wave(p).xz * 0.8;
+        float ring = 1.0 - smoothstep(22.0, 28.0, distance(wpos.xz, Eye.xz));
+        if (ring > 0.0) tilt -= (texture2D(Ripple, (p + Wave.xy + 0.5) / 64.0).rg - 128.0 / 255.0) * (2.0 * ring);
+    }
+    return tilt / (1.0 + far * 0.02);
+}
+
+float flow_noise(highp vec2 p) {
+    highp vec2 i = floor(p);
+    vec2 f = p - i;
+    f = f * f * (3.0 - 2.0 * f);
+    highp vec4 n = mod(vec4(i, i + 1.0), 256.0);
+    highp vec4 h = fract(sin(vec4(dot(n.xy, vec2(12.9898, 78.233)), dot(n.zy, vec2(12.9898, 78.233)),
+                                  dot(n.xw, vec2(12.9898, 78.233)), dot(n.zw, vec2(12.9898, 78.233)))) * 43758.5453);
+    return mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y);
+}
+
+// Akintiyla suruklenen acik cizgiler ve kayanin cevresindeki kopuk (0..1).
+// Desen iki kopya halinde akar; biri basa donerken digeri gorunur.
+float water_foam(float far) {
+    float near = 1.0 - smoothstep(60.0, 84.0, far);
+    if (near <= 0.0) return 0.0;
+    highp vec2 p = mod(wpos.xz + Wave.xy, 256.0);
+    vec4 f = texture2D(Flow, (p + 0.5) / 256.0);
+    vec2 v = (f.rg - 128.0 / 255.0) * 4.0;
+    float speed = length(v);
+    if (speed < 0.05) return 0.0;
+    float phase = Wave.z / 2.6179939;
+    float a = fract(phase);
+    float b = fract(phase + 0.5);
+    highp vec2 pa = floor((p - v * (a - 0.5) * 2.6179939) * 8.0) / 8.0;
+    highp vec2 pb = floor((p - v * (b - 0.5) * 2.6179939) * 8.0) / 8.0;
+    float n = mix(flow_noise(pa) * 0.6 + flow_noise(pa * 2.0 + 7.0) * 0.4,
+                  flow_noise(pb + 31.0) * 0.6 + flow_noise(pb * 2.0 + 57.0) * 0.4, abs(a - 0.5) * 2.0);
+    // Acik suda ince cizgiler, hiz arttikca cogalir
+    float line = (1.0 - smoothstep(0.025, 0.05, abs(n - 0.5))) * smoothstep(0.06, 0.8, speed) * 0.45;
+    // Kopuk kayada yogun, arkasindaki izde seyrek (dokuda kayanin kendisi bostur)
+    float white = min(f.b / max(f.a, 0.35) * (1.0 + 0.8 * (1.0 - f.a)), 1.0);
+    float foam = smoothstep(0.02, 0.06, n - 0.72 + white * 0.36) * smoothstep(0.03, 0.2, white) * 0.75;
+    return max(line, foam) * near;
+}
+
 // Suyun yuzu: hafif dalgali ayna. Dik bakinca dibi, yatay bakinca yansimayi gosterir
-vec4 water_mirror(vec4 water) {
+vec4 water_mirror(vec4 water, vec2 tilt) {
     vec3 to = wpos - Eye.xyz;
     float far = length(to);
-    // Dalga desenin 128 blokta bir tekrarlanir: cizim koku kayinca ziplamaz
-    highp vec2 w = (floor((wpos.xz + Vox.zw) * 8.0) + 0.5) / 8.0 * (6.28318 / 128.0);
-    float t = SkyTop.w;
-    vec2 tilt = vec2(sin(w.x * 23.0 + w.y * 11.0 + t * 1.3) + sin(w.x * 41.0 - w.y * 29.0 - t * 1.9),
-                     sin(w.y * 27.0 - w.x * 13.0 + t * 1.1) + sin(w.y * 47.0 + w.x * 31.0 + t * 1.7));
-    vec3 n = normalize(vec3(tilt * 0.012 / (1.0 + far * 0.02), 1.0).xzy);
+    vec3 n = normalize(vec3(tilt, 1.0).xzy);
     vec3 d = reflect(to / far, n);
     d = normalize(vec3(d.x, max(d.y, 0.01), d.z));
     float f = 0.04 + 0.96 * pow(1.0 - clamp(dot(-to / far, n), 0.0, 1.0), 5.0);
@@ -297,13 +366,24 @@ void main() {
     // Cam gibi delikli dokular: saydam pikseller cizilmez (su gecisinde 0)
     if (gl_FragColor.a < Light.w) discard;
 #ifdef ND_DERIV
+    // Suyun ust yuzu (su gecisinde Light.w 0): dalganin isikli yani ve kopuk
+    bool top = Light.w < 0.25 && lit.x > 0.95;
+    vec2 tilt = vec2(0.0);
+    if (top) {
+        float far = distance(wpos, Eye.xyz);
+        tilt = water_tilt(far);
+        gl_FragColor.rgb *= clamp(1.0 + dot(tilt, vec2(1.9, 1.3)), 0.6, 1.5);
+        if (Wave.w > 0.5) {
+            float foam = water_foam(far);
+            gl_FragColor = mix(gl_FragColor, vec4(0.86, 0.94, 1.0, 0.92), foam);
+        }
+    }
     if (Sun.w + SunColor.w > 0.0) {
         gl_FragColor.rgb = sunlight(gl_FragColor.rgb);
     } else {
         gl_FragColor.rgb *= cell_light(face_normal()).rgb * lit.x;
     }
-    // Suyun ust yuzu (su gecisinde Light.w 0)
-    if (SkySun.w > 0.5 && Light.w < 0.25 && Eye.y > wpos.y && lit.x > 0.95) gl_FragColor = water_mirror(gl_FragColor);
+    if (top && SkySun.w > 0.5 && Eye.y > wpos.y) gl_FragColor = water_mirror(gl_FragColor, tilt);
 #else
     gl_FragColor.rgb *= cell_light(vec3(0.0)).rgb * lit.x;
 #endif
@@ -363,8 +443,9 @@ struct ChunkUniforms {
     cloud: Vec4,
     sky_sun: Vec4,
     sky_far: Vec4,
-    sky_top: Vec4,
+    sky_top: Vec3,
     vox: Vec4,
+    wave: Vec4,
 }
 
 /// Sahnenin isik ayarlari (her kare; bkz. app/draw.rs)
@@ -391,6 +472,8 @@ pub struct SceneLight {
     pub clouds: CloudShade,
     /// Sudaki yansima; None: kapali
     pub mirror: Option<Mirror>,
+    /// Akan ve dalgalanan su; None: duz yuzey
+    pub water: Option<WaterFrame>,
 }
 
 /// Sudaki yansimanin gordugu gokyuzu ve bloklar
@@ -400,7 +483,6 @@ pub struct Mirror {
     pub sky: SkyTones,
     /// Bulutlarin parlakligi 0..1
     pub cloud: f32,
-    pub time: f32,
 }
 
 /// Gokyuzunun rengi: ufukta Gunes'in tarafi ve karsisi, tepe
@@ -482,6 +564,7 @@ impl Default for SceneLight {
             shadow: 0.0,
             subsurface: 0.0,
             mirror: None,
+            water: None,
             held: [Vec4::ZERO; MAX_HELD],
             clouds: CloudShade::default(),
         }
@@ -509,8 +592,8 @@ impl ChunkRenderer {
         let ctx = unsafe { get_internal_gl() }.quad_context;
         // MIPMAP (Dev-A): GLSL surumune gore aday shader'lar (atlas.rs);
         // hicbiri turev desteklemezse mipmap kapali kalir (mip_ok = false).
-        let (shader, mip_ok) = new_chunk_shader(ctx, CHUNK_VERTEX, &CHUNK_FRAGMENT.replace("//VOXELS", VOXEL_GLSL), || ShaderMeta {
-            images: vec!["Texture".to_string(), "ShadowMap".to_string(), "Clouds".to_string(), "VoxColor".to_string(), "VoxLight".to_string()],
+        let (shader, mip_ok) = new_chunk_shader(ctx, &CHUNK_VERTEX.replace("//WAVES", WAVE_GLSL), &CHUNK_FRAGMENT.replace("//VOXELS", VOXEL_GLSL).replace("//WAVES", WAVE_GLSL), || ShaderMeta {
+            images: ["Texture", "ShadowMap", "Clouds", "VoxColor", "VoxLight", "Flow", "Ripple"].map(String::from).to_vec(),
             uniforms: UniformBlockLayout {
                 uniforms: vec![
                     UniformDesc::new("Projection", UniformType::Mat4),
@@ -528,8 +611,9 @@ impl ChunkRenderer {
                     UniformDesc::new("Cloud", UniformType::Float4),
                     UniformDesc::new("SkySun", UniformType::Float4),
                     UniformDesc::new("SkyFar", UniformType::Float4),
-                    UniformDesc::new("SkyTop", UniformType::Float4),
+                    UniformDesc::new("SkyTop", UniformType::Float3),
                     UniformDesc::new("Vox", UniformType::Float4),
+                    UniformDesc::new("Wave", UniformType::Float4),
                 ],
             },
         })
@@ -695,12 +779,17 @@ impl ChunkRenderer {
             ),
             sky_sun: light.mirror.map_or(Vec4::ZERO, |m| m.sky.sun.extend(1.0)),
             sky_far: light.mirror.map_or(Vec4::ZERO, |m| m.sky.far.extend(m.cloud)),
-            sky_top: light.mirror.map_or(Vec4::ZERO, |m| m.sky.top.extend(m.time)),
+            sky_top: light.mirror.map_or(Vec3::ZERO, |m| m.sky.top),
             vox: light.mirror.map_or(Vec4::ZERO, |m| m.voxels.vox),
+            wave: light.water.map_or(Vec4::ZERO, |w| {
+                let k = |v: f32| v.rem_euclid(crate::world::water::FIELD as f32);
+                vec4(k(rel.x), k(rel.z), w.time, 1.0)
+            }),
         };
         let tex = atlas.texture.raw_miniquad_id();
         let clouds = light.clouds.texture.unwrap_or(shadow.texture);
         let (vox_color, vox_light) = light.mirror.map_or((shadow.texture, shadow.texture), |m| (m.voxels.color, m.voxels.light));
+        let (flow, ripple) = light.water.map_or((shadow.texture, shadow.texture), |w| (w.flow, w.ripple));
         let is_gl = matches!(ctx.info().backend, miniquad::Backend::OpenGl);
         for (is_water, pipeline, items) in
             [(false, &self.opaque, opaque), (true, &self.water, water)]
@@ -729,7 +818,7 @@ impl ChunkRenderer {
                 let Some(buffers) = first.mesh.buffers else {
                     continue;
                 };
-                ctx.apply_bindings_from_slice(&[buffers.0], buffers.1, &[tex, shadow.texture, clouds, vox_color, vox_light]);
+                ctx.apply_bindings_from_slice(&[buffers.0], buffers.1, &[tex, shadow.texture, clouds, vox_color, vox_light, flow, ripple]);
                 // [World-RAM] vertex konumlari mesh kokune gore
                 // Kokler tam sayi (16'nin katlari), `rel` de tam sayi: fark kayipsiz
                 let o = [first.mesh.origin[0] - rel.x, first.mesh.origin[1] - rel.y, first.mesh.origin[2] - rel.z];

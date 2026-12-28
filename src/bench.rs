@@ -43,6 +43,9 @@ pub struct Bench {
     shot_taken: bool,
     /// --bench-shot outline: test blogu dunyaya kondu mu
     pub outline_ready: bool,
+    /// --bench-shot water: sahnenin yeri (x, z) ve kuruldu mu
+    pub water_site: Option<(i32, i32)>,
+    pub water_ready: bool,
 }
 
 /// Olculen bolumler (main.rs'de `bench.add(i, ...)`)
@@ -80,6 +83,8 @@ impl Bench {
             cpu_frames: 0,
             shot_taken: false,
             outline_ready: false,
+            water_site: None,
+            water_ready: false,
         }
     }
 
@@ -145,6 +150,9 @@ impl Bench {
             let yaw = to.z.atan2(to.x);
             let pitch = (to.y / vec2(to.x, to.z).length()).atan();
             return (eye - vec3(0.0, 1.62, 0.0), yaw, pitch);
+        }
+        if let Some((x, z)) = self.water_site {
+            return (vec3(x as f32 - 11.0, crate::SEA as f32 + 6.0, z as f32), 0.0, -0.6);
         }
         if matches!(self.args.shot, BenchShot::Poses(_)) {
             return (vec3(spawn.x, 90.0, spawn.z), 0.0, 0.0);

@@ -25,15 +25,16 @@ impl Breath {
         *self = Breath::new();
     }
 
-    /// Bir kare. `underwater`: kafa suda. Bu karede verilecek hasar (can puani).
-    pub fn tick(&mut self, dt: f32, underwater: bool) -> i32 {
-        if !underwater {
+    /// Bir kare. `pressure`: kafa sudaysa oradaki basinc (atmosfer): derinde her
+    /// nefes daha cok hava yer, nefes o kadar cabuk biter. Bu karede verilecek hasar (can puani).
+    pub fn tick(&mut self, dt: f32, pressure: Option<f32>) -> i32 {
+        let Some(pressure) = pressure else {
             self.air = (self.air + dt * REFILL_RATE).min(MAX_AIR);
             self.drown_timer = DROWN_SECS;
             return 0;
-        }
+        };
         if self.air > 0.0 {
-            self.air = (self.air - dt).max(0.0);
+            self.air = (self.air - dt * pressure).max(0.0);
             return 0;
         }
         self.drown_timer -= dt;
@@ -65,23 +66,30 @@ mod tests {
         let mut damage = 0;
         let mut t = 0.0;
         while t < MAX_AIR - 0.05 {
-            damage += b.tick(0.1, true);
+            damage += b.tick(0.1, Some(1.0));
             t += 0.1;
         }
         assert_eq!(damage, 0, "nefes bitmeden hasar yok");
         // Nefes bitti: 3 sn'de 3 adim
         let mut t = 0.0;
         while t < 3.0 * DROWN_SECS + 0.15 {
-            damage += b.tick(0.1, true);
+            damage += b.tick(0.1, Some(1.0));
             t += 0.1;
         }
         assert_eq!(damage, 3 * super::super::HEALTH_STEP);
         assert_eq!(b.bubbles(), 0);
         // Sudan cikinca dolar
         for _ in 0..30 {
-            b.tick(0.1, false);
+            b.tick(0.1, None);
         }
         assert!(!b.visible());
         assert_eq!(b.bubbles(), AIR_BUBBLES);
+        // 10 blok derinde basinc iki kati: nefes yari surede biter
+        let mut seconds = 0.0;
+        while b.air > 0.0 {
+            b.tick(0.1, Some(crate::world::water::pressure_at(10.0)));
+            seconds += 0.1;
+        }
+        assert!((seconds - MAX_AIR / 2.0).abs() < 0.2, "{seconds}");
     }
 }

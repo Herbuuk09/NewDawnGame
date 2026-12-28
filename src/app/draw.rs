@@ -238,6 +238,7 @@ impl App {
     /// 3B sahne: sahne hedefine (32-bit derinlik) cizilir
     fn draw_scene(&mut self, f: &Frame) {
         self.setup_outline_bench();
+        self.setup_water_bench();
         let bench_outline = self.bench.as_ref().is_some_and(|b| b.outline());
         let g = &mut self.game;
         let gfx = &mut self.gfx;
@@ -359,8 +360,8 @@ impl App {
                 voxels,
                 sky: tones,
                 cloud: 0.13 + 0.80 * day,
-                time: time % 3600.0,
             }),
+            water: Some(gfx.water.update(&mut g.world)),
         };
         gfx.scene_light = scene_light;
         // Otomatik pozlama kapaliyken: goz, bulundugu yerin isigina yaklasik

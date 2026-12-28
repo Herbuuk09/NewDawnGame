@@ -39,6 +39,7 @@ mod screens;
 mod scripts;
 mod sky;
 mod voice_chat;
+mod water;
 
 pub use loading::{resolve_seed, start_world, PendingLoad};
 pub use net::open_host;
@@ -178,6 +179,9 @@ pub struct Game {
     /// Bu karede E ile pencere kapandi: E bakilan blogu acmasin
     pub interact_lock: bool,
     pub dropped: DroppedItems,
+    /// Su halkalari: gecen sure ve govdelerin son yeri (app/water.rs)
+    pub wake_timer: f32,
+    pub wake_from: Vec<Vec3>,
     pub particles: Particles,
     /// (kirilan blok, ilerleme 0..1, baslarken eldeki). Eldeki degisince
     /// kirma bastan baslar: kazmaya gecince yarim kalan blok aninda kirilmaz.
@@ -238,6 +242,8 @@ impl Game {
             craft_grid: CraftGrid::new(2),
             interact_lock: false,
             dropped: DroppedItems::new(),
+            wake_timer: 0.0,
+            wake_from: Vec::new(),
             particles: Particles::new(),
             breaking: None,
             break_cooldown: 0.0,
@@ -441,6 +447,8 @@ pub struct Gfx {
     pub clouds: super::app::sky::CloudMap,
     /// Cevredeki bloklarin rengi ve isigi: seken isik, sis, sudaki yansima
     pub voxels: crate::render::VoxelVolume,
+    /// Akinti ve halka dokulari
+    pub water: crate::render::WaterMaps,
     pub view_proj: Mat4,
     pub render_stats: RenderStats,
     pub diagnostics: Diagnostics,
@@ -572,6 +580,7 @@ impl App {
             sky_open: 0.0,
             clouds: Default::default(),
             voxels: Default::default(),
+            water: Default::default(),
             view_proj: Mat4::IDENTITY,
             render_stats: RenderStats::default(),
             diagnostics: Diagnostics::new(),
@@ -685,6 +694,7 @@ impl App {
         }
         self.tick_mods(&f);
         self.tick_items(&f);
+        self.tick_water(&f);
         self.stream_chunks(&mut f);
         self.draw_world(&mut f);
         if !self.draw_screens(&f).await {

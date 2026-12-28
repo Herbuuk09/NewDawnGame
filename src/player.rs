@@ -34,6 +34,8 @@ const GROUND_DRAG: f32 = 0.70;
 const STOP_DRAG: f32 = 0.66;
 const AIR_DRAG: f32 = 0.91;
 const WATER_DRAG: f32 = 0.8;
+/// Suda tik basina batma ivmesi
+const WATER_SINK: f32 = 0.02;
 /// Tik basina ivme
 /// (yerde: son hiz Minecraft'inkiyle ayni kalsin diye surtunmeye gore olcekli)
 const WALK_ACCEL: f32 = 0.1 * (1.0 - GROUND_DRAG) / (1.0 - 0.546);
@@ -368,6 +370,8 @@ impl Player {
             world.get(c.0, c.1, c.2) == WATER
         };
         let flying = god_mode && self.flying;
+        // Derindeki basinc hareketi agirlastirir (yuzeyde 1, 10 blokta 0.71)
+        let ease = 1.0 / (0.6 + 0.4 * super::world::water::pressure_at(world.water_depth(self.pos + vec3(0.0, 0.9, 0.0))));
 
         // Girdi: ileri / yan (-1..1), Minecraft gibi 0.98 ve egilirken 0.3 carpani
         let axis = |pos: bool, neg: bool| (pos as i32 - neg as i32) as f32 * 0.98;
@@ -384,7 +388,7 @@ impl Player {
         let (accel, drag) = if flying {
             (if self.sprinting { FLY_SPRINT_ACCEL } else { FLY_ACCEL } * t.fly_speed, AIR_DRAG)
         } else if in_water {
-            (WATER_ACCEL * move_mul, WATER_DRAG)
+            (WATER_ACCEL * move_mul * ease, WATER_DRAG)
         } else if self.on_ground {
             (if self.sprinting { SPRINT_ACCEL } else { WALK_ACCEL } * move_mul, if forward == 0.0 && strafe == 0.0 { STOP_DRAG } else { GROUND_DRAG })
         } else {
@@ -404,8 +408,12 @@ impl Player {
             }
         } else if in_water {
             if input.jump_down {
-                self.vel.y += 0.04;
+                self.vel.y += WATER_SINK + WATER_SINK * ease;
             }
+            // Akinti surukler: birakilan oyuncu suyun hizina ulasir
+            let flow = world.flow_at(self.pos + vec3(0.0, 0.4, 0.0)) * (TICK * (1.0 - WATER_DRAG));
+            self.vel.x += flow.x;
+            self.vel.z += flow.z;
         } else if (input.jump_down || self.jump_wish > 0.0) && self.on_ground && self.rest == 0 && !self.crawling {
             self.jump_wish = 0.0;
             self.vel.y = JUMP * crate::tuning::get().jump_power;
@@ -524,7 +532,7 @@ impl Player {
         if flying {
             self.vel.y *= 0.6;
         } else if in_water {
-            self.vel.y = self.vel.y * WATER_DRAG - 0.02;
+            self.vel.y = self.vel.y * WATER_DRAG - WATER_SINK;
         } else {
             let weight = if self.vel.y < 0.0 && !self.on_ground { FALL_GRAVITY } else { 1.0 };
             self.vel.y = ((self.vel.y - GRAVITY * weight * crate::tuning::get().gravity) * VERTICAL_DRAG).max(-MAX_FALL);
@@ -941,6 +949,27 @@ mod tests {
         // Uzun dususlerde (tikte ~3 blok) zemin atlanmaz, mesafe tam olculur
         assert_eq!(drop_damage(&world, 9.0, false, false), 12);
         assert_eq!(drop_damage(&world, 30.0, false, false), 54);
+    }
+
+    /// Derinde basinc yuzmeyi agirlastirir: 15 blokta yuzeydekinin ~%60'i
+    #[test]
+    fn deep_water_slows_swimming() {
+        let mut world = World::new(0);
+        world.accept_generated(0, 0, vec![crate::AIR; gen_chunk_data(0, 0, 0).blocks.len()]);
+        for (x, z) in (0..256).map(|i| (i % 16, i / 16)) {
+            (10..=30).for_each(|y| world.set(x, y, z, WATER));
+        }
+        let swim = |y: f32| {
+            let mut p = Player::new();
+            p.place(vec3(2.0, y, 8.0));
+            p.yaw = 0.0;
+            for _ in 0..20 {
+                p.update(&world, input(true, false, false, false), false, Vec3::ZERO, TICK);
+            }
+            p.pos.x - 2.0
+        };
+        let (top, deep) = (swim(29.5), swim(15.5));
+        assert!(top > 1.0 && (0.5..0.7).contains(&(deep / top)), "{top} {deep}");
     }
 
     #[test]

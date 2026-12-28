@@ -237,7 +237,7 @@ impl App {
             g.player.pitch = pitch;
             // --bench-shot: gorsel kontrol icin istenen gorunum hep acik
             match b.shot() {
-                bench::BenchShot::World | bench::BenchShot::Poses(_) => {}
+                bench::BenchShot::World | bench::BenchShot::Poses(_) | bench::BenchShot::Water => {}
                 bench::BenchShot::Inventory => {
                     if !g.inventory_open {
                         g.inventory_open = true;
@@ -313,9 +313,9 @@ impl App {
                 cause = DeathCause::Void; // bosluga dusmek oldurur
             }
             // Bogulma: kafa suyun altinda nefes biter, sonra can gider
-            let eye = cell_of(g.player.eye());
-            let underwater = !g.health.dead && g.world.get(eye.0, eye.1, eye.2) == WATER;
-            if g.health.damage(g.breath.tick(f.dt, underwater)) {
+            let depth = if g.health.dead { 0.0 } else { g.world.water_depth(g.player.eye()) };
+            let pressure = (depth > 0.0).then(|| crate::world::water::pressure_at(depth));
+            if g.health.damage(g.breath.tick(f.dt, pressure)) {
                 cause = DeathCause::Drown;
             }
         } else {

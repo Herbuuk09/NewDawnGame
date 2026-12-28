@@ -17,6 +17,7 @@ mod physics;
 mod store;
 mod stream;
 mod terrain;
+pub mod water;
 
 pub use cull::{chunk_face_hidden, compute_occlusion};
 pub use jobs::{prepare_area, AreaLoader};

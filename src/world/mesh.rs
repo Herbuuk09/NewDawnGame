@@ -423,37 +423,26 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
         }
     }
 
-    // Su yuzeyleri (ayri, seffaf cizilir). Ayni seviyedeki su birlestirilir:
-    // okyanusta blok basina bir dortgen yerine birkac buyuk dortgen.
+    // Su yuzeyleri (ayri, seffaf cizilir). Blok basina bir dortgen: dalga
+    // kose noktalarini oynatir (render.rs CHUNK_VERTEX), birlestirilmez.
     let mut water_builder = MeshBuilder::new();
     for y in 0..=max_y {
-        let mut mask = [[None; 16]; 16];
-        let mut any = false;
         for z in 0..16 {
             for x in 0..16 {
-                if v.get(x, y, z) == WATER && v.get(x, y + 1, z) == AIR {
-                    mask[z as usize][x as usize] = Some(key(WATER, corners([x, y + 1, z], 0, 2)));
-                    any = true;
+                if v.get(x, y, z) != WATER || v.get(x, y + 1, z) != AIR {
+                    continue;
                 }
+                let l = key(WATER, corners([x, y + 1, z], 0, 2)).light;
+                let (x0, yy, z0) = ((base_x + x) as f32 - 0.5, y as f32 + 0.4, (base_z + z) as f32 - 0.5);
+                let (x1, z1) = (x0 + 1.0, z0 + 1.0);
+                water_builder.quad_uv_lit(
+                    [[x0, yy, z0], [x0, yy, z1], [x1, yy, z1], [x1, yy, z0]],
+                    [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]],
+                    WHITE,
+                    l,
+                );
             }
         }
-        if !any {
-            continue;
-        }
-        let yy = y as f32 + 0.4;
-        greedy_mask(&mut mask[..], |k, x, z, width, depth| {
-            let l = k.light;
-            let x0 = (base_x + x as i32) as f32 - 0.5;
-            let z0 = (base_z + z as i32) as f32 - 0.5;
-            let (x1, z1) = (x0 + width as f32, z0 + depth as f32);
-            let (tw, td) = (width as f32, depth as f32);
-            water_builder.quad_uv_lit(
-                [[x0, yy, z0], [x0, yy, z1], [x1, yy, z1], [x1, yy, z0]],
-                [[0.0, 0.0], [0.0, td], [tw, td], [tw, 0.0]],
-                WHITE,
-                l,
-            );
-        });
     }
 
     // Yonlu bloklar: her yuz tek dortgen; yan yuzlere donmus acinim hucresi,

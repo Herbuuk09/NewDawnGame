@@ -76,6 +76,41 @@ pub(super) fn draw_lying_sheet(eye: Vec3, textures: &std::collections::HashMap<(
 }
 
 impl App {
+    /// `--bench-shot water`: dogusa yakin derin denize kayalar, ortasi acik bir
+    /// duvar ve yuzen esyalar koyar.
+    pub(super) fn setup_water_bench(&mut self) {
+        let Some(b) = self.bench.as_mut().filter(|b| b.shot() == bench::BenchShot::Water) else {
+            return;
+        };
+        let g = &mut self.game;
+        let Some((x, z)) = b.water_site else {
+            let c = cell_of(g.spawn);
+            let deep = |x: i32, z: i32| {
+                (-2..=2).all(|i| (-2..=2).all(|j| crate::world::terrain_height(x + i * 9, z + j * 9, g.world.seed) < crate::SEA - 5))
+            };
+            let sites = (0..60 * 60).map(|i| (c.0 + (i % 60 - 30) * 16, c.2 + (i / 60 - 30) * 16));
+            b.water_site = sites.filter(|&(x, z)| deep(x, z)).min_by_key(|&(x, z)| (x - c.0).pow(2) + (z - c.2).pow(2));
+            return;
+        };
+        let loaded = (-1..=1).all(|i| (-1..=1).all(|j| g.world.is_full((x + i * 16).div_euclid(16), (z + j * 16).div_euclid(16))));
+        if !loaded || b.water_ready {
+            return;
+        }
+        b.water_ready = true;
+        let mut pillar = |x: i32, z: i32| (1..=crate::SEA + 1).for_each(|y| g.world.set(x, y, z, STONE));
+        for (dx, dz) in [(-4, -5), (-3, -5), (-4, -4), (-3, -4), (-5, 4), (0, 0)] {
+            pillar(x + dx, z + dz);
+        }
+        // Duvarin ortasinda 3 blokluk gecit
+        for dz in (-16..=16).filter(|d: &i32| d.abs() > 1) {
+            pillar(x + 5, z + dz);
+        }
+        for (i, id) in [STONE, WOOD, IRON_PICKAXE, RAW_BEEF, TORCH].into_iter().enumerate() {
+            let at = vec3(x as f32 - 6.5, crate::SEA as f32 + 1.0 + i as f32 * 6.0, z as f32 - 2.0 + i as f32);
+            g.dropped.insert_local(at, Vec3::ZERO, id, 1, 99.0);
+        }
+    }
+
     /// `--bench-shot outline`: test blogunu (firin, altinda tahta direk) dunyaya
     /// koyar ve kamera ile blok arasini bosaltir. Olcum hicbir seyi kaydetmez.
     pub(super) fn setup_outline_bench(&mut self) {
