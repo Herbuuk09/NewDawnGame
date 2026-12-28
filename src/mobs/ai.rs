@@ -150,8 +150,14 @@ fn think(m: &mut Mob, world: &World, dt: f32, r: [f32; 3]) {
                 m.ai_timer = 1.0 + 2.0 * r[1];
             }
         }
+        AiState::Chase(target) => {
+            let to = target - m.pos;
+            m.target_yaw = to.z.atan2(to.x);
+            // Dibine girince durur, ic ice gecmez
+            m.speed = if to.x * to.x + to.z * to.z > 0.8 { super::zombie::CHASE_SPEED } else { 0.0 };
+        }
     }
-    let rate = if m.ai == AiState::Flee { 8.0 } else { 3.0 };
+    let rate = if matches!(m.ai, AiState::Flee | AiState::Chase(_)) { 8.0 } else { 3.0 };
     turn(m, world, turn_towards(m.yaw, m.target_yaw, rate * dt));
 }
 
@@ -177,7 +183,7 @@ pub fn step(m: &mut Mob, world: &World, dt: f32, r: [f32; 3]) {
         if m.ai == AiState::Flee {
             // Ucurum / su: yana dogru kac
             m.flee_from = m.pos + vec3(-dir.y, 0.0, dir.x) * 4.0;
-        } else {
+        } else if !matches!(m.ai, AiState::Chase(_)) {
             m.ai = AiState::Idle;
             m.speed = 0.0;
             m.ai_timer = 1.0 + 2.0 * r[2];

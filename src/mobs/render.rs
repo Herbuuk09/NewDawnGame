@@ -55,6 +55,7 @@ struct MobPose {
     /// Otlama / yem gagalama (0..1)
     graze: f32,
     bird: bool,
+    zombie: bool,
 }
 
 /// Dururken arada bir otlar: 0..1, yurumeye baslayinca hemen kalkar
@@ -81,6 +82,12 @@ fn part_pose(name: &str, p: &MobPose) -> Option<Mat4> {
         "shin_fr" | "shin_bl" => knee(cos),
         "body" if p.bird => Some(Mat4::from_rotation_z(swing * 0.12)),
         "body" => Some(Mat4::from_translation(vec3(0.0, (sin * cos).abs() * 0.03 * amount, 0.0))),
+        // Zombi kollarini one uzatir
+        "arm_left" | "arm_right" if p.zombie => {
+            let side = if name == "arm_left" { 1.0 } else { -1.0 };
+            Some(Mat4::from_rotation_x(-1.35 + side * (p.time * 1.7).sin() * 0.10 + swing * side * 0.2))
+        }
+        "head" if p.zombie => Some(Mat4::from_rotation_z((p.time * 0.8).sin() * 0.12) * Mat4::from_rotation_x(0.12)),
         "tail" if p.bird => Some(Mat4::from_rotation_x((p.time * 3.0).sin() * 0.06 + p.graze * 0.25)),
         "tail" => Some(Mat4::from_rotation_z((p.time * 2.1).sin() * (0.10 + 0.12 * amount)) * Mat4::from_rotation_x(0.08 + 0.22 * amount)),
         "ear_left" => Some(Mat4::from_rotation_z(-0.05 + twitch)),
@@ -106,13 +113,13 @@ fn part_pose(name: &str, p: &MobPose) -> Option<Mat4> {
 /// Poz sayfasi (`--bench-shot poses`): tek hayvan, verilen durusla
 pub fn draw_posed(kind: MobKind, pos: Vec3, yaw: f32, phase: f32, amount: f32, graze: f32) {
     let mut batch = CubeBatch::new();
-    let pose = MobPose { phase, amount, time: 0.6, graze, bird: false };
+    let pose = MobPose { phase, amount, time: 0.6, graze, ..Default::default() };
     draw_with(&mut batch, &Mob::new(0, kind, pos, yaw), pose);
 }
 
 fn draw_mob(batch: &mut CubeBatch, m: &Mob) {
     let time = (get_time() % 3600.0) as f32 + (m.id % 97) as f32 * 1.7;
-    let mut pose = MobPose { phase: m.walk_phase, amount: m.walk_amount, time, graze: 0.0, bird: false };
+    let mut pose = MobPose { phase: m.walk_phase, amount: m.walk_amount, time, graze: 0.0, ..Default::default() };
     if m.alive() && m.hurt_flash <= 0.0 {
         pose.graze = graze_amount(time, m.walk_amount);
     }
@@ -122,11 +129,16 @@ fn draw_mob(batch: &mut CubeBatch, m: &Mob) {
 fn draw_with(batch: &mut CubeBatch, m: &Mob, mut pose: MobPose) {
     let red = (m.hurt_flash / HURT_TIME).clamp(0.0, 1.0);
     let root = root_matrix(m);
+    if m.kind == MobKind::Zombie {
+        pose.zombie = true;
+        pose.graze = 0.0;
+    }
     let reg = models::registry();
     // Inek / koyun modeli (assets/models); silindiyse cizilmez
     let found = match m.kind {
         MobKind::Cow => models::index_in(&reg, models::COW_NAME),
         MobKind::Sheep => models::index_in(&reg, models::SHEEP_NAME),
+        MobKind::Zombie => models::index_in(&reg, models::ZOMBIE_NAME),
         MobKind::Custom(i) => {
             pose.bird = reg.get(i as usize).is_some_and(|d| d.part("wing_left").is_some());
             models::add_model_posed(batch, i, &root, |n| part_pose(n, &pose), red, 1.0, None);

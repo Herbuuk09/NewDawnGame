@@ -38,13 +38,13 @@ pub struct AdminPanel {
     scroll: usize,
 }
 
-/// Dogurulabilen canlilar: inek, koyun ve modeli olan digerleri
+/// Dogurulabilen canlilar: inek, koyun, zombi ve modeli olan digerleri
 /// (oyuncu ile iskelet modelleri canli degildir)
 pub fn spawnable() -> Vec<(String, MobKind)> {
-    let mut out = vec![("İnek".to_string(), MobKind::Cow), ("Koyun".to_string(), MobKind::Sheep)];
+    let mut out = vec![("İnek".to_string(), MobKind::Cow), ("Koyun".to_string(), MobKind::Sheep), ("Zombi".to_string(), MobKind::Zombie)];
     for (i, m) in models::registry().iter().enumerate() {
         let name = match m.name.as_str() {
-            "cow" | "sheep" | models::PLAYER_NAME | models::SKELETON_NAME => continue,
+            "cow" | "sheep" | models::ZOMBIE_NAME | models::PLAYER_NAME | models::SKELETON_NAME => continue,
             "chicken" => "Tavuk".to_string(),
             other => other.to_string(),
         };
@@ -143,8 +143,9 @@ mod tests {
         let list = spawnable();
         assert_eq!(list[0].1, MobKind::Cow);
         assert_eq!(list[1].1, MobKind::Sheep);
+        assert_eq!(list[2].1, MobKind::Zombie);
         assert!(list.iter().any(|(n, _)| n == "Tavuk"));
-        for bad in [models::PLAYER_NAME, models::SKELETON_NAME, "cow", "sheep"] {
+        for bad in [models::PLAYER_NAME, models::SKELETON_NAME, models::ZOMBIE_NAME, "cow", "sheep"] {
             assert!(list.iter().all(|(n, _)| n != bad), "{bad}");
         }
     }

@@ -43,11 +43,11 @@ pub(super) fn draw_pose_sheet(eye: Vec3, textures: &std::collections::HashMap<(u
         }
     }
     let bird = models::find("chicken").map(MobKind::Custom);
-    let kinds = [Some(MobKind::Cow), Some(MobKind::Sheep), bird];
+    let kinds = [Some(MobKind::Zombie), Some(MobKind::Cow), Some(MobKind::Sheep), bird];
     for (i, kind) in kinds.into_iter().enumerate() {
         let Some(kind) = kind else { continue };
-        draw_posed(kind, at(i * 5 / 2, -2.7) + vec3(0.0, 0.0, 0.2), PI * 0.5 + 0.3, 2.6, 1.0, 0.0);
-        draw_posed(kind, at(i * 5 / 2 + 1, -2.7) + vec3(0.0, 0.0, 0.7), PI * 0.5 + 0.3, 0.0, 0.0, 1.0);
+        draw_posed(kind, at(i * 2, -2.7) + vec3(0.0, 0.0, 0.2), PI * 0.5 + 0.3, 2.6, 1.0, 0.0);
+        draw_posed(kind, at(i * 2 + 1, -2.7) + vec3(0.0, 0.0, 0.7), PI * 0.5 + 0.3, 0.0, 0.0, 1.0);
     }
 }
 

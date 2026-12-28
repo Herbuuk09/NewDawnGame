@@ -66,8 +66,11 @@ fn chunk_near(key: (i32, i32), players: &[Vec3], r2: f32) -> bool {
 }
 
 impl Mobs {
-    /// Hayvani sakla (simulasyondan cikar)
+    /// Hayvani sakla (simulasyondan cikar); zombi saklanmaz, silinir
     pub(super) fn store(&mut self, m: &Mob) {
+        if m.kind == MobKind::Zombie {
+            return;
+        }
         self.stored.entry(chunk_key(m.pos)).or_default().push(StoredMob::from_mob(m));
         self.stored_count += 1;
     }

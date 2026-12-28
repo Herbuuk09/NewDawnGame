@@ -53,7 +53,7 @@ pub fn try_spawn(mobs: &mut Mobs, world: &World, players: &[Vec3]) {
     let local = mobs
         .list
         .iter()
-        .filter(|m| horizontal_d2(m.pos, center) <= LOCAL_RADIUS * LOCAL_RADIUS)
+        .filter(|m| m.kind != MobKind::Zombie && horizontal_d2(m.pos, center) <= LOCAL_RADIUS * LOCAL_RADIUS)
         .count()
         + mobs.stored_near(center, LOCAL_RADIUS);
     if local >= LOCAL_CAP {

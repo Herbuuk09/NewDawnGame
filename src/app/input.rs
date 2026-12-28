@@ -337,6 +337,7 @@ impl App {
             let kind = match arg.as_deref() {
                 Some("cow" | "inek") => Some(crate::mobs::MobKind::Cow),
                 Some("sheep" | "koyun") => Some(crate::mobs::MobKind::Sheep),
+                Some("zombie" | "zombi") => Some(crate::mobs::MobKind::Zombie),
                 Some(a) => crate::mobs::models::find(a).map(crate::mobs::MobKind::Custom),
                 None => None,
             };
@@ -349,7 +350,7 @@ impl App {
                 }
                 None => {
                     let names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
-                    self.chat.push(format!("[Sistem] Kullanım: /summon <canlı>  (inek, koyun, {})", names.join(", ")));
+                    self.chat.push(format!("[Sistem] Kullanım: /summon <canlı>  (inek, koyun, zombi, {})", names.join(", ")));
                 }
             }
         } else if name == "/pvp" && self.game.in_game {

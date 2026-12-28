@@ -26,7 +26,7 @@ REPO = "Herbuuk09/NewDawnGame"
 KOK = Path(__file__).resolve().parent.parent
 YAPIM = Path(os.environ["LOCALAPPDATA"]) / "NewDawnBuild"
 DERLENEN = YAPIM / "target" / "release"
-MODELLER = ("cow", "player", "sheep", "chicken", "skeleton")
+MODELLER = ("cow", "player", "sheep", "chicken", "skeleton", "zombie")
 # Surumle birlikte commit edilenler (kullanicinin kendi dosyalari girmez)
 COMMIT = (".gitignore", "CLAUDE.md", "Cargo.toml", "Cargo.lock", "SURUM_NOTLARI.txt", "src", "assets", "tools", "ResourcePack/Default")
 

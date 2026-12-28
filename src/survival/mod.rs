@@ -525,6 +525,7 @@ pub enum DeathCause {
     Starve,
     /// Su altinda nefes bitti
     Drown,
+    Zombie,
     /// Baska bir oyuncu oldurdu (ag numarasi; satirdaki ismi host dogrular)
     Player { killer: u64 },
 }
@@ -532,13 +533,14 @@ pub enum DeathCause {
 impl DeathCause {
     /// Died mesajindaki kod (protocol::DEATH_*)
     pub fn wire(self) -> u8 {
-        use crate::protocol::{DEATH_DROWN, DEATH_FALL, DEATH_OTHER, DEATH_PVP, DEATH_STARVE, DEATH_VOID};
+        use crate::protocol::{DEATH_DROWN, DEATH_FALL, DEATH_OTHER, DEATH_PVP, DEATH_STARVE, DEATH_VOID, DEATH_ZOMBIE};
         match self {
             DeathCause::Fall => DEATH_FALL,
             DeathCause::Void => DEATH_VOID,
             DeathCause::Other => DEATH_OTHER,
             DeathCause::Starve => DEATH_STARVE,
             DeathCause::Drown => DEATH_DROWN,
+            DeathCause::Zombie => DEATH_ZOMBIE,
             DeathCause::Player { .. } => DEATH_PVP,
         }
     }

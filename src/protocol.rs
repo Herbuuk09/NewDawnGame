@@ -14,7 +14,7 @@ pub use mob_proto::*;
 /// Protokol degisince artir: eski surumle yeni surum birbirine baglanmaz
 /// (yanlis yorumlanan mesajlar yerine temiz bir "baglanamadi" olur).
 /// (Herkes araziyi kendi uretir: dunya uretimi degisince de artirilmali.)
-pub const PROTOCOL_ID: u64 = 0x4D43_4441_5768; // + nehirler
+pub const PROTOCOL_ID: u64 = 0x4D43_4441_5769; // + zombi
 pub const DEFAULT_PORT: u16 = 5000;
 pub const MAX_CLIENTS: usize = 16;
 pub const MAX_NAME_CHARS: usize = 16;
@@ -132,6 +132,7 @@ pub const DEATH_PVP: u8 = 3;
 pub const DEATH_STARVE: u8 = 4;
 /// Bogulma: su altinda nefes bitti
 pub const DEATH_DROWN: u8 = 5;
+pub const DEATH_ZOMBIE: u8 = 6;
 
 // ---------------------------------------------------------------- PvP
 /// Vurus: saldiranin ve hedefin (ayak) konumlari arasi en fazla uzaklik.
@@ -374,6 +375,7 @@ pub fn death_text(name: &str, cause: u8) -> String {
         DEATH_VOID => format!("[Ölüm] {} boşluğa düştü", name),
         DEATH_STARVE => format!("[Ölüm] {} açlıktan öldü", name),
         DEATH_DROWN => format!("[Ölüm] {} boğuldu", name),
+        DEATH_ZOMBIE => format!("[Ölüm] {}, zombi tarafından öldürüldü", name),
         _ => format!("[Ölüm] {} öldü", name),
     }
 }
@@ -477,6 +479,7 @@ pub enum Msg {
     Attack { target: u64 },
     /// Sunucu -> vurulan: `amount` puan hasar al, `dir` yonunde itil. Hasari
     /// hedefin oyunu uygular (god modunda yok sayar; istemciye guvenilir).
+    /// `from`: vuran oyuncu ya da ZOMBIE_ATTACKER.
     Hurt { amount: u8, from: u64, dir: [f32; 3] },
     /// Sunucu -> herkes: PvP acildi / kapandi
     Pvp { on: bool },

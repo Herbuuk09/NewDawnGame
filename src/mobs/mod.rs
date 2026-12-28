@@ -1,11 +1,11 @@
-//! Hayvanlar (inek, koyun): dogma, yapay zeka, fizik, cizim ve et dusurme.
+//! Canlilar (inek, koyun, zombi): dogma, yapay zeka, fizik, cizim ve et dusurme.
 //!
 //! Tek oyunculu ve cok oyunculu host'ta hayvanlar burada simule edilir
 //! (`tick`). Cok oyunculu istemci simule etmez: host'un listesini
 //! (`apply_snapshot`) yumusatarak gosterir (`tick_mirror`).
 //! Konum her zaman AYAK (kutunun alt ortasi); bloklar tamsayi koordinata
 //! ortali oldugu icin y = h blogunun ustunde duran hayvanin ayagi h + 0.5.
-use crate::protocol::{MobSnap, MOB_COW, MOB_CUSTOM_BASE, MOB_FLAG_DYING, MOB_FLAG_HURT, MOB_SHEEP};
+use crate::protocol::{MobSnap, MOB_COW, MOB_CUSTOM_BASE, MOB_FLAG_DYING, MOB_FLAG_HURT, MOB_SHEEP, MOB_ZOMBIE};
 use crate::world::World;
 use macroquad::prelude::*;
 use std::collections::HashMap;
@@ -17,6 +17,7 @@ pub mod render;
 mod save;
 mod spawn;
 mod store;
+mod zombie;
 
 use store::REFRESH_INTERVAL;
 #[cfg(test)]
@@ -26,6 +27,7 @@ mod tests_save;
 
 pub use save::{decode as decode_saved, SavedMob, ANIMALS_FILE};
 pub use store::StoredMob;
+pub use zombie::{Prey, DAMAGE as ZOMBIE_DAMAGE};
 
 /// Vurulunca kizarma suresi (sn)
 pub const HURT_TIME: f32 = 0.35;
@@ -40,6 +42,7 @@ pub const DEFAULT_ACTIVE_RADIUS: f32 = 128.0;
 pub enum MobKind {
     Cow,
     Sheep,
+    Zombie,
     /// .bbmodel modelli canli (models::registry sirasi)
     Custom(u8),
 }
@@ -49,6 +52,7 @@ impl MobKind {
         let base = match self {
             MobKind::Cow => 5,
             MobKind::Sheep => 4,
+            MobKind::Zombie => 8,
             MobKind::Custom(_) => 4,
         };
         // Oyun degerlerindeki can carpani
@@ -59,6 +63,7 @@ impl MobKind {
     pub fn half_width(self) -> f32 {
         match self {
             MobKind::Custom(i) => models::registry().get(i as usize).map_or(0.45, |m| m.half_width()),
+            MobKind::Zombie => 0.3,
             _ => 0.45,
         }
     }
@@ -70,7 +75,7 @@ impl MobKind {
         match self {
             MobKind::Cow => &[(1.6, 0.45, 1.35, 2.15), (0.95, 0.45, 0.75, 1.8), (-1.0, 0.45, 0.75, 1.8)],
             MobKind::Sheep => &[(1.4, 0.4, 1.15, 1.85), (0.9, 0.5, 0.75, 1.8), (-1.0, 0.5, 0.75, 1.8)],
-            MobKind::Custom(_) => &[],
+            MobKind::Zombie | MobKind::Custom(_) => &[],
         }
     }
 
@@ -79,6 +84,7 @@ impl MobKind {
         match self {
             MobKind::Cow => 1.8,
             MobKind::Sheep => 1.8,
+            MobKind::Zombie => 1.85,
             MobKind::Custom(i) => models::registry().get(i as usize).map_or(1.0, |m| m.height()),
         }
     }
@@ -96,6 +102,7 @@ impl MobKind {
         match self {
             MobKind::Cow => (3, 4),
             MobKind::Sheep => (2, 3),
+            MobKind::Zombie => (0, 0),
             MobKind::Custom(_) => (1, 1),
         }
     }
@@ -104,6 +111,7 @@ impl MobKind {
         match self {
             MobKind::Cow => MOB_COW,
             MobKind::Sheep => MOB_SHEEP,
+            MobKind::Zombie => MOB_ZOMBIE,
             MobKind::Custom(i) => MOB_CUSTOM_BASE + i,
         }
     }
@@ -112,6 +120,7 @@ impl MobKind {
         match kind {
             MOB_COW => Some(MobKind::Cow),
             MOB_SHEEP => Some(MobKind::Sheep),
+            MOB_ZOMBIE => Some(MobKind::Zombie),
             k if k >= MOB_CUSTOM_BASE && ((k - MOB_CUSTOM_BASE) as usize) < models::registry().len() => {
                 Some(MobKind::Custom(k - MOB_CUSTOM_BASE))
             }
@@ -129,6 +138,8 @@ pub enum AiState {
     Wander,
     /// Vuruldu: saldirandan uzaga kosuyor
     Flee,
+    /// Zombi: bu konumdaki oyuncuyu kovaliyor
+    Chase(Vec3),
 }
 
 pub struct Mob {
@@ -155,6 +166,10 @@ pub struct Mob {
     pub speed: f32,
     /// Kacarken saldiranin konumu (ondan uzaga kosar)
     pub flee_from: Vec3,
+    /// Zombi: sonraki vurusa kalan sure (sn)
+    pub attack_timer: f32,
+    /// Gece kendiliginden dogdu: gun dogunca olur
+    pub night_born: bool,
     pub on_ground: bool,
     /// Bacak sallanma acisi ve miktari (cizim)
     pub walk_phase: f32,
@@ -185,6 +200,8 @@ impl Mob {
             target_yaw: yaw,
             speed: 0.0,
             flee_from: pos,
+            attack_timer: 0.0,
+            night_born: false,
             on_ground: false,
             walk_phase: 0.0,
             walk_amount: 0.0,
@@ -260,6 +277,9 @@ pub struct Mobs {
     pub players_buf: Vec<Vec3>,
     pub snaps_buf: Vec<MobSnap>,
     corpses: Vec<Corpse>,
+    /// Zombilerin kovalayabilecegi oyuncular (her karede oyun doldurur)
+    pub prey: Vec<Prey>,
+    bites: Vec<zombie::Bite>,
     /// refresh_active tamponlari
     cand_buf: Vec<(f32, (i32, i32), usize)>,
     d2_buf: Vec<f32>,
@@ -285,6 +305,8 @@ impl Mobs {
             players_buf: Vec::new(),
             snaps_buf: Vec::new(),
             corpses: Vec::new(),
+            prey: Vec::new(),
+            bites: Vec::new(),
             cand_buf: Vec::new(),
             d2_buf: Vec::new(),
         }
@@ -298,6 +320,7 @@ impl Mobs {
         self.refresh_timer = 0.0;
         self.dirty = false;
         self.corpses.clear();
+        self.bites.clear();
         self.pending_kill = None;
         self.spawn_timer = 1.0;
         self.snap_timer = 0.0;
@@ -371,7 +394,7 @@ impl Mobs {
             m.death_timer = Some(0.0);
             m.killed_by_local = by_local;
             m.speed = 0.0;
-        } else {
+        } else if m.kind != MobKind::Zombie {
             m.ai = AiState::Flee;
             m.ai_timer = flee_time;
             m.flee_from = from;
@@ -414,8 +437,13 @@ impl Mobs {
         let dt = dt.min(0.1);
         for i in 0..self.list.len() {
             let r = [self.rand(), self.rand(), self.rand()];
-            ai::step(&mut self.list[i], world, dt, r);
+            let m = &mut self.list[i];
+            if m.kind == MobKind::Zombie {
+                zombie::hunt(m, world, &self.prey);
+            }
+            ai::step(m, world, dt, r);
         }
+        self.tick_zombies(world, dt);
         // Devrilmesi biten: listeden cikar, et dusurulsun
         let corpses = &mut self.corpses;
         let before = corpses.len();
@@ -439,6 +467,7 @@ impl Mobs {
             if self.spawn_timer <= 0.0 {
                 self.spawn_timer = self.rand_range(2.0, 3.0);
                 spawn::try_spawn(self, world, players);
+                self.try_spawn_zombie(world, players);
             }
         }
     }

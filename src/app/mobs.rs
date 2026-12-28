@@ -4,7 +4,7 @@
 //! cevresinde dogar), host listeyi ~10 Hz istemcilere yollar. Istemci simule
 //! etmez: gelen listeyi yumusatarak gosterir, vurusunu host'a sorar.
 use super::*;
-use crate::mobs::GOD_DAMAGE;
+use crate::mobs::{Prey, GOD_DAMAGE, ZOMBIE_DAMAGE};
 
 /// Oyuncunun vurus hasari: alete gore (bkz. survival::tool_damage); tanri modunda olum
 pub fn mob_damage(held: Option<u8>, god: bool) -> i32 {
@@ -35,6 +35,14 @@ impl App {
         players.clear();
         players.push(g.player.pos);
         players.extend(self.net.remotes.values().filter_map(|r| r.feet()));
+        // Zombilerin hedefleri: olu ve god modunda olmayanlar
+        g.mobs.prey.clear();
+        if !g.health.dead && !g.god_mode {
+            g.mobs.prey.push(Prey { id: None, feet: g.player.pos });
+        }
+        g.mobs.prey.extend(self.net.remotes.iter().filter_map(|(id, r)| {
+            r.state.filter(|s| !s.dead && !s.god).map(|s| Prey { id: Some(*id), feet: Vec3::from_array(s.p) })
+        }));
         let allow_spawn = self.bench.is_none();
         g.mobs.tick(&g.world, f.dt, &players, allow_spawn);
         g.mobs.players_buf = players;
@@ -46,12 +54,23 @@ impl App {
         while let Some(c) = g.mobs.pop_corpse() {
             let count = g.mobs.roll_meat(c.kind);
             let at = c.pos + vec3(0.0, 0.6, 0.0);
-            spawn_drop(&mut g.dropped, self.net.session.as_mut(), at, c.kind.meat(), count, 2.0, 0.4);
+            if count > 0 {
+                spawn_drop(&mut g.dropped, self.net.session.as_mut(), at, c.kind.meat(), count, 2.0, 0.4);
+            }
             if c.killed_by_local {
                 g.xp += 1;
             }
         }
+        while let Some(bite) = self.game.mobs.pop_bite() {
+            let dir = bite.dir.to_array();
+            match (bite.target, self.net.session.as_mut()) {
+                (None, _) => self.apply_hurt(ZOMBIE_DAMAGE, protocol::ZOMBIE_ATTACKER, dir),
+                (Some(id), Some(session)) => session.send_zombie_hit(id, ZOMBIE_DAMAGE, dir),
+                _ => {}
+            }
+        }
         // Host: hayvan listesi istemcilere
+        let g = &mut self.game;
         if let Some(session) = self.net.session.as_mut() {
             g.mobs.snap_timer += f.dt;
             if g.mobs.snap_timer >= protocol::MOB_SNAP_INTERVAL {

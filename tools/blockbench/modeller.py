@@ -323,10 +323,36 @@ def skeleton():
     m.cube(H, "cene", (-5, 4), (35, 37), (-2, 4), "shade", on=["t.t.tt.t.t", "..........", ".........."])
     return m
 
+def zombie():
+    # Gecici model: oyuncuyla ayni gruplar ve pivotlar, yirtik giysi
+    m = Model("zombie", {"skin": (h2("6f9455"), CLOTH), "dark": (h2("557242"), SOFT), "rot": (h2("7d3b34"), SOFT), "shirt": (h2("3f6470"), CLOTH), "tear": (h2("2d4851"), CLOTH),
+                         "pants": (h2("453c5c"), CLOTH), "shoe": (h2("38332f"), CLOTH), "eye": (h2("e8d35a"), FLAT), "hole": (h2("1f2a1a"), FLAT), "tooth": (h2("d8d2b4"), FLAT)}, 13)
+    m.key = {"d": "dark", "h": "hole", "e": "eye", "t": "tooth", "r": "rot"}
+    LL, LR = m.bone("leg_left", (2.86, 18, 0)), m.bone("leg_right", (-2.86, 18, 0))
+    shins = m.bone("shin_left", (3.5, 9, 3), LL), m.bone("shin_right", (-3.5, 9, 3), LR)
+    B = m.bone("body", (0, 18, 0))
+    AL, AR = m.bone("arm_left", (8.125, 33.5, 0), B), m.bone("arm_right", (-8.125, 33.5, 0), B)
+    fores = m.bone("forearm_left", (9, 25, -2), AL), m.bone("forearm_right", (-9, 25, -2), AR)
+    H = m.bone("head", (0, 34.5, 0), B)
+    legs, arms = (LL, LR), (AL, AR)
+    # Yirtik kenar: komsu sutunlar farkli yukseklikte biter
+    ragged = lambda low, cloth: lambda x, y, z: cloth if y >= low + (x * 5 + z * 3) % 3 else None
+    m.pair(legs, "pantolon", (1, 5), (9, 19), (-3, 2), "pants")
+    m.pair(shins, "bacak", (1, 5), (3, 8), (-3, 2), "skin", at=ragged(5, "pants"), grow=-.1)
+    m.pair(shins, "ayakkabi", (1, 5), (0, 2), (-3, 4), "shoe")
+    m.pair(arms, "kol", (7, 10), (25, 33), (-2, 1), "skin", at=ragged(27, "shirt"))
+    m.pair(fores, "on_kol", (7, 10), (16, 24), (-2, 1), "skin", at=lambda x, y, z: "dark" if y < 18 else None, grow=-.1)
+    m.cube(B, "govde", (-7, 6), (18, 34), (-3, 2), "shirt", at=lambda x, y, z: "tear" if y == 18 or (x + y) % 7 == 0 else None, on=[(3, 9, 3, 3, "rot"), (4, 10, 1, 1, "hole"), (9, 3, 2, 2, "skin")])
+    m.cube(H, "kafa", (-6, 5), (35, 46), (-6, 5), "skin", on=[
+        "dd.ddd.dd.dd", "............", "............", "..hhh..hhh..", "..heh..heh..", "..hhh..hhh..", ".....dd.....", "r...........",
+        "rr.hhhhhh...", "...hththh...", "...hhhhhh...", "dddddddddddd"])
+    m.pair((H, H), "kulak", (6, 6), (40, 42), (-1, 0), "dark")
+    return m
+
 if __name__ == "__main__":
-    all_ = {"player": player, "cow": cow, "sheep": sheep, "chicken": chicken, "skeleton": skeleton}
+    all_ = {"player": player, "cow": cow, "sheep": sheep, "chicken": chicken, "skeleton": skeleton, "zombie": zombie}
     names = [a for a in sys.argv[1:] if a in all_]
-    if not names: raise SystemExit("Kullanim: modeller.py player|cow|sheep|chicken|skeleton ... [--uzerine-yaz]")
+    if not names: raise SystemExit("Kullanim: modeller.py player|cow|sheep|chicken|skeleton|zombie ... [--uzerine-yaz]")
     for n in names:
         path = os.path.normpath(os.path.join(OUT, n + ".bbmodel"))
         if os.path.exists(path) and "--uzerine-yaz" not in sys.argv: print(n, "zaten var (silmek icin --uzerine-yaz)"); continue

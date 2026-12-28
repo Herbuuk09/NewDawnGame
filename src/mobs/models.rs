@@ -46,6 +46,7 @@ const OLD_RELEASED: [(usize, u64); 7] = [
 ];
 pub const COW_NAME: &str = "cow";
 pub const SHEEP_NAME: &str = "sheep";
+pub const ZOMBIE_NAME: &str = "zombie";
 /// En fazla canli turu (ag numarasi u8: CUSTOM_WIRE_BASE + sira)
 pub const MAX_MODELS: usize = 200;
 /// Oyuncunun renk maskesi olan ikinci dokunun adi (bkz. builtin::TintMap)
@@ -508,8 +509,8 @@ fn scan(dirs: &[PathBuf]) -> Vec<ModelDef> {
         .flat_map(|rd| rd.flatten().map(|e| e.path()))
         .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("bbmodel")))
         .collect();
-    // Iskelet en sonda: canli numaralari (kayittaki sira) kaymasin
-    files.sort_by_key(|p| (stem_of(p) == SKELETON_NAME, p.clone()));
+    // Iskelet ve zombi en sonda: canli numaralari (kayittaki sira) kaymasin
+    files.sort_by_key(|p| (matches!(stem_of(p).as_str(), SKELETON_NAME | ZOMBIE_NAME), p.clone()));
     let mut out: Vec<ModelDef> = Vec::new();
     for path in files {
         let name = stem_of(&path);

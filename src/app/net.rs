@@ -408,10 +408,10 @@ impl App {
         }
     }
 
-    /// Bir oyuncu bize vurdu (host dogruladi). Hasari bu oyun uygular: god
+    /// Bir oyuncu (host dogruladi) ya da zombi bize vurdu. Hasari bu oyun uygular: god
     /// modunda ya da oluyken yok sayilir. Kucuk bir itme ve kizarma; olduyse
     /// olum nedeni olduren oyuncudur (satiri host yazar).
-    fn apply_hurt(&mut self, amount: u8, from: u64, dir: [f32; 3]) {
+    pub(super) fn apply_hurt(&mut self, amount: u8, from: u64, dir: [f32; 3]) {
         let g = &mut self.game;
         if g.god_mode || g.health.dead || !g.in_game {
             return;
@@ -424,7 +424,8 @@ impl App {
             g.player.vel.y = g.player.vel.y.max(KNOCKBACK_UP);
         }
         if g.health.take_death() {
-            self.on_death(DeathCause::Player { killer: from });
+            let zombie = from == protocol::ZOMBIE_ATTACKER;
+            self.on_death(if zombie { DeathCause::Zombie } else { DeathCause::Player { killer: from } });
         }
     }
 

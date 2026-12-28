@@ -685,6 +685,13 @@ impl MultiplayerSession {
         }
     }
 
+    /// Sadece host: zombi bu istemciye vurdu
+    pub fn send_zombie_hit(&mut self, target: u64, amount: u8, dir: [f32; 3]) {
+        if let Some(host) = self.host.as_mut().filter(|h| !h.closed) {
+            host.send_reliable(target, encode(&Msg::Hurt { amount, from: ZOMBIE_ATTACKER, dir }));
+        }
+    }
+
     /// Sadece host: hayvan listesi (~10 Hz, guvenilmez kanal). Her istemciye
     /// sadece kendi konumunun MOB_VIEW_RANGE'indeki hayvanlar gider (en fazla
     /// MAX_MOB_SNAPS); gecersiz kayit gonderilmez. Konumu bilinmeyen istemciye

@@ -88,7 +88,7 @@ impl Mobs {
         out.extend(
             self.list
                 .iter()
-                .filter(|m| m.alive() && m.hp > 0)
+                .filter(|m| m.alive() && m.hp > 0 && m.kind != MobKind::Zombie)
                 .map(|m| SavedMob { kind: m.kind, pos: m.pos, yaw: m.yaw, hp: m.hp }),
         );
         out.extend(self.stored_iter().map(|s| SavedMob { kind: s.kind, pos: s.pos, yaw: s.yaw, hp: s.hp }));

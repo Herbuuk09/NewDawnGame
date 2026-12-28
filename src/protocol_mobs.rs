@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 /// Hayvan turu kodlari (MobSnap.kind)
 pub const MOB_COW: u8 = 0;
 pub const MOB_SHEEP: u8 = 1;
+pub const MOB_ZOMBIE: u8 = 2;
+/// Hurt.from: vuran oyuncu degil, zombi
+pub const ZOMBIE_ATTACKER: u64 = u64::MAX;
 /// .bbmodel modelli canlilar: MOB_CUSTOM_BASE + modelin sirasi
 pub const MOB_CUSTOM_BASE: u8 = 16;
 /// MobSnap.flags: vurulmus (kizariyor)
@@ -40,7 +43,7 @@ pub struct MobSnap {
 
 /// Bilinen hayvan turu mu?
 pub fn valid_mob_kind(kind: u8) -> bool {
-    matches!(kind, MOB_COW | MOB_SHEEP) || kind >= MOB_CUSTOM_BASE
+    matches!(kind, MOB_COW | MOB_SHEEP | MOB_ZOMBIE) || kind >= MOB_CUSTOM_BASE
 }
 
 /// Hayvan kaydi gecerli mi? (tur, sonlu konum ve yon)
