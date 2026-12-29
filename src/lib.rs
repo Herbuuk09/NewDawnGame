@@ -37,6 +37,7 @@ pub mod character;
 mod item_models;
 mod item_shapes;
 pub mod chat;
+pub mod clock;
 pub mod daytime;
 pub mod sound;
 pub mod survival;

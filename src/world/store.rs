@@ -145,6 +145,8 @@ pub struct Region {
     /// Kurulu mesh'in surumu (None = henuz yok)
     pub built: Option<u32>,
     pub max_y: i32,
+    /// Karelerin yukseklikleri (occlusion icin)
+    pub tiles: Vec<TileBounds>,
     /// Istenen detay seviyesi (1..MAX_LOD, uzakliga gore) ve kurulu mesh'inki
     pub lod: u8,
     pub built_lod: u8,
@@ -254,7 +256,7 @@ impl World {
     }
 
     /// Arka planda uretilen bolge mesh'ini kurar (surumu guncelse)
-    pub(super) fn install_region(&mut self, rk: RegionKey, version: u32, lod: u8, geometry: PackedGeometry, max_y: i32) {
+    pub(super) fn install_region(&mut self, rk: RegionKey, version: u32, lod: u8, geometry: PackedGeometry, (max_y, tiles): (i32, Vec<TileBounds>)) {
         let Some(r) = self.regions.get_mut(&rk) else {
             return;
         };
@@ -266,6 +268,7 @@ impl World {
         r.built = Some(version);
         r.built_lod = lod;
         r.max_y = max_y;
+        r.tiles = tiles;
         self.region_uploads.push(rk);
     }
 

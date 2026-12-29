@@ -203,8 +203,8 @@ pub struct BlockSounds {
 
 /// Baltanin tak diye vurdugu bloklar
 pub fn is_wooden(block: u8) -> bool {
-    use crate::blocks::{is_branch, CRAFTING_TABLE, PLANKS, WOOD};
-    matches!(block, WOOD | PLANKS | CRAFTING_TABLE) || is_branch(block)
+    use crate::blocks::{is_branch, CRAFTING_TABLE, LADDER, PLANKS, WOOD};
+    matches!(block, WOOD | PLANKS | CRAFTING_TABLE | LADDER) || is_branch(block)
 }
 
 /// Kirilan blogun sesi

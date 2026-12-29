@@ -9,10 +9,10 @@ pub fn cell_of(p: Vec3) -> Cell {
     )
 }
 
-/// Hucreyi dolduran, carpisan blok mu (mesale, acik kapi ve bitkilerden
+/// Hucreyi dolduran, carpisan blok mu (mesale, merdiven, acik kapi ve bitkilerden
 /// gecilir; ince dala oyuncu carpar, bkz. box_hits)
 pub fn is_solid(b: u8) -> bool {
-    b != AIR && b != WATER && b != TORCH && b != DOOR_OPEN && b != DOOR_TOP_OPEN && !is_plant(b) && !is_branch(b)
+    b != AIR && b != WATER && b != TORCH && b != LADDER && b != DOOR_OPEN && b != DOOR_TOP_OPEN && !is_plant(b) && !is_branch(b)
 }
 
 /// Nisan alinabilen (kirilabilen / kullanilabilen) blok mu
@@ -169,6 +169,16 @@ pub fn torch_support(facing: u8) -> Cell {
 /// `at`e konan mesalenin yonu: nisan alinan `hit` blogunun yanina, o olmazsa
 /// yere, o da olmazsa yandaki bir duvara. Tutunacak yer yoksa None.
 pub fn torch_mount(world: &World, at: Cell, hit: Cell) -> Option<u8> {
+    mount(world, at, hit, 0)
+}
+
+/// `at`e konan merdivenin yonu: mesaleninki gibi, ama yalniz duvara
+pub fn ladder_mount(world: &World, at: Cell, hit: Cell) -> Option<u8> {
+    mount(world, at, hit, 1)
+}
+
+/// `at`in tutunacagi yon, `first`..=4 arasinda (0 yer, 1..=4 duvarlar)
+fn mount(world: &World, at: Cell, hit: Cell, first: u8) -> Option<u8> {
     let holds = |f: u8| {
         let s = torch_support(f);
         is_solid(world.get(at.0 + s.0, at.1 + s.1, at.2 + s.2))
@@ -177,7 +187,13 @@ pub fn torch_mount(world: &World, at: Cell, hit: Cell) -> Option<u8> {
         let s = torch_support(f);
         (at.0 + s.0, at.1 + s.1, at.2 + s.2) == hit
     });
-    aimed.filter(|&f| holds(f)).or_else(|| (0..=4).find(|&f| holds(f)))
+    aimed.filter(|&f| holds(f)).or_else(|| (first..=4).find(|&f| holds(f)))
+}
+
+/// `feet`te ayaklari olan biri merdivende mi
+pub fn on_ladder(world: &World, feet: Vec3) -> bool {
+    let c = cell_of(feet);
+    world.get(c.0, c.1, c.2) == LADDER
 }
 
 /// Mesale cubugunun boyu ve alevin cubuk dibinden yuksekligi
@@ -222,6 +238,10 @@ pub fn block_box(world: &World, c: Cell) -> (Vec3, Vec3) {
             None => (vec3(0.0, -0.13, 0.0), vec3(0.18, 0.74, 0.18)),
             Some(n) => (n * 0.29 + vec3(0.0, 0.11, 0.0), Vec3::splat(0.18) + n.abs() * 0.24 + Vec3::Y * 0.52),
         };
+    }
+    if b == LADDER {
+        let n = torch_wall(world.facing_of(c.0, c.1, c.2)).unwrap_or(Vec3::Z);
+        return (n * 0.375, vec3(0.75, 1.0, 0.75) - n.abs() * 0.625);
     }
     if is_plant(b) {
         let height = match b {
@@ -353,6 +373,22 @@ mod tests {
         world.set(8, 31, 5, STONE);
         assert_eq!(raycast(&world, vec3(3.0, 31.0, 5.0), Vec3::X).unwrap().0, (5, 31, 5));
         assert_eq!(raycast(&world, vec3(3.0, 31.0, 5.35), Vec3::X).unwrap().0, (8, 31, 5));
+    }
+
+    #[test]
+    fn ladder_needs_a_wall() {
+        let mut world = World::new(1);
+        world.accept_generated(0, 0, vec![AIR; gen_chunk_data(0, 0, 1.into()).blocks.len()]);
+        world.set(5, 30, 5, STONE);
+        assert_eq!(ladder_mount(&world, (5, 31, 5), (5, 30, 5)), None, "yere konmaz");
+        let facing = ladder_mount(&world, (4, 30, 5), (5, 30, 5)).unwrap();
+        assert_eq!(torch_support(facing), (1, 0, 0));
+        world.set(4, 30, 5, LADDER);
+        world.set_facing(4, 30, 5, facing);
+        // Ondeki ince kutuya nisan alinir, hucrenin bos yanindan gecilir
+        assert_eq!(raycast(&world, vec3(2.0, 30.0, 5.0), Vec3::X).unwrap().0, (4, 30, 5));
+        assert!(raycast(&world, vec3(4.0, 30.0, 2.0), Vec3::Z).is_none());
+        assert!(on_ladder(&world, vec3(4.0, 29.6, 5.0)));
     }
 
     #[test]

@@ -26,6 +26,12 @@ impl Energy {
         Energy { level: MAX_ENERGY as f32, rest: REST_SECS, tired: false }
     }
 
+    /// Kayittaki enerji: az kaldiysa yine biraz dolana kadar kosulamaz
+    pub fn from_saved(level: f32) -> Energy {
+        let level = level.clamp(0.0, MAX_ENERGY as f32);
+        Energy { level, rest: 0.0, tired: level < RECOVERED }
+    }
+
     pub fn level(&self) -> f32 {
         self.level
     }
@@ -79,5 +85,14 @@ mod tests {
         assert!(e.level() > 0.0 && !e.can_sprint());
         run(&mut e, REFILL_SECS * 0.2, false);
         assert!(e.can_sprint());
+    }
+
+    #[test]
+    fn saved_energy_continues_where_it_was() {
+        let mut e = Energy::from_saved(0.0);
+        assert!(e.level() == 0.0 && !e.can_sprint());
+        run(&mut e, REST_SECS - 0.2, false);
+        assert_eq!(e.level(), 0.0);
+        assert!(Energy::from_saved(5.0).can_sprint());
     }
 }

@@ -1,9 +1,10 @@
 //! 3B dunya sahnesinin cizimi: gorunen chunk'larin secilmesi (culling),
 //! siralanmasi ve GPU'da cizilmesi.
 use super::render::{BlockAtlas, ChunkPass, ChunkRenderer, DrawItem, Frustum, GpuMesh, ShadowFrame};
-use super::world::{chunk_face_hidden, compute_occlusion, region_span, FastSet, World, SPRIG_DIR};
+use super::world::{chunk_face_hidden, region_span, Hidden, HorizonMap, World, SPRIG_DIR, SLACK};
 use macroquad::miniquad;
 use macroquad::prelude::*;
+use std::sync::mpsc::{channel, Receiver};
 
 /// F3 ekraninda gosterilen cizim istatistikleri
 #[derive(Default, Clone, Copy)]
@@ -30,25 +31,28 @@ pub struct Culling {
 /// Yapraklar bu uzakliktan (blok) sonra cizilmez: pikselden ince kalirlar
 const SPRIG_DISTANCE: f32 = 64.0;
 
-/// Tepelerin arkasinda kalan chunk listesi. Her karede degil, kamera
-/// belirgin hareket edince ya da yarim saniyede bir yeniden hesaplanir.
+/// Tepelerin arkasinda kalan chunk ve uzak bolgeler. Her karede degil, kamera
+/// belirgin hareket edince ya da yarim saniyede bir, arka planda hesaplanir.
 pub struct OcclusionCache {
-    pub hidden: FastSet<(i32, i32)>,
+    pub hidden: Hidden,
     eye: Vec3,
     timer: f32,
+    pending: Option<Receiver<Hidden>>,
 }
 
 impl OcclusionCache {
     pub fn new() -> Self {
         OcclusionCache {
-            hidden: FastSet::default(),
+            hidden: Hidden::default(),
             eye: Vec3::ZERO,
             timer: 0.0,
+            pending: None,
         }
     }
 
     pub fn clear(&mut self) {
-        self.hidden.clear();
+        self.hidden = Hidden::default();
+        self.pending = None;
         self.timer = f32::MAX; // sonraki karede hemen hesaplansin
     }
 
@@ -62,12 +66,26 @@ impl OcclusionCache {
         dt: f32,
     ) {
         if !enabled {
-            self.hidden.clear();
+            self.clear();
             return;
         }
         self.timer += dt;
-        if self.timer > 0.5 || (eye - self.eye).length() > 2.0 {
-            self.hidden = compute_occlusion(world, eye, center.0, center.1, radius);
+        if let Some(done) = self.pending.as_ref().and_then(|p| p.try_recv().ok()) {
+            self.hidden = done;
+            self.pending = None;
+        }
+        let moved = eye.distance(self.eye);
+        if moved > SLACK * 4.0 {
+            // Isinlanma ya da cok hizli ucus: eski sonuc artik gecersiz
+            self.hidden = Hidden::default();
+            self.pending = None;
+        }
+        // Sonuc gelene kadar da pay asilmasin diye erken baslar
+        if self.pending.is_none() && (self.timer > 0.5 || moved > SLACK * 0.5) {
+            let map = HorizonMap::new(world, center.0, center.1, radius);
+            let (tx, rx) = channel();
+            std::thread::spawn(move || tx.send(map.hidden(eye)));
+            self.pending = Some(rx);
             self.eye = eye;
             self.timer = 0.0;
         }
@@ -80,6 +98,8 @@ impl OcclusionCache {
 ///   arkasindaki pikselleri (derinlik testiyle) boyamadan atar.
 /// * Her chunk'in geometrisi tek tamponda; gorunen yonler arka arkaya geliyorsa
 ///   tek cagriyla cizilir (tampon chunk basina bir kez baglanir).
+/// * `view_proj` ve `camera` NEYIN cizilecegini, `render` (matris, cizim koku,
+///   goz) nereden cizilecegini soyler: oyun dondurulunca ayrilirlar.
 /// * Su burada CIZILMEZ, uzaktan yakina sirali doner: icindeki karakter, esya
 ///   ve bloklarin ustunu ortmesi icin onlardan sonra cizilir (bkz. app/draw.rs).
 pub fn draw_chunks<'a>(
@@ -89,12 +109,12 @@ pub fn draw_chunks<'a>(
     pass: Option<miniquad::RenderPass>,
     target_size: (u32, u32),
     view_proj: Mat4,
-    render: (Mat4, Vec3),
+    render: (Mat4, Vec3, Vec3),
     camera: Vec3,
     center: (i32, i32),
     radius: i32,
     culling: Culling,
-    occluded: &FastSet<(i32, i32)>,
+    occluded: &Hidden,
     light: &crate::render::SceneLight,
     shadow: &ShadowFrame,
 ) -> (RenderStats, Vec<DrawItem<'a>>) {
@@ -131,7 +151,7 @@ pub fn draw_chunks<'a>(
                 continue;
             }
         }
-        if culling.occlusion && occluded.contains(&(cx, cz)) {
+        if culling.occlusion && occluded.chunks.contains(&(cx, cz)) {
             continue;
         }
         // Yerini hazir bir uzak bolge mesh'i aldiysa (silinmeyi bekliyor) cizme
@@ -161,7 +181,7 @@ pub fn draw_chunks<'a>(
                 continue;
             }
         }
-        if world.region_replaced(rk) {
+        if world.region_replaced(rk) || culling.occlusion && occluded.regions.contains(&rk) {
             continue;
         }
         stats.regions += 1;
@@ -215,7 +235,7 @@ pub fn draw_chunks<'a>(
     }
     stats.vertices = visible.iter().map(|v| v.3.vertex_count).sum();
     // Gorunurluk mutlak matrisle; cizim kameraya yakin koke gore (bkz. ChunkRenderer::draw)
-    renderer.draw(pass, target_size, render.0, render.1, atlas, &opaque, ChunkPass::Opaque, light, shadow, camera - render.1);
+    renderer.draw(pass, target_size, render.0, render.1, atlas, &opaque, ChunkPass::Opaque, light, shadow, render.2);
     (stats, water)
 }
 
@@ -229,7 +249,7 @@ pub fn draw_chunk_shadows(
     frame: &ShadowFrame,
     rel: Vec3,
 ) {
-    for cascade in 0..crate::render::CASCADES {
+    for cascade in frame.stale() {
         let frustum = Frustum::from_matrix(frame.cascade(cascade));
         let mut meshes: Vec<&GpuMesh> = Vec::new();
         let inside = |x0: f32, z0: f32, size: f32, max_y: i32| {

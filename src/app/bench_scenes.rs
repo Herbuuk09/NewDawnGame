@@ -65,10 +65,14 @@ pub(super) fn draw_lying_sheet(eye: Vec3, textures: &std::collections::HashMap<(
         }
     }
     let look = Look::local();
-    crate::character::draw_corpse(at(5.0, -1.4, -1.9), PI * 0.5, 1.0, false, 0.0, &look, None);
-    crate::character::draw_corpse(at(5.0, -1.4, 0.6), PI * 0.5, 0.4, false, 0.0, &look, None);
-    crate::character::draw_corpse(at(5.0, -1.4, 2.6), PI * 0.5, 1.0, true, 0.0, &look, None);
-    crate::character::draw_corpse(at(5.0, -1.4, 4.8), PI * 0.5, 1.0, true, 0.5, &look, None);
+    crate::character::draw_corpse(at(5.0, -1.4, -1.9), PI * 0.5, 1.0, None, &look, None);
+    crate::character::draw_corpse(at(5.0, -1.4, 0.6), PI * 0.5, 0.4, None, &look, None);
+    crate::character::draw_corpse(at(5.0, -1.4, 2.6), PI * 0.5, 1.0, Some((0.0, 0.0)), &look, None);
+    // Su altinda yosunlanan iskelet (az, yari, tam)
+    for (i, moss) in [0.25, 0.6, 1.0].into_iter().enumerate() {
+        crate::character::draw_corpse(at(3.6, -1.4, i as f32 * 1.7 - 1.7), PI * 0.5, 1.0, Some((0.0, moss)), &look, None);
+    }
+    crate::character::draw_corpse(at(5.0, -1.4, 4.8), PI * 0.5, 1.0, Some((0.5, 0.0)), &look, None);
     // Yere yatma (soldan saga)
     for i in 0..6 {
         let pose = Pose { crawl: i as f32 * 0.2, body_yaw: PI * 0.5 + 0.2, feet: Some([Vec3::ZERO; 2]), ..Default::default() };

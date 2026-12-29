@@ -16,6 +16,7 @@
 //! | `mobs.rs`      | hayvanlar: dogma, yapay zeka, vurma, et dusurme          |
 //! | `hunger.rs`    | aclik: tokluk azalmasi, aclik hasari, yemek yeme         |
 //! | `camera.rs`    | birinci / ucuncu sahis kamerasi, uyanma                  |
+//! | `freeze.rs`    | dondurma (F12): serbest kamera, kilitli cizim secimi     |
 //! | `draw.rs`      | 3B dunya ve ekran efektleri                              |
 //! | `screens.rs`   | arayuz ve menu eylemleri                                 |
 //! | `sky.rs`       | Gunes, yildiz, bulut, sis, mesale; varliklarin isigi     |
@@ -27,6 +28,7 @@
 mod bench_scenes;
 mod camera;
 mod draw;
+mod freeze;
 mod gameplay;
 mod hunger;
 mod input;
@@ -163,6 +165,8 @@ pub struct Game {
     pub map_open: bool,
     /// Yonetici paneli (F12) acik: fare serbest, oyun girdisi kapali
     pub admin_open: bool,
+    /// Dondurulmus oyun (F12); None: oyun isliyor
+    pub freeze: Option<freeze::Freeze>,
     /// Envanterde elde yiginla basili tutulan tik: (sag tus mu, gezilen yuvalar)
     pub inv_drag: Option<(bool, Vec<usize>)>,
     /// Son yigin alma (cift tikla toplama icin): (yuva, zaman)
@@ -240,6 +244,7 @@ impl Game {
             inventory_open: false,
             map_open: false,
             admin_open: false,
+            freeze: None,
             inv_drag: None,
             last_pickup: None,
             open_furnace: None,
@@ -279,6 +284,7 @@ impl Game {
             selected: self.selected,
             // Olu kaydedilirse yeniden dogmus gibi tam
             hunger: if self.health.dead { MAX_FOOD } else { self.hunger.food },
+            energy: if self.health.dead { MAX_ENERGY as f32 } else { self.energy.level() },
         }
     }
 
@@ -312,6 +318,7 @@ impl Game {
         match saved {
             Some(p) => {
                 self.hunger.set_food(p.hunger);
+                self.energy = Energy::from_saved(p.energy);
                 let at = p.pos.unwrap_or(self.spawn);
                 self.player.spawn_at(at, p.yaw, p.pitch);
                 // God modunda ucarken cikildiysa ucmaya devam (yere dusmesin)
@@ -463,6 +470,8 @@ pub struct Gfx {
     pub render_stats: RenderStats,
     pub diagnostics: Diagnostics,
     pub f3_open: bool,
+    /// F1: oyun ici gostergeler gizli
+    pub hud_hidden: bool,
     pub screenshot_requested: bool,
     /// Pencereli tam ekranla baslatildiysa pencere olustuktan sonra cercevesiz yap
     pub borderless_pending: u32,
@@ -599,6 +608,7 @@ impl App {
             render_stats: RenderStats::default(),
             diagnostics: Diagnostics::new(),
             f3_open: false,
+            hud_hidden: false,
             screenshot_requested: false,
             borderless_pending,
             resolution_list: available_resolutions(),
@@ -688,14 +698,19 @@ impl App {
         self.tick_network(&f);
         self.tick_voice();
         self.handle_world_name_typing(&f);
-        self.simulate_player(&mut f);
-        self.autosave(&f);
-        self.aim(&mut f);
-        self.handle_inventory(&mut f);
-        self.tick_world(&f);
-        self.tick_mobs(&mut f);
-        self.interact_blocks(&mut f);
-        self.tick_hunger(&mut f);
+        let frozen = self.game.freeze.is_some();
+        if frozen {
+            self.fly_frozen(&mut f);
+        } else {
+            self.simulate_player(&mut f);
+            self.autosave(&f);
+            self.aim(&mut f);
+            self.handle_inventory(&mut f);
+            self.tick_world(&f);
+            self.tick_mobs(&mut f);
+            self.interact_blocks(&mut f);
+            self.tick_hunger(&mut f);
+        }
         self.reload_mods_if_requested().await;
         self.poll_engine().await;
         // Engine'e gomuluyken fare oyun alanindan kacmasin
@@ -707,10 +722,12 @@ impl App {
             crate::embed_clip::keep_cursor_inside(playing);
             crate::embed_clip::debug_log(playing, self.game.player.yaw, self.game.player.pitch);
         }
-        self.tick_mods(&f);
-        self.tick_items(&f);
-        self.tick_water(&f);
-        self.stream_chunks(&mut f);
+        if !frozen {
+            self.tick_mods(&f);
+            self.tick_items(&f);
+            self.tick_water(&f);
+            self.stream_chunks(&mut f);
+        }
         self.draw_world(&mut f);
         if !self.draw_screens(&f).await {
             return false;
@@ -745,11 +762,12 @@ impl App {
             self.settings.flush_save();
         }
         // Olcum: sure dolunca sonucu yaz ve cik
-        let (mut open_map, mut open_mobs) = (false, false);
+        let (mut open_map, mut open_mobs, mut freeze) = (false, false, false);
         if let Some(b) = self.bench.as_mut() {
             b.add(bench::S_FRAME, f.started);
             let playing = self.game.in_game && self.state == State::Playing;
             open_mobs = playing && b.shot() == bench::BenchShot::Mobs && b.elapsed() >= 3.0 && !self.game.map_open;
+            freeze = playing && b.shot() == bench::BenchShot::Frozen && b.elapsed() >= 3.5;
             open_map = playing && b.wants_map() && b.elapsed() >= 3.5 && !self.game.map_open;
             if playing {
                 b.maybe_screenshot();
@@ -778,6 +796,9 @@ impl App {
                 });
                 return false;
             }
+        }
+        if freeze {
+            self.freeze(f);
         }
         if open_map {
             self.set_map_open(true);
@@ -814,6 +835,7 @@ impl App {
         g.selected = 0;
         g.map_open = false;
         g.admin_open = false;
+        g.thaw();
         g.drop_repeat = None;
         g.attack_cooldown = 0.0;
         self.menus.map.close();

@@ -1,6 +1,5 @@
 use super::*;
-use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::HashSet;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -22,12 +21,13 @@ mod terrain;
 mod trees;
 pub mod water;
 
-pub use cull::{chunk_face_hidden, compute_occlusion};
+pub use cull::{chunk_face_hidden, Hidden, HorizonMap, TileBounds, SLACK};
+use cull::region_tiles;
 pub use jobs::{prepare_area, AreaLoader};
 pub use mesh::{rot_for_front, PLANT_DIR, SPRIG_DIR};
 #[cfg(test)]
 pub use mesh::facing_tex_dir;
-pub use physics::{block_box, door_box, side_vec, torch_flame, torch_matrix, torch_mount, torch_support, torch_wall, TORCH_STICK};
+pub use physics::{block_box, door_box, ladder_mount, on_ladder, side_vec, torch_flame, torch_matrix, torch_mount, torch_support, torch_wall, TORCH_STICK};
 pub use physics::{branch_floor, BRANCH_THICK, cell_of, collides, collides_crawling, floor_near, has_support, is_solid, raycast, solid_boxes, solid_top, REACH};
 pub use store::{geometry_totals, rle_decode, rle_decode_chunk, rle_encode, rle_encode_chunk, Chunk, World};
 pub use stream::{cap_full_detail, full_detail_radius, lod_level, ChunkWorker, StreamParams};

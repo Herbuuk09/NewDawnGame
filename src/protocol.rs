@@ -14,7 +14,7 @@ pub use mob_proto::*;
 /// Protokol degisince artir: eski surumle yeni surum birbirine baglanmaz
 /// (yanlis yorumlanan mesajlar yerine temiz bir "baglanamadi" olur).
 /// (Herkes araziyi kendi uretir: dunya uretimi degisince de artirilmali.)
-pub const PROTOCOL_ID: u64 = 0x4D43_4441_576A; // + uzun agaclar ve dal
+pub const PROTOCOL_ID: u64 = 0x4D43_4441_576B; // + merdiven
 pub const DEFAULT_PORT: u16 = 5000;
 pub const MAX_CLIENTS: usize = 16;
 pub const MAX_NAME_CHARS: usize = 16;
@@ -615,10 +615,10 @@ pub fn valid_block_y(y: i32) -> bool {
 }
 
 /// Oyunun kendi (mod olmayan) blok id'leri: AIR=0 .. PLANKS=8, WATER=10,
-/// COAL_ORE=11 .. WHEAT_RIPE=31, dallar 140..147 (bkz. blocks.rs). Tek kaynak: survival::known_item
+/// COAL_ORE=11 .. WHEAT_RIPE=31, dallar 140..147, merdiven 149 (bkz. blocks.rs). Tek kaynak: survival::known_item
 /// de bunu kullanir.
 pub fn is_vanilla_block(id: u8) -> bool {
-    matches!(id, 0..=8 | 10..=31 | 140..=147)
+    matches!(id, 0..=8 | 10..=31 | 140..=147 | 149)
 }
 
 /// Yalnizca dunyada duran, envantere girmeyen bloklar: kapinin ust yarisi ve
@@ -1216,8 +1216,8 @@ mod tests {
         assert_eq!(slots, vec![(0, 1, 5, 0), (6, 2, 64, 3)], "tekrar / sinir disi yuva, 0 / fazla adet, gecersiz esya atilir");
         assert!(valid_item_id_any_mod(ITEM_COAL) && valid_item_id_any_mod(ITEM_WOODEN_PICKAXE));
         assert!(valid_item_id_any_mod(ITEM_RAW_BEEF) && valid_item_id_any_mod(ITEM_COOKED_BEEF));
-        assert!(!valid_item_id_any_mod(ITEM_LAST + 1) && !valid_item_id_any_mod(149) && !valid_item_id_any_mod(255));
-        assert!(valid_item_id_any_mod(150) && valid_item_id_any_mod(40));
+        assert!(!valid_item_id_any_mod(ITEM_LAST + 1) && !valid_item_id_any_mod(148) && !valid_item_id_any_mod(255));
+        assert!(valid_item_id_any_mod(149) && valid_item_id_any_mod(150) && valid_item_id_any_mod(40));
         assert!(!valid_item_id_with(150, |_| true, |_| false));
 
         let me = Some([0.0, 20.0, 0.0]);

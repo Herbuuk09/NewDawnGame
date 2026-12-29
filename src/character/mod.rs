@@ -83,6 +83,8 @@ pub struct Pose {
     pub held: Option<u8>,
     /// Surunme: 0 ayakta, 1 yuzustu one uzanmis; arasi dize inip uzanma
     pub crawl: f32,
+    /// Merdivene tirmanma: (0..1 gecis, yukseklikle ilerleyen dongu, radyan)
+    pub climb: Vec2,
     /// Olu: yere serilme (0 ayakta, 1 yatiyor)
     pub lying: f32,
     /// Ayaklarin durustaki yerine gore kaymasi (sol, sag; x: sola, y: yukari,

@@ -259,12 +259,12 @@ impl ChunkWorker {
                     version,
                     lod,
                     output,
-                    max_y,
+                    bounds,
                     ms,
                 } => {
                     self.last_mesh_ms += ms;
                     if world_id == world.id {
-                        world.install_region(rk, version, lod, output, max_y);
+                        world.install_region(rk, version, lod, output, bounds);
                     }
                 }
             }
@@ -340,6 +340,7 @@ impl ChunkWorker {
                 version: next_region_version(),
                 built: None,
                 max_y: CH - 1,
+                tiles: Vec::new(),
                 lod,
                 built_lod: 0,
             });

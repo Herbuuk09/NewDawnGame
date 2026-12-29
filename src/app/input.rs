@@ -37,6 +37,11 @@ impl App {
             self.set_admin_open(open);
         }
         let admin_open = self.game.admin_open;
+        // Baskalari dunyadayken oyun donamaz
+        if self.net.session.is_some() && self.game.freeze.is_some() {
+            self.game.thaw();
+        }
+        let frozen = self.game.freeze.is_some();
         // M: harita (envanter / sohbet acikken ya da olu iken acilmaz)
         if playing
             && !self.game.health.dead
@@ -65,7 +70,7 @@ impl App {
         if close_with_e {
             self.game.interact_lock = true;
         }
-        if playing && !map_open && !admin_open && !self.game.health.dead && !self.chat.open && (is_key_pressed(KeyCode::Tab) || close_with_e) {
+        if playing && !map_open && !admin_open && !frozen && !self.game.health.dead && !self.chat.open && (is_key_pressed(KeyCode::Tab) || close_with_e) {
             self.game.inventory_open = !self.game.inventory_open;
             self.game.close_containers();
             if !self.game.inventory_open {
@@ -77,7 +82,7 @@ impl App {
                 self.skip_look = true;
             }
         }
-        if playing && !map_open && !self.chat.open && !self.game.inventory_open && is_key_pressed(KeyCode::F5) {
+        if playing && !map_open && !frozen && !self.chat.open && !self.game.inventory_open && is_key_pressed(KeyCode::F5) {
             self.game.camera_view = self.game.camera_view.next();
             self.skip_look = true;
         }
@@ -123,6 +128,9 @@ impl App {
                 self.chat.open();
                 grab_cursor(false);
                 show_mouse(true);
+            }
+            if is_key_pressed(KeyCode::F1) {
+                self.gfx.hud_hidden = !self.gfx.hud_hidden;
             }
             if is_key_pressed(KeyCode::F3) {
                 self.gfx.f3_open = !self.gfx.f3_open;
@@ -316,11 +324,17 @@ impl App {
     }
 
     /// Yonetici panelindeki dugme
-    pub(super) fn apply_admin(&mut self, action: crate::screens::admin::AdminAction) {
+    pub(super) fn apply_admin(&mut self, action: crate::screens::admin::AdminAction, f: &Frame) {
         use crate::screens::admin::AdminAction;
         match action {
             AdminAction::None => {}
             AdminAction::Close => self.set_admin_open(false),
+            // Dondurunca panel kapanir: kamera hemen ucurulabilsin
+            AdminAction::Freeze(true) => {
+                self.freeze(f);
+                self.set_admin_open(false);
+            }
+            AdminAction::Freeze(false) => self.game.thaw(),
             AdminAction::GodMode(on) => self.set_god_mode(on),
             AdminAction::SetTime(hour) => self.set_hour(hour),
             AdminAction::Spawn(kind) => self.summon(kind),

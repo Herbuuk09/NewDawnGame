@@ -105,6 +105,10 @@ pub enum BenchShot {
     Tree(u8),
     /// `tree` sahnesi; agac 5. saniyede kesilir (`fell:7`)
     Fell(u8),
+    /// Dondurulmus oyun: cizilen yerlere arkadan bakilir (app/freeze.rs)
+    Frozen,
+    /// Bulutlarin ustunden asagi ve uzaga bakis
+    Clouds,
     /// Gizli canli haritasi (F8)
     Mobs,
     /// Akan suda kayalar, dar gecit ve yuzen esyalar
@@ -139,6 +143,8 @@ impl BenchShot {
             "corpse" => Some(BenchShot::Corpse),
             "admin" => Some(BenchShot::Admin),
             "table" => Some(BenchShot::Table),
+            "frozen" => Some(BenchShot::Frozen),
+            "clouds" => Some(BenchShot::Clouds),
             "mobs" => Some(BenchShot::Mobs),
             "water" => Some(BenchShot::Water),
             _ => None,

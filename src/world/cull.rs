@@ -45,120 +45,234 @@ fn rect_span(ex: f32, ez: f32, x0: f32, x1: f32, z0: f32, z1: f32, bins: f32) ->
     ((center + lo) * scale, (center + hi) * scale)
 }
 
-/// Ufuk (horizon) tabanli occlusion culling.
-///
-/// Chunk'lar goze yakinliga gore islenir. Her yon dilimi icin "bu egimin
-/// altindaki her sey kesin olarak dolu araziye carpar" degeri tutulur. Bir chunk'in
-/// EN YUKSEK noktasinin egimi, kapladigi tum dilimlerdeki ufkun altindaysa gizlidir.
-/// Engel olarak sadece her sutunu kesin dolu olan yukseklik (min_solid) ve sadece
-/// tamamen kapsanan dilimler kullanilir; bu yuzden gorunur bir chunk yanlislikla
-/// gizlenmez (eski isin-ornekleme yontemi uzak arazide bosluklar birakiyordu).
-pub fn compute_occlusion(world: &World, eye: Vec3, pcx: i32, pcz: i32, radius: i32) -> FastSet<(i32, i32)> {
-    const BINS: usize = 2048;
-    struct Item {
-        key: (i32, i32),
-        dmin_vis: f32,
-        span_vis: (f32, f32),
-        slope_top: f32,
-        occluder: Option<(i64, (f32, f32), f32)>,
-    }
-    let bins_f = BINS as f32;
-    let radius_sq = radius * radius;
-    let mut items: Vec<Item> = Vec::with_capacity(world.chunks.len());
-    for (&(cx, cz), c) in &world.chunks {
-        if !c.has_mesh() {
-            continue;
-        }
-        let dx = cx - pcx;
-        let dz = cz - pcz;
-        if dx * dx + dz * dz > radius_sq {
-            continue;
-        }
-        let x0 = cx as f32 * 16.0 - 0.5;
-        let z0 = cz as f32 * 16.0 - 0.5;
-        let (x1, z1) = (x0 + 16.0, z0 + 16.0);
-        // LOD agac taclari chunk sinirindan ~2 blok tasabilir
-        let (vx0, vx1, vz0, vz1) = (x0 - 2.5, x1 + 2.5, z0 - 2.5, z1 + 2.5);
-        let (dmin_vis, dmax_vis) = rect_distances(eye.x, eye.z, vx0, vx1, vz0, vz1);
-        let top = c.max_y as f32 + 1.5;
-        let slope_top = if top >= eye.y {
-            (top - eye.y) / dmin_vis.max(0.001)
-        } else {
-            (top - eye.y) / dmax_vis.max(0.001)
-        };
-        let span_vis = rect_span(eye.x, eye.z, vx0, vx1, vz0, vz1, bins_f);
-        let (dmin_occ, dmax_occ) = rect_distances(eye.x, eye.z, x0, x1, z0, z1);
-        let occluder = if c.min_solid >= 0 && dmin_occ > 1.0 {
-            let h = c.min_solid as f32 + 0.5;
-            let slope = if h >= eye.y {
-                (h - eye.y) / dmax_occ
-            } else {
-                (h - eye.y) / dmin_occ
-            };
-            Some((
-                (dmax_occ * 64.0).ceil() as i64,
-                rect_span(eye.x, eye.z, x0, x1, z0, z1, bins_f),
-                slope,
-            ))
-        } else {
-            None
-        };
-        items.push(Item {
-            key: (cx, cz),
-            dmin_vis,
-            span_vis,
-            slope_top,
-            occluder,
-        });
-    }
-    items.sort_unstable_by(|a, b| a.dmin_vis.total_cmp(&b.dmin_vis));
-
-    let mut horizon = vec![f32::NEG_INFINITY; BINS];
-    let mut pending: BinaryHeap<Reverse<(i64, usize)>> = BinaryHeap::new();
-    let mut occluded = FastSet::default();
-    for i in 0..items.len() {
-        let dmin_key = (items[i].dmin_vis * 64.0).floor() as i64;
-        // Sadece bu chunk'tan KESIN daha yakin olan engelleri ufka ekle
-        while let Some(&Reverse((dmax_key, j))) = pending.peek() {
-            if dmax_key > dmin_key {
-                break;
-            }
-            pending.pop();
-            if let Some((_, (lo, hi), slope)) = items[j].occluder {
-                let mut b = lo.ceil() as i64;
-                let end = hi.floor() as i64; // [b, b+1) tamamen icinde olmali
-                while b < end {
-                    let slot = &mut horizon[b.rem_euclid(BINS as i64) as usize];
-                    if slope > *slot {
-                        *slot = slope;
-                    }
-                    b += 1;
-                }
-            }
-        }
-        let item = &items[i];
-        if item.dmin_vis > 24.0 {
-            let (lo, hi) = item.span_vis;
-            let mut hidden = true;
-            let mut b = lo.floor() as i64;
-            let end = hi.floor() as i64;
-            while b <= end {
-                if horizon[b.rem_euclid(BINS as i64) as usize] <= item.slope_top + 1e-4 {
-                    hidden = false;
-                    break;
-                }
-                b += 1;
-            }
-            if hidden {
-                occluded.insert(item.key);
-            }
-        }
-        if let Some((dmax_key, _, _)) = item.occluder {
-            pending.push(Reverse((dmax_key, i)));
-        }
-    }
-    occluded
+/// Bir karenin (chunk ya da uzak bolge parcasi) yukseklikleri
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TileBounds {
+    /// Karenin her yerinde bu yukseklige kadar dolu (UNKNOWN: engel sayilmaz)
+    pub low: i16,
+    /// Cizilen en yuksek nokta
+    pub high: i16,
 }
+
+const UNKNOWN: i16 = i16::MIN;
+const EMPTY: TileBounds = TileBounds { low: UNKNOWN, high: UNKNOWN };
+
+/// Bir uzak bolgenin kenari kac kareye bolunur
+pub const REGION_TILES: usize = 8;
+/// Kare kenari (blok): chunk ve kucuk bolge / buyuk bolge
+const TILE_BLOCKS: [i32; 2] = [16, REGION * BIG_REGION * 16 / REGION_TILES as i32];
+
+/// Uzak bolgenin kareleri: `tops` cizilen ust yuzeyler (`size` x `size` hucre),
+/// `vertices` agaclarin tepeleri icin (bolge kosesine gore x, y, z).
+/// Su saydam oldugu icin engel sayilmaz.
+pub(super) fn region_tiles(tops: &[Option<(i32, u8)>], size: usize, blocks: f32, vertices: impl Iterator<Item = [f32; 3]>) -> Vec<TileBounds> {
+    let cells = size / REGION_TILES;
+    let mut tiles = vec![TileBounds { low: i16::MAX, high: 0 }; REGION_TILES * REGION_TILES];
+    for (i, top) in tops.iter().enumerate() {
+        let t = &mut tiles[(i / size / cells) * REGION_TILES + (i % size) / cells];
+        t.low = match top {
+            Some((y, b)) if *b != WATER => t.low.min(*y as i16),
+            _ => UNKNOWN,
+        };
+        t.high = t.high.max(top.map_or(0, |(y, _)| y as i16 + 1));
+    }
+    let at = |v: f32| ((v / blocks * REGION_TILES as f32) as usize).min(REGION_TILES - 1);
+    for [x, y, z] in vertices {
+        let t = &mut tiles[at(z) * REGION_TILES + at(x)];
+        t.high = t.high.max(y.ceil() as i16);
+    }
+    tiles
+}
+
+/// Esit kareli yukseklik izgarasi
+struct Grid {
+    tile: i32,
+    origin: (i32, i32),
+    size: (i32, i32),
+    cells: Vec<TileBounds>,
+}
+
+impl Grid {
+    fn new(tile: i32, lo: (i32, i32), hi: (i32, i32)) -> Grid {
+        let size = ((hi.0 - lo.0).max(0), (hi.1 - lo.1).max(0));
+        Grid { tile, origin: lo, size, cells: vec![EMPTY; (size.0 * size.1) as usize] }
+    }
+
+    fn index(&self, x: i32, z: i32) -> usize {
+        ((z - self.origin.1) * self.size.0 + x - self.origin.0) as usize
+    }
+
+    /// Ayni yerde iki mesh de cizilebilir (bolge devralirken): ikisi de engeldir
+    fn merge(&mut self, x: i32, z: i32, b: TileBounds) {
+        let i = self.index(x, z);
+        let c = &mut self.cells[i];
+        *c = TileBounds { low: c.low.max(b.low), high: c.high.max(b.high) };
+    }
+
+    /// (x, z) karesinden baslayan `n` x `n` karenin dunyadaki yeri: x0, x1, z0, z1
+    fn rect(&self, x: i32, z: i32, n: i32) -> [f32; 4] {
+        let t = self.tile;
+        [(x * t) as f32 - 0.5, ((x + n) * t) as f32 - 0.5, (z * t) as f32 - 0.5, ((z + n) * t) as f32 - 0.5]
+    }
+}
+
+/// Tepelerin arkasinda kaldigi icin cizilmeyenler
+#[derive(Default)]
+pub struct Hidden {
+    pub chunks: FastSet<(i32, i32)>,
+    pub regions: FastSet<RegionKey>,
+}
+
+/// Hesap icin dunyadan alinan yukseklikler: hesap arka planda yapilabilsin
+pub struct HorizonMap {
+    grids: [Grid; 2],
+    chunks: Vec<(i32, i32)>,
+    regions: Vec<RegionKey>,
+}
+
+/// Bolgenin karelerinin izgaradaki ilk karesi
+fn region_corner(rk: RegionKey) -> (i32, i32) {
+    (rk.0 * REGION_TILES as i32, rk.1 * REGION_TILES as i32)
+}
+
+impl HorizonMap {
+    /// Su an cizilebilen chunk ve bolgeler
+    pub fn new(world: &World, pcx: i32, pcz: i32, radius: i32) -> HorizonMap {
+        let near = |&(cx, cz): &(i32, i32)| (cx - pcx).pow(2) + (cz - pcz).pow(2) <= radius * radius;
+        let chunks: Vec<_> = world.chunks.iter().filter(|(k, c)| c.has_mesh() && near(k) && !world.region_covers(k.0, k.1)).map(|(k, _)| *k).collect();
+        let regions: Vec<_> = world.regions.iter().filter(|(k, r)| r.mesh.is_some() && r.tiles.len() == REGION_TILES * REGION_TILES && !world.region_replaced(**k)).map(|(k, _)| *k).collect();
+        let grids = [0u8, 1].map(|level| {
+            let n = REGION_TILES as i32;
+            let corners = regions.iter().filter(|r| r.2 == level).map(|r| (region_corner(*r), n));
+            let singles = chunks.iter().filter(|_| level == 0).map(|c| (*c, 1));
+            let (mut lo, mut hi) = ((i32::MAX, i32::MAX), (i32::MIN, i32::MIN));
+            for ((x, z), n) in corners.chain(singles) {
+                lo = (lo.0.min(x), lo.1.min(z));
+                hi = (hi.0.max(x + n), hi.1.max(z + n));
+            }
+            if lo.0 > hi.0 {
+                (lo, hi) = ((0, 0), (0, 0));
+            }
+            Grid::new(TILE_BLOCKS[level as usize], lo, hi)
+        });
+        let mut map = HorizonMap { grids, chunks, regions };
+        for &(cx, cz) in &map.chunks {
+            let c = &world.chunks[&(cx, cz)];
+            let low = if c.min_solid >= 0 { c.min_solid as i16 } else { UNKNOWN };
+            map.grids[0].merge(cx, cz, TileBounds { low, high: c.max_y as i16 + 1 });
+        }
+        for rk in &map.regions {
+            let (x, z) = region_corner(*rk);
+            for (i, t) in world.regions[rk].tiles.iter().enumerate() {
+                let (dx, dz) = ((i % REGION_TILES) as i32, (i / REGION_TILES) as i32);
+                map.grids[rk.2 as usize].merge(x + dx, z + dz, *t);
+            }
+        }
+        map
+    }
+
+    /// Ufuk (horizon) tabanli occlusion culling: gozden her yone bir isin.
+    ///
+    /// Kareler goze yakinliga gore islenir. Her yon dilimi icin "bu egimin
+    /// altindaki her sey kesin olarak dolu araziye carpar" degeri tutulur. Bir
+    /// karenin EN YUKSEK noktasi, kapladigi tum dilimlerdeki ufkun altindaysa
+    /// gizlidir; bolge, butun kareleri gizliyse gizlidir. Engel olarak sadece her
+    /// sutunu kesin dolu olan yukseklik ve tamamen kapsanan dilimler kullanilir:
+    /// gorunur bir yer yanlislikla gizlenmez. Agaclar engel sayilmaz (yapraklarin
+    /// arasi gorunur).
+    ///
+    /// Sonuc, goz `SLACK` bloktan az oynadigi surece gecerlidir.
+    pub fn hidden(&self, eye: Vec3) -> Hidden {
+        const BINS: i64 = 4096;
+        let bins_f = BINS as f32;
+        let bin = |b: i64| b.rem_euclid(BINS) as usize;
+        // Yukaridan bakan daha cok yer gorur: goz pay kadar yuksek sayilir
+        let ey = eye.y + SLACK;
+        // (uzaklik, izgara, x, z, kenar) ve egim
+        let mut occluders: Vec<(f32, [f32; 4], f32)> = Vec::new();
+        let mut tiles: Vec<(f32, usize, usize, [f32; 4], f32)> = Vec::new();
+        for (gi, g) in self.grids.iter().enumerate() {
+            for z in g.origin.1..g.origin.1 + g.size.1 {
+                for x in g.origin.0..g.origin.0 + g.size.0 {
+                    let i = g.index(x, z);
+                    let b = g.cells[i];
+                    if b.high == UNKNOWN {
+                        continue;
+                    }
+                    // LOD agac taclari kare sinirindan ~2 blok tasabilir
+                    let [x0, x1, z0, z1] = g.rect(x, z, 1);
+                    let vis = [x0 - 2.5, x1 + 2.5, z0 - 2.5, z1 + 2.5];
+                    let (near, far) = rect_distances(eye.x, eye.z, vis[0], vis[1], vis[2], vis[3]);
+                    let rise = b.high as f32 + 0.5 - ey;
+                    let slope = rise / if rise >= 0.0 { (near - SLACK).max(0.001) } else { far + SLACK };
+                    tiles.push((near, gi, i, vis, slope));
+                    // Tek kare ve komsulariyla 2 x 2: iki karenin birlesme
+                    // cizgisine denk gelen dilimler de kapansin
+                    let mut low = b.low;
+                    for n in 1..=2 {
+                        if n == 2 {
+                            if x + 1 >= g.origin.0 + g.size.0 || z + 1 >= g.origin.1 + g.size.1 {
+                                break;
+                            }
+                            low = low.min(g.cells[i + 1].low).min(g.cells[i + g.size.0 as usize].low).min(g.cells[i + g.size.0 as usize + 1].low);
+                        }
+                        if low == UNKNOWN {
+                            break;
+                        }
+                        let rect = g.rect(x, z, n);
+                        let (near, far) = rect_distances(eye.x, eye.z, rect[0], rect[1], rect[2], rect[3]);
+                        if near > SLACK + 1.0 {
+                            let rise = low as f32 + 0.5 - ey;
+                            occluders.push((far, rect, rise / if rise >= 0.0 { far + SLACK } else { near - SLACK }));
+                        }
+                    }
+                }
+            }
+        }
+        occluders.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        tiles.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+
+        let mut horizon = vec![f32::NEG_INFINITY; BINS as usize];
+        // Ufkun en alcak yeri: bunun altindaki engelin hicbir etkisi olmaz
+        let mut floor = f32::NEG_INFINITY;
+        let mut next = 0;
+        let mut hidden = [vec![false; self.grids[0].cells.len()], vec![false; self.grids[1].cells.len()]];
+        for (near, gi, i, vis, top) in tiles {
+            // Sadece bu kareden KESIN daha yakin olan engelleri ufka ekle
+            while next < occluders.len() && occluders[next].0 <= near {
+                let (_, r, slope) = occluders[next];
+                next += 1;
+                if next % 512 == 0 {
+                    floor = horizon.iter().copied().fold(f32::INFINITY, f32::min);
+                }
+                if slope <= floor {
+                    continue;
+                }
+                let (lo, hi) = rect_span(eye.x, eye.z, r[0], r[1], r[2], r[3], bins_f);
+                for b in lo.ceil() as i64..hi.floor() as i64 {
+                    let slot = &mut horizon[bin(b)];
+                    *slot = slot.max(slope);
+                }
+            }
+            if near > 24.0 {
+                let (lo, hi) = rect_span(eye.x, eye.z, vis[0], vis[1], vis[2], vis[3], bins_f);
+                hidden[gi][i] = top < floor || (lo.floor() as i64..=hi.floor() as i64).all(|b| horizon[bin(b)] > top + 1e-4);
+            }
+        }
+        let is_hidden = |g: usize, x: i32, z: i32| hidden[g][self.grids[g].index(x, z)];
+        let all = |rk: &RegionKey| {
+            let ((x, z), n) = (region_corner(*rk), REGION_TILES as i32);
+            (0..n * n).all(|i| is_hidden(rk.2 as usize, x + i % n, z + i / n))
+        };
+        Hidden {
+            chunks: self.chunks.iter().filter(|c| is_hidden(0, c.0, c.1)).copied().collect(),
+            regions: self.regions.iter().filter(|rk| all(rk)).copied().collect(),
+        }
+    }
+}
+
+/// Goz bu kadar (blok) oynayana kadar ayni sonuc kullanilabilir
+pub const SLACK: f32 = 2.0;
 
 #[cfg(test)]
 mod tests {
@@ -176,7 +290,7 @@ mod tests {
                 world.chunks.insert((cx, cz), c);
             }
         }
-        let hidden = compute_occlusion(&world, vec3(8.0, 22.6, 8.0), 0, 0, 6);
+        let hidden = HorizonMap::new(&world, 0, 0, 6).hidden(vec3(8.0, 22.6, 8.0)).chunks;
         assert!(hidden.is_empty());
     }
 
@@ -194,8 +308,66 @@ mod tests {
                 world.chunks.insert((cx, cz), c);
             }
         }
-        let hidden = compute_occlusion(&world, vec3(8.0, 7.0, 8.0), 0, 0, 8);
+        let hidden = HorizonMap::new(&world, 0, 0, 8).hidden(vec3(8.0, 7.0, 8.0)).chunks;
         assert!(hidden.contains(&(6, 0)));
         assert!(!hidden.contains(&(2, 0)));
+    }
+
+    /// Gercek arazide: gizli denen hicbir karenin tepesi gozden gorunmez
+    /// (goz pay icinde oynasa da). Isin, sutun sutun arazide yurutulur.
+    #[test]
+    fn hidden_tiles_are_really_behind_terrain() {
+        let terrain: Terrain = 7.into();
+        let r = 14;
+        let mut world = World::new(7);
+        let mut height = FastMap::default();
+        for cz in -r..=r {
+            for cx in -r..=r {
+                let mut c = Chunk::new_far();
+                let mut lo = CH;
+                let mut hi = 0;
+                for i in 0..256 {
+                    let (x, z) = (cx * 16 + i % 16, cz * 16 + i / 16);
+                    let h = terrain_height(x, z, terrain);
+                    height.insert((x, z), h);
+                    (lo, hi) = (lo.min(h), hi.max(h));
+                }
+                (c.max_y, c.min_solid, c.mesh_lod) = (hi, lo, 1);
+                world.chunks.insert((cx, cz), c);
+            }
+        }
+        let mut total = 0;
+        for (ex, ez, up) in [(8, 8, 2.1), (-40, 30, 2.1), (60, -50, 2.1), (8, 8, 30.0), (60, -50, 170.0)] {
+            let eye = vec3(ex as f32, height[&(ex, ez)] as f32 + up, ez as f32);
+            let hidden = HorizonMap::new(&world, 0, 0, r).hidden(eye).chunks;
+            total += hidden.len();
+            for &(cx, cz) in &hidden {
+                for i in (0..256).step_by(5) {
+                    let (x, z) = (cx * 16 + i % 16, cz * 16 + i / 16);
+                    let to = vec3(x as f32, height[&(x, z)] as f32 + 0.5, z as f32);
+                    for from in [eye, eye + Vec3::Y * 1.5, eye + vec3(1.0, 0.0, -1.0)] {
+                        let steps = (from.distance(to) * 4.0) as i32;
+                        let blocked = (1..steps - 4).any(|s| {
+                            let p = from.lerp(to, s as f32 / steps as f32);
+                            p.y < height[&(p.x.round() as i32, p.z.round() as i32)] as f32 + 0.5
+                        });
+                        assert!(blocked, "gorunen sutun gizlendi: {x} {z}, goz {from}");
+                    }
+                }
+            }
+        }
+        assert!(total > 0, "bu arazide gizlenen yer olmali");
+    }
+
+    #[test]
+    fn region_tiles_keep_the_lowest_ground_and_the_highest_tree() {
+        // 16 x 16 hucre: kare basina 2 x 2
+        let mut tops = vec![Some((40, GRASS)); 256];
+        tops[1] = Some((30, GRASS));
+        tops[2] = Some((SEA, WATER));
+        let t = region_tiles(&tops, 16, 128.0, [[5.0, 55.0, 5.0]].into_iter());
+        assert_eq!(t[0], TileBounds { low: 30, high: 55 });
+        assert_eq!((t[1].low, t[1].high), (UNKNOWN, 41));
+        assert_eq!(t[63], TileBounds { low: 40, high: 41 });
     }
 }

@@ -126,7 +126,7 @@ fn placed(m: &Mob, def: &models::ModelDef) -> Mat4 {
 
 /// Bosta hareketlerin saati (sn): her hayvanda kayik
 fn idle_clock(m: &Mob) -> f32 {
-    (get_time() % 3600.0) as f32 + (m.id % 97) as f32 * 1.7
+    (crate::clock::now() % 3600.0) as f32 + (m.id % 97) as f32 * 1.7
 }
 
 /// Cizilecek hayvanlar: kameraya `radius`tan (yatay) yakin, devrilmesi bitmemis

@@ -45,9 +45,16 @@ pub struct ShadowFrame {
     /// [1 / harita boyu, yaricap, ornek sayisi, yari derinlik]
     pub params: Vec4,
     pub texture: miniquad::TextureId,
+    /// Uzak harita bu karede yeniden cizilir (yoksa onceki karedeki durur)
+    far_fresh: bool,
 }
 
 impl ShadowFrame {
+    /// Bu karede cizilecek haritalar
+    pub fn stale(&self) -> impl Iterator<Item = usize> {
+        (if self.far_fresh { 0 } else { 1 })..CASCADES
+    }
+
     /// `i` numarali haritanin matrisi
     pub fn cascade(&self, i: usize) -> Mat4 {
         if i == 0 {
@@ -64,11 +71,35 @@ impl ShadowFrame {
     }
 }
 
+/// Uzak haritanin cizildigi an: genis ve agir oldugu icin iki karede bir
+/// cizilir, aradaki kare ayni matrisle okur
+#[derive(Clone, Copy)]
+struct FarMap {
+    matrix: Mat4,
+    dir: Vec3,
+    camera: Vec3,
+    rel: Vec3,
+    reused: bool,
+}
+
+impl FarMap {
+    /// Bu karede hala kullanilabilir mi: tek kare, kamera ve isik neredeyse yerinde
+    fn holds(&self, dir: Vec3, camera: Vec3) -> bool {
+        !self.reused && camera.distance_squared(self.camera) < 4.0 && dir.dot(self.dir) > 0.99999
+    }
+
+    /// Ayni harita, yeni cizim kokune gore
+    fn matrix_from(&self, rel: Vec3) -> Mat4 {
+        self.matrix * Mat4::from_translation(rel - self.rel)
+    }
+}
+
 pub struct ShadowMap {
     pass: Option<miniquad::RenderPass>,
     depth: Option<miniquad::TextureId>,
     size: u32,
     failed: bool,
+    far: Option<FarMap>,
     /// Golge yokken shader'a baglanan 1x1 beyaz doku
     white: miniquad::TextureId,
 }
@@ -81,6 +112,7 @@ impl ShadowMap {
             depth: None,
             size: 0,
             failed: false,
+            far: None,
             white: ctx.new_texture_from_rgba8(1, 1, &[255; 4]),
         }
     }
@@ -95,12 +127,13 @@ impl ShadowMap {
             unsafe { get_internal_gl() }.quad_context.delete_render_pass(p);
         }
         self.depth = None;
+        self.far = None;
         self.size = 0;
     }
 
     /// Golgesiz kare (butun etkiler kapali)
     pub fn disabled(&self) -> ShadowFrame {
-        ShadowFrame { matrix: Mat4::IDENTITY, near: vec4(1.0, 0.0, 0.0, 1.0), params: vec4(1.0, 1.0, 0.0, SHADOW_DEPTH), texture: self.white }
+        ShadowFrame { matrix: Mat4::IDENTITY, near: vec4(1.0, 0.0, 0.0, 1.0), params: vec4(1.0, 1.0, 0.0, SHADOW_DEPTH), texture: self.white, far_fresh: false }
     }
 
     /// Haritayi (gerekirse) kurar, temizler ve bu karenin matrisini dondurur
@@ -113,14 +146,25 @@ impl ShadowMap {
         let (pass, texture) = (self.pass?, self.depth?);
         let mut gl = unsafe { get_internal_gl() };
         gl.flush();
-        gl.quad_context.begin_pass(
-            Some(pass),
-            miniquad::PassAction::Clear { color: Some((0.0, 0.0, 0.0, 0.0)), depth: Some(1.0), stencil: None },
-        );
+        let kept = self.far.filter(|f| f.holds(dir, camera));
+        gl.quad_context.begin_pass(Some(pass), miniquad::PassAction::Nothing);
+        if kept.is_some() {
+            // miniquad gecis bitince siniri kapatir: acilmazsa temizlik uzak
+            // haritayi da siler ve isik huzmeleri iki karede bir kaybolur
+            unsafe { miniquad::gl::glEnable(miniquad::gl::GL_SCISSOR_TEST) };
+            gl.quad_context.apply_scissor_rect(size as i32, 0, size as i32, size as i32);
+        }
+        gl.quad_context.clear(Some((0.0, 0.0, 0.0, 0.0)), Some(1.0), None);
         gl.quad_context.end_render_pass();
         // Haritalar kameranin cevresinde ortali: kafa cevirmek isigi degistirmez
-        let matrix = light_matrix(dir, camera, rel, radius, size);
-        let close = light_matrix(dir, camera, rel, near_radius, size);
+        let far = match kept {
+            Some(f) => FarMap { reused: true, ..f },
+            None => FarMap { matrix: light_matrix(dir, camera, rel, radius, size), dir, camera, rel, reused: false },
+        };
+        self.far = Some(far);
+        let matrix = far.matrix_from(rel);
+        // Iki haritanin yonu ayni olmali: yakin yer, uzaktakinden hesaplanir
+        let close = light_matrix(far.dir, camera, rel, near_radius, size);
         let k = radius / near_radius;
         let near = vec4(k, close.w_axis.x - matrix.w_axis.x * k, close.w_axis.y - matrix.w_axis.y * k, near_radius);
         Some(ShadowFrame {
@@ -128,6 +172,7 @@ impl ShadowMap {
             near,
             params: vec4(1.0 / size as f32, radius, taps, SHADOW_DEPTH),
             texture,
+            far_fresh: kept.is_none(),
         })
     }
 
@@ -224,6 +269,19 @@ mod tests {
         // 64 blok yana = haritanin kenari
         let right = dir.cross(Vec3::Z).normalize();
         assert!((m.project_point3(c - rel + right * 64.0).x - 1.0).abs() < 0.002);
+    }
+
+    /// Bir kare bekletilen harita, kok degisse de ayni yeri gosterir
+    #[test]
+    fn kept_far_map_points_at_the_same_place() {
+        let dir = vec3(0.4, 0.8, 0.18).normalize();
+        let (camera, rel) = (vec3(100.9, 40.0, -50.1), vec3(100.0, 0.0, -51.0));
+        let far = FarMap { matrix: light_matrix(dir, camera, rel, 128.0, 2560), dir, camera, rel, reused: false };
+        let (world, moved) = (vec3(110.0, 35.0, -60.0), vec3(101.0, 0.0, -50.0));
+        let (a, b) = (far.matrix.project_point3(world - rel), far.matrix_from(moved).project_point3(world - moved));
+        assert!((a - b).length() < 1e-5, "{a} {b}");
+        assert!(far.holds(dir, camera + Vec3::X) && !far.holds(dir, camera + Vec3::X * 9.0));
+        assert!(!far.holds(vec3(0.5, 0.8, 0.18).normalize(), camera) && !FarMap { reused: true, ..far }.holds(dir, camera));
     }
 
     #[test]

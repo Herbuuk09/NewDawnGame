@@ -2,7 +2,7 @@
 //! uretim / firin tarifleri ve yer alti madenleri yuklenir. Davranis eklemek
 //! icin mod bir Rhai betigi de verebilir (bkz. `scripting.rs`).
 //!
-//! Kimlik numaralari: oyunun kendi bloklari 1..31, esyalari 100..139, agac dallari 140..147 arasindadir.
+//! Kimlik numaralari: oyunun kendi bloklari 1..31, esyalari 100..139, agac dallari 140..147 arasindadir, merdiven 149.
 //! Mod bloklarina 32..99, mod esyalarina 150..254 verilir. Bir mod icerigine
 //! ilk kez gorulunce verilen numara `mods/mod_ids.json`'a yazilir; boylece
 //! modlar eklenip cikarilsa da kayitli dunyalardaki bloklar karismaz.
@@ -222,7 +222,7 @@ pub struct Registry {
 }
 
 /// Oyunun kendi bloklari / esyalari (tariflerde bu adlarla anilir)
-pub const VANILLA_NAMES: [(&str, u8); 51] = [
+pub const VANILLA_NAMES: [(&str, u8); 52] = [
     ("grass", GRASS),
     ("stone", STONE),
     ("dirt", DIRT),
@@ -274,6 +274,7 @@ pub const VANILLA_NAMES: [(&str, u8); 51] = [
     ("wooden_hoe", WOODEN_HOE),
     ("stone_hoe", STONE_HOE),
     ("iron_hoe", IRON_HOE),
+    ("ladder", LADDER),
 ];
 
 /// Atlasta yeri olan oyun bloklari (eski sirasi korunur)

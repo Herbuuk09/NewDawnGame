@@ -183,9 +183,13 @@ vec2 map_shadow(vec3 s, vec3 nl, float ndl, float radius, float tile) {
     float found = 0.0;
     float depth = 0.0;
     float search = max(0.3, texel * 2.0) / blocks;
+    // Altin aci sarmali: her adimda ayni donus (piksel basina onlarca sin/cos yerine)
+    const mat2 GOLDEN = mat2(-0.7373688, 0.6754903, -0.6754903, -0.7373688);
+    vec2 start = vec2(cos(turn), sin(turn));
+    vec2 spin = start;
     for (int i = 0; i < 8; i++) {
-        float a = float(i) * 2.39996 + turn;
-        vec2 o = vec2(cos(a), sin(a)) * sqrt((float(i) + 0.5) / 8.0) * search;
+        vec2 o = spin * (sqrt((float(i) + 0.5) / 8.0) * search);
+        spin = GOLDEN * spin;
         float d = texture2D(ShadowMap, vec2((s.x + o.x) * 0.5 + tile, s.y + o.y)).r;
         if (d < s.z + dot(o, slope) - bias) {
             found += 1.0;
@@ -194,12 +198,15 @@ vec2 map_shadow(vec3 s, vec3 nl, float ndl, float radius, float tile) {
     }
     if (found < 0.5) return vec2(1.0, 0.0);
     float gap = max(s.z - depth / found, 0.0) * 2.0 * Shadow.w;
+    // Cevresi butunuyle kapali: asagidaki daha dar ornekleme de kapali bulurdu
+    if (found > 7.5) return vec2(0.0, gap);
     float width = clamp(gap * 0.010, texel * 1.5, max(0.25, texel * 1.5)) / blocks;
     float open = 0.0;
+    spin = start;
     for (int i = 0; i < 24; i++) {
         if (float(i) >= Shadow.z) break;
-        float a = float(i) * 2.39996 + turn;
-        vec2 o = vec2(cos(a), sin(a)) * sqrt((float(i) + 0.5) / Shadow.z) * width;
+        vec2 o = spin * (sqrt((float(i) + 0.5) / Shadow.z) * width);
+        spin = GOLDEN * spin;
         open += step(s.z + dot(o, slope) - bias, texture2D(ShadowMap, vec2((s.x + o.x) * 0.5 + tile, s.y + o.y)).r);
     }
     return vec2(open / Shadow.z, gap);

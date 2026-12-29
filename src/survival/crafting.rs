@@ -106,6 +106,7 @@ pub fn vanilla_recipes() -> Vec<Recipe> {
         Recipe::shaped(&["CCC", "C C", "CCC"], &[('C', COBBLESTONE)], (FURNACE, 1)),
         Recipe::shaped(&["PPP", "P P", "PPP"], &[('P', PLANKS)], (CHEST, 1)),
         Recipe::shaped(&["PP", "PP", "PP"], &[('P', PLANKS)], (DOOR, 3)),
+        Recipe::shaped(&["S S", "SSS", "S S"], &[('S', STICK)], (LADDER, 3)),
         Recipe::shaped(&["PPP", "PPP"], &[('P', PLANKS)], (BED, 1)),
         Recipe::simple(COAL, 9, (COAL_BLOCK, 1)),
         Recipe::simple(COAL_BLOCK, 1, (COAL, 9)),

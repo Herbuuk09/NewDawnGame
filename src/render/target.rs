@@ -71,6 +71,8 @@ pub struct SceneTarget {
     fxaa_failed: bool,
     /// Istenen MSAA ornegi (effective_samples; surucu daha azini verebilir)
     wanted_samples: i32,
+    /// Sahnenin ekrana gore buyuklugu (grafik kalitesi)
+    scale: f32,
     /// Sahnenin okunabilir derinligi (MSAA'da indirilmis kopya)
     depth: Option<miniquad::TextureId>,
     /// Suyun altinda kalan sahnenin derinligi: su cizilmeden once kopyalanir
@@ -109,6 +111,7 @@ impl SceneTarget {
             fxaa: None,
             fxaa_failed: false,
             wanted_samples: 1,
+            scale: 1.0,
             depth: None,
             behind: None,
             post: None,
@@ -169,6 +172,7 @@ impl SceneTarget {
         let samples = effective_samples(aa, scale);
         let samples_changed = samples != self.wanted_samples;
         self.aa = aa;
+        self.scale = scale;
         self.wanted_samples = samples;
         if self.pass.is_some() && self.size == (width, height) && !samples_changed && !hdr_changed {
             return;
@@ -441,7 +445,7 @@ impl SceneTarget {
         self.resolve();
         if self.hdr {
             if let (Some(post), Some(scene)) = (self.post.as_mut(), self.texture.as_ref()) {
-                post.run(scene.raw_miniquad_id(), self.depth, self.size, frame);
+                post.run(scene.raw_miniquad_id(), self.depth, self.size, self.scale, frame);
             }
         }
         let Some(texture) = self.texture() else {

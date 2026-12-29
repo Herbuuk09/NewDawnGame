@@ -265,12 +265,31 @@ fn draw_stars(batch: &mut CubeBatch, camera: Vec3, hour: f32, time: f32) {
 const CLOUD_CELL: f32 = 12.0;
 const CLOUD_THICK: f32 = 5.0;
 const CLOUD_BASE: f32 = 192.0;
-/// Bulutlar bu uzaklikta tamamen soner; ruzgarin hizi (blok / gercek sn)
+/// Bulutlar bu uzaklikta tamamen biter; ruzgarin hizi (blok / gercek sn)
 const CLOUD_REACH: f32 = 600.0;
 const CLOUD_WIND: f32 = 0.9;
 
+/// Hucre bu yogunluktan sonra buluttur
+const CLOUD_FROM: f32 = 0.57;
+
 /// Bulut deseninin (x, z) hucresi dolu mu
 fn cloudy(x: i32, z: i32) -> bool {
+    cloud_density(x, z) > CLOUD_FROM
+}
+
+/// Bulut hucresinin boyu (0 yok, 1 tam). Bulutlar uzakta saydamlasarak degil
+/// kenarlarindan kuculerek biter: saydam yuz derinlige yazildigi icin
+/// arkasindaki suyu ve pusu keser, orada koyu bir leke birakirdi.
+fn cloud_size(density: f32, distance: f32) -> f32 {
+    let far = ((distance / CLOUD_REACH - 0.6) / 0.4).clamp(0.0, 1.0);
+    if far == 0.0 {
+        return (density > CLOUD_FROM) as u8 as f32;
+    }
+    ((density - CLOUD_FROM - 0.45 * far) / 0.06 + 1.0 - far).clamp(0.0, 1.0) * (density > CLOUD_FROM) as u8 as f32
+}
+
+/// Bulut deseninin yogunlugu (0..1)
+fn cloud_density(x: i32, z: i32) -> f32 {
     let corner = |x: i32, z: i32, salt: u32| hash((x as u32).wrapping_mul(374_761_393) ^ (z as u32).wrapping_mul(668_265_263) ^ salt);
     let noise = |size: f32, salt: u32| {
         let (fx, fz) = (x as f32 / size, z as f32 / size);
@@ -281,7 +300,7 @@ fn cloudy(x: i32, z: i32) -> bool {
         let row = |dz: i32| corner(ix, iz + dz, salt) * (1.0 - tx) + corner(ix + 1, iz + dz, salt) * tx;
         row(0) * (1.0 - tz) + row(1) * tz
     };
-    noise(7.0, 11) * 0.62 + noise(2.6, 57) * 0.38 > 0.57
+    noise(7.0, 11) * 0.62 + noise(2.6, 57) * 0.38
 }
 
 /// Bulutun ortasinin yuksekligi: Gunes isini burada kesilir
@@ -359,7 +378,7 @@ impl CloudMap {
     }
 }
 
-/// Bloklu bulutlar: ruzgarla yavasca kayar, uzakta soner. Arazinin ve
+/// Bloklu bulutlar: ruzgarla yavasca kayar, uzakta kuculup biter. Arazinin ve
 /// oyuncularin ardindan cizilir (derinlige gore daglarin arkasinda kalir).
 /// `hours`: dunyanin basindan beri gecen oyun saati.
 pub fn draw_clouds(camera: Vec3, hour: f32, hours: f64) {
@@ -372,27 +391,34 @@ pub fn draw_clouds(camera: Vec3, hour: f32, hours: f64) {
     let (low, high) = (CLOUD_BASE, CLOUD_BASE + CLOUD_THICK);
     let vertex = |p: Vec3, shade: f32| {
         let to = vec2(p.x - camera.x, p.z - camera.z);
-        let far = to.length() / CLOUD_REACH;
         // Aksam Gunes'e bakan taraf turuncu, karsisi mor
         let side = to.normalize_or_zero().dot(vec2(sun.x, sun.z).normalize_or_zero()) * 0.5 + 0.5;
         let c = base.lerp(vec3(0.42, 0.36, 0.52).lerp(vec3(1.0, 0.62, 0.40), side), dusk * 0.75) * shade;
         // Gunes bulutun arkasindan ancak belli belirsiz secilir
-        let a = 0.965 * (1.0 - ((far - 0.65) / 0.35).clamp(0.0, 1.0));
-        macroquad::models::Vertex::new2(p, vec2(0.0, 0.0), Color::new(c.x, c.y, c.z, a))
+        macroquad::models::Vertex::new2(p, vec2(0.0, 0.0), Color::new(c.x, c.y, c.z, 0.965))
     };
     let reach = (CLOUD_REACH / CLOUD_CELL).ceil() as i32;
     let (cx, cz) = (((camera.x - slide) / CLOUD_CELL).floor() as i32, (camera.z / CLOUD_CELL).floor() as i32);
-    let mut cells: Vec<(i32, i32)> = (-reach..=reach)
+    let size_at = |x: i32, z: i32| {
+        let middle = vec2((x as f32 + 0.5) * CLOUD_CELL + slide - camera.x, (z as f32 + 0.5) * CLOUD_CELL - camera.z);
+        cloud_size(cloud_density(x - shift, z), middle.length())
+    };
+    let mut cells: Vec<(i32, i32, f32)> = (-reach..=reach)
         .flat_map(|dz| (-reach..=reach).map(move |dx| (dx, dz)))
-        .filter(|&(dx, dz)| dx * dx + dz * dz <= reach * reach && cloudy(cx + dx - shift, cz + dz))
+        .filter(|&(dx, dz)| dx * dx + dz * dz <= reach * reach)
+        .map(|(dx, dz)| (dx, dz, size_at(cx + dx, cz + dz)))
+        .filter(|c| c.2 > 0.0)
         .collect();
     // Yakindan uzaga: saydam yuzler ust uste binmesin
-    cells.sort_by_key(|&(dx, dz)| dx * dx + dz * dz);
+    cells.sort_by_key(|&(dx, dz, _)| dx * dx + dz * dz);
     let mut batch = CubeBatch::new();
-    for (dx, dz) in cells {
+    for (dx, dz, size) in cells {
         let (x, z) = (cx + dx, cz + dz);
-        let (x0, z0) = (x as f32 * CLOUD_CELL + slide, z as f32 * CLOUD_CELL);
-        let (x1, z1) = (x0 + CLOUD_CELL, z0 + CLOUD_CELL);
+        let gap = CLOUD_CELL * (1.0 - size) * 0.5;
+        let (x0, z0) = (x as f32 * CLOUD_CELL + slide + gap, z as f32 * CLOUD_CELL + gap);
+        let (x1, z1) = (x0 + CLOUD_CELL * size, z0 + CLOUD_CELL * size);
+        let thin = CLOUD_THICK * (1.0 - size) * 0.5;
+        let (low, high) = (low + thin, high - thin);
         let mut quad = |p: [Vec3; 4], shade: f32| {
             let v = p.map(|p| vertex(p, shade));
             batch.tri(None, [v[0], v[1], v[2]]);
@@ -404,7 +430,7 @@ pub fn draw_clouds(camera: Vec3, hour: f32, hours: f64) {
         } else if camera.y < low {
             quad([vec3(x0, low, z0), vec3(x1, low, z0), vec3(x1, low, z1), vec3(x0, low, z1)], 0.84);
         }
-        let open = |ox: i32, oz: i32| !cloudy(x + ox - shift, z + oz);
+        let open = |ox: i32, oz: i32| size < 1.0 || size_at(x + ox, z + oz) < 1.0;
         for (px, seen) in [(x0, camera.x < x0 && open(-1, 0)), (x1, camera.x > x1 && open(1, 0))] {
             if seen {
                 quad([vec3(px, low, z0), vec3(px, low, z1), vec3(px, high, z1), vec3(px, high, z0)], 0.93);

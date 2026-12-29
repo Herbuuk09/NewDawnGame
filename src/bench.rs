@@ -9,6 +9,7 @@
 //! olcum boyunca acik kalir (FPS sayilari o zaman `world` ile karsilastirilamaz).
 //! `--bench-survival`: yaratici mod kapali (can cubugu gorunur), hasar alinmaz.
 //! `--bench-mobs sayi:yaricap`: oyuncunun cevresine canli dagitir.
+//! `--width 1920 --height 1080`: pencere boyu (varsayilan 1280x720).
 //! `--bench-max`: en agir ayarlar tek bayrakla (bkz. paths::BenchArgs::max).
 pub use crate::paths::BenchShot;
 use crate::paths::BenchArgs;
@@ -43,7 +44,7 @@ pub struct Bench {
     sections: [f64; SECTIONS.len()],
     frame_cpu: f64,
     cpu_frames: u32,
-    shot_taken: bool,
+    shots_taken: u8,
     /// --bench-mobs verilmedi
     wild: bool,
     /// --bench-shot outline: test blogu dunyaya kondu mu
@@ -94,7 +95,7 @@ impl Bench {
             sections: [0.0; SECTIONS.len()],
             frame_cpu: 0.0,
             cpu_frames: 0,
-            shot_taken: false,
+            shots_taken: 0,
             outline_ready: false,
             water_site: None,
             water_ready: false,
@@ -205,6 +206,9 @@ impl Bench {
         if matches!(self.args.shot, BenchShot::Poses(_)) {
             return (vec3(spawn.x, 90.0, spawn.z), 0.0, 0.0);
         }
+        if self.args.shot == BenchShot::Clouds {
+            return (vec3(spawn.x, 240.0, spawn.z), 0.33, -0.3);
+        }
         let t = self.elapsed();
         let pos = vec3(spawn.x + t * FLY_SPEED, FLY_HEIGHT, spawn.z + t * FLY_SPEED * 0.35);
         let yaw = 0.33 + (t * 0.4).sin() * 1.0;
@@ -225,9 +229,11 @@ impl Bench {
 
     pub fn maybe_screenshot(&mut self) {
         let at = self.args.shot_at.unwrap_or(4.0);
-        if !self.shot_taken && self.elapsed() >= at {
-            self.shot_taken = true;
-            let path = self.args.out.with_extension("png");
+        // Art arda iki kare (o.png, o.2.png): kareden kareye titreyen bir etki
+        // tek goruntude belli olmaz
+        if self.shots_taken < 2 && self.elapsed() >= at {
+            self.shots_taken += 1;
+            let path = self.args.out.with_extension(if self.shots_taken == 1 { "png" } else { "2.png" });
             get_screen_data().export_png(&path.to_string_lossy());
         }
     }
@@ -277,7 +283,7 @@ impl Bench {
         let (over33, over16) = (slow(33.3), slow(16.7));
         let text = format!(
             "gpu={}\n\
-             ayar=gorus {} lod {} kalite {} 1280x720 vsync kapali\n\
+             ayar=gorus {} lod {} kalite {} {}x{} vsync kapali\n\
              sure_sn={:.1}\n\
              kare={} (tumu {})\n\
              fps_ort={:.1}\n\
@@ -303,6 +309,8 @@ impl Bench {
             self.args.view,
             self.args.lod,
             self.args.quality,
+            screen_width(),
+            screen_height(),
             self.elapsed(),
             n,
             n_all,

@@ -41,7 +41,7 @@ pub(super) fn draw_item(m: Mat4, id: u8, textures: &HashMap<(u8, u8), Texture2D>
 /// Modelin (sap +Y, agiz +X) eldeki yeri: sap +Z'ye, agiz -Y'ye gelir;
 /// tutulan yer ortaya kayar
 fn item_place(id: u8) -> Mat4 {
-    use crate::blocks::{COAL, IRON_INGOT, SEEDS, STICK, WHEAT};
+    use crate::blocks::{COAL, IRON_INGOT, LADDER, SEEDS, STICK, WHEAT};
     // (boy, tutulan yerin modeldeki yuksekligi)
     let (size, grip) = match grip_of(id) {
         Grip::Torch => (0.80, -0.22),
@@ -50,6 +50,7 @@ fn item_place(id: u8) -> Mat4 {
         Grip::Food => (0.62, -0.26),
         _ => match id {
             WHEAT => (0.85, -0.12),
+            LADDER => (0.72, -0.25),
             IRON_INGOT => (0.50, -0.10),
             COAL | SEEDS => (0.45, -0.22),
             _ => (0.50, -0.30),
@@ -91,7 +92,7 @@ pub fn add_item_flame(batch: &mut CubeBatch, m: &Mat4, id: u8, level: usize) {
     let Some((model, _)) = crate::item_models::find(id) else {
         return;
     };
-    let time = (get_time() % 3600.0) as f32;
+    let time = (crate::clock::now() % 3600.0) as f32;
     let sway = |c: Vec3| {
         let h = ((c.y - 0.20) / 0.30).clamp(0.0, 1.0);
         let bend = vec3((time * 6.3 + h * 4.0).sin(), 0.0, (time * 5.1 + h * 3.0 + 1.0).sin()) * 0.028 * h * h;

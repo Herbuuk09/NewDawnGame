@@ -136,7 +136,7 @@ pub fn tool_kind_for(block: u8) -> Option<ToolKind> {
     use ToolKind::*;
     match block {
         STONE | COBBLESTONE | COAL_ORE | COAL_BLOCK | FURNACE | IRON_ORE => Some(Pickaxe),
-        WOOD | PLANKS | BED | CRAFTING_TABLE | CHEST | DOOR | DOOR_TOP | DOOR_OPEN | DOOR_TOP_OPEN => Some(Axe),
+        WOOD | PLANKS | BED | CRAFTING_TABLE | CHEST | DOOR | DOOR_TOP | DOOR_OPEN | DOOR_TOP_OPEN | LADDER => Some(Axe),
         _ if is_branch(block) => Some(Axe),
         GRASS | DIRT | SAND | SNOW | FARMLAND => Some(Shovel),
         _ => crate::mods::block_def(block).is_some_and(|b| b.needs_pickaxe).then_some(Pickaxe),
@@ -196,6 +196,7 @@ fn hand_time(id: u8) -> f32 {
         _ if is_branch(id) => 0.5,
         SNOW | GLASS => 0.5,
         TORCH => 0.05,
+        LADDER => 0.6,
         _ if is_plant(id) => 0.05,
         GRASS | DIRT | SAND | FARMLAND => 0.75,
         BED => 0.8,
@@ -316,7 +317,7 @@ pub fn fuel_time(id: u8) -> Option<f32> {
         COAL => Some(40.0),
         COAL_BLOCK => Some(400.0),
         WOOD | PLANKS => Some(7.5),
-        WOODEN_PICKAXE | WOODEN_AXE | WOODEN_SHOVEL | WOODEN_HOE | DOOR => Some(5.0),
+        WOODEN_PICKAXE | WOODEN_AXE | WOODEN_SHOVEL | WOODEN_HOE | DOOR | LADDER => Some(5.0),
         CRAFTING_TABLE | CHEST => Some(7.5),
         STICK => Some(2.5),
         _ => crate::mods::block_def(id)
@@ -657,7 +658,7 @@ mod tests {
     #[test]
     fn known_item_matches_old_definition() {
         let old = |id: u8| {
-            matches!(id, 1..=8 | 11..=21) || is_tool_or_item(id) || crate::mods::is_mod_block(id)
+            matches!(id, 1..=8 | 11..=21 | LADDER) || is_tool_or_item(id) || crate::mods::is_mod_block(id)
         };
         for id in 0..=255u8 {
             assert_eq!(known_item(id), old(id), "id {id}");

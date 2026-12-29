@@ -232,7 +232,7 @@ fn lod_parts(
         if let Some(blocks) = blocks {
             if (0..16).contains(&x) && (0..16).contains(&z) {
                 let mut top_y = scan_top;
-                let skipped = |b: u8| matches!(b, AIR | WOOD | LEAVES) || is_plant(b) || is_branch(b);
+                let skipped = |b: u8| matches!(b, AIR | WOOD | LEAVES | LADDER) || is_plant(b) || is_branch(b);
                 while top_y > 0 && skipped(blocks[idx(x, top_y, z)]) {
                     top_y -= 1;
                 }
@@ -370,7 +370,7 @@ fn lod_parts(
 /// Bolgenin butun chunk'lari (64 ya da buyuk bolgede 1024) tek geometri olarak. Ust yuzeyler ve duvarlar bolge
 /// genelinde birlestirilir: chunk sinirlari mesh'te iz birakmaz (bir okyanus
 /// 16 blokluk karelere bolunmez).
-pub(super) fn build_region(job: &RegionJob) -> (PackedGeometry, i32) {
+pub(super) fn build_region(job: &RegionJob) -> (PackedGeometry, (i32, Vec<TileBounds>)) {
     let step = LOD_STEPS[(job.lod as usize).clamp(1, MAX_LOD as usize)];
     let n = 16 / step;
     let span = region_span(job.rk);
@@ -396,6 +396,8 @@ pub(super) fn build_region(job: &RegionJob) -> (PackedGeometry, i32) {
             builders.entry(key).or_insert_with(MeshBuilder::new).append(b);
         }
     }
+    // emit_tops tuketir: kareler icin bir kopyasi
+    let surface = tops.clone();
     let mut water = MeshBuilder::new();
     emit_walls(walls, &mut builders);
     let origin = (job.rk.0 * span * 16, job.rk.1 * span * 16);
@@ -406,6 +408,11 @@ pub(super) fn build_region(job: &RegionJob) -> (PackedGeometry, i32) {
         opaque: finish_builders(builders, false),
         water: water_mesh(water),
     });
+    let local = geometry.vertices.iter().map(|v| {
+        let p = v.decode_pos(geometry.origin);
+        [p[0] - origin.0 as f32, p[1], p[2] - origin.1 as f32]
+    });
+    let tiles = region_tiles(&surface, size, (span * 16) as f32, local);
     // Gorunurluk kutusu icin en yuksek nokta (mesh'in kendisinden, ucuz ve kesin)
     let max_y = geometry
         .vertices
@@ -413,7 +420,7 @@ pub(super) fn build_region(job: &RegionJob) -> (PackedGeometry, i32) {
         .map(|v| v.decode_pos(geometry.origin)[1])
         .fold(0.0f32, f32::max)
         .ceil() as i32;
-    (geometry, max_y)
+    (geometry, (max_y, tiles))
 }
 
 #[cfg(test)]
@@ -487,7 +494,7 @@ mod tests {
             leaf_quality: 1,
             modified: vec![((8, 0), rle_encode(&blocks))],
         };
-        let (geom, max_y) = build_region(&job);
+        let (geom, (max_y, _)) = build_region(&job);
         assert!(!geom.is_empty());
         assert_eq!(geom.opaque.len(), 1, "bolge tek opak aralik olmali");
         assert!(max_y >= CH - 1, "degistirilmis chunk'taki direk bolge mesh'inde olmali");
@@ -499,7 +506,7 @@ mod tests {
             blocks[idx(8, y, 8)] = PLANKS;
         }
         let big = RegionJob { rk: (0, 0, 1), lod: MAX_LOD, modified: vec![((8, 0), rle_encode(&blocks))], ..job };
-        let (geom, max_y) = build_region(&big);
+        let (geom, (max_y, _)) = build_region(&big);
         assert!(!geom.is_empty());
         assert!(max_y >= CH - 1, "buyuk bolge degistirilmis chunk'i da cizer");
         assert!(geom.vertices.iter().all(|v| v.tex()[0] > 0 && v.tex()[0] < 255 && v.tex()[1] > 0 && v.tex()[1] < 255));

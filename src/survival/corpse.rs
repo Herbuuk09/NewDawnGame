@@ -29,6 +29,8 @@ pub struct Corpse {
     /// Yigilan govde (bkz. `go_limp`) ve olum anindaki ayak yeri, durus, hiz
     pub doll: Option<Ragdoll>,
     pub start: Option<(Vec3, Pose, Vec3)>,
+    /// Suyun altinda mi (kemikler yosun tutar)
+    under_water: bool,
 }
 
 impl Corpse {
@@ -37,7 +39,7 @@ impl Corpse {
     pub fn new(pos: Vec3, yaw: f32, name: &str, skin: SkinData, stacks: Vec<Stack>) -> (Corpse, Vec<Stack>) {
         let mut chest = Chest::sized(CORPSE_SLOT_COUNT);
         let rest = stacks.into_iter().filter_map(|s| chest.insert(s)).collect();
-        let corpse = Corpse { id: new_corpse_id(), pos, yaw, name: name.to_string(), skin, age: 0.0, chest, fall_speed: 0.0, doll: None, start: None };
+        let corpse = Corpse { id: new_corpse_id(), pos, yaw, name: name.to_string(), skin, age: 0.0, chest, fall_speed: 0.0, doll: None, start: None, under_water: false };
         (corpse, rest)
     }
 
@@ -53,6 +55,7 @@ impl Corpse {
             fall_speed: 0.0,
             doll: None,
             start: None,
+            under_water: false,
         }
     }
 
@@ -70,6 +73,17 @@ impl Corpse {
 
     pub fn is_skeleton(&self) -> bool {
         self.age >= CORPSE_SKELETON_SECS
+    }
+
+    /// Su altindaki iskeletin yosunu (0 yok, 1 kapli): yok olana dek artar.
+    /// Yasindan hesaplanir, kayda ve aga yazilmaz.
+    pub fn moss(&self) -> f32 {
+        if !self.under_water {
+            return 0.0;
+        }
+        // Tozlasmaya baslarken tamam
+        let secs = CORPSE_GONE_SECS - CORPSE_SKELETON_SECS - CRUMBLE_SECS;
+        ((self.age - CORPSE_SKELETON_SECS) / secs).clamp(0.0, 1.0)
     }
 
     /// Tozlasma (0 saglam, 1 dagildi)
@@ -122,6 +136,7 @@ impl Corpse {
         if !world.chunks.contains_key(&(c.0.div_euclid(16), c.2.div_euclid(16))) {
             return;
         }
+        self.under_water = world.get(c.0, c.1, c.2) == crate::WATER;
         if let Some(d) = &mut self.doll {
             // Acilma ve nisan yeri govdeyi izler
             d.tick(world, dt);
@@ -233,6 +248,28 @@ mod tests {
         let (mut far, _) = Corpse::new(vec3(900.0, 50.0, 900.0), 0.0, "Ali", SkinData::default(), vec![]);
         run(&mut far, &world);
         assert_eq!(far.pos.y, 50.0);
+    }
+
+    /// Yalnizca su altindaki iskelet yosunlanir, zamanla artar
+    #[test]
+    fn bones_grow_moss_only_under_water() {
+        let mut world = World::new(3);
+        let data = crate::world::gen_chunk_data(0, 0, 3.into());
+        world.accept_generated(0, 0, data.blocks);
+        for (x, above) in [(4, crate::WATER), (10, crate::AIR)] {
+            for y in 0..200 {
+                world.set(x, y, 4, if y <= 20 { STONE } else if y <= 24 { above } else { crate::AIR });
+            }
+        }
+        let moss = |x: f32, days: f32| {
+            let (mut c, _) = Corpse::new(vec3(x, 20.6, 4.0), 0.0, "Ali", SkinData::default(), vec![]);
+            c.age = CORPSE_SKELETON_SECS * days;
+            c.tick(&world, 0.02);
+            c.moss()
+        };
+        assert!(moss(4.0, 0.9) == 0.0 && moss(4.0, 1.25) > 0.2 && moss(4.0, 1.75) > moss(4.0, 1.25));
+        assert_eq!(moss(4.0, 2.0), 1.0);
+        assert_eq!(moss(10.0, 1.75), 0.0, "karada yosun olmaz");
     }
 
     #[test]

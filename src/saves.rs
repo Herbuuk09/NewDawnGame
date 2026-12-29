@@ -11,7 +11,7 @@
 //! uretilen haliyle birebir ayni olan chunk'lar zaten seed'den yeniden olusur.
 use crate::daytime;
 use crate::mobs::ANIMALS_FILE;
-use crate::survival::{Furnace, INVENTORY_LAYOUT, MAX_FOOD, MAX_HEALTH};
+use crate::survival::{Furnace, INVENTORY_LAYOUT, MAX_ENERGY, MAX_FOOD, MAX_HEALTH};
 use crate::world::{gen_chunk_data, rle_decode_chunk, rle_encode, Terrain, World, GEN_VOLUME};
 use macroquad::prelude::Vec3;
 use serde::{Deserialize, Serialize};
@@ -141,6 +141,9 @@ struct PlayerSave {
     /// Tokluk (0..MAX_FOOD); yoksa (eski kayit) tam
     #[serde(default)]
     hunger: Option<i32>,
+    /// Enerji (0..MAX_ENERGY); yoksa (eski kayit) tam
+    #[serde(default)]
+    energy: Option<f32>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -238,6 +241,8 @@ pub struct PlayerState {
     pub selected: usize,
     /// Tokluk (0..MAX_FOOD)
     pub hunger: i32,
+    /// Enerji (0..MAX_ENERGY)
+    pub energy: f32,
 }
 
 /// load_world sonucu
@@ -272,6 +277,7 @@ fn normalize_meta(meta: &mut SaveMeta) {
                 flying: meta.flying,
                 selected: 0,
                 hunger: None,
+                energy: None,
             });
         }
         meta.meta_version = META_VERSION;
@@ -316,6 +322,7 @@ fn player_from_save(p: &PlayerSave, god_mode: bool) -> PlayerState {
         // Duzen 2: sag grup 8. yuvadan basliyordu (bkz. Inventory::from_saved)
         selected: (p.selected + if p.inventory_layout == 2 && p.selected >= 8 { 2 } else { 0 }).min(crate::survival::HOTBAR_SLOTS - 1),
         hunger: p.hunger.unwrap_or(MAX_FOOD).clamp(0, MAX_FOOD),
+        energy: p.energy.unwrap_or(MAX_ENERGY as f32).clamp(0.0, MAX_ENERGY as f32),
     }
 }
 
@@ -331,6 +338,7 @@ fn save_from_player(p: &PlayerState, god_mode: bool) -> PlayerSave {
         flying: god_mode && p.flying,
         selected: p.selected,
         hunger: Some(p.hunger),
+        energy: Some(p.energy),
     }
 }
 
@@ -1227,6 +1235,7 @@ mod tests {
             flying,
             selected: 4,
             hunger: 7,
+            energy: 0.0,
         }
     }
 
@@ -1410,6 +1419,16 @@ mod tests {
         assert_eq!(player_from_save(&bad, false).hunger, MAX_FOOD);
         let bad: PlayerSave = serde_json::from_str(r#"{"hunger":-5}"#).unwrap();
         assert_eq!(player_from_save(&bad, false).hunger, 0);
+    }
+
+    /// Cikip girmek enerjiyi doldurmaz; alani olmayan eski kayit tam acilir
+    #[test]
+    fn energy_survives_leaving_the_world() {
+        let info = SaveInfo { name: "enerji".to_string(), ..Default::default() };
+        let meta = reread(&build_meta(&World::new(3), Vec3::ZERO, &sample_player(false), "ali", &info, flags(false), None));
+        assert_eq!(player_from_save(&meta.players["ali"], false).energy, 0.0);
+        let read = |json: &str| player_from_save(&serde_json::from_str(json).unwrap(), false).energy;
+        assert_eq!([read("{}"), read(r#"{"energy":99}"#), read(r#"{"energy":-5}"#)], [MAX_ENERGY as f32, MAX_ENERGY as f32, 0.0]);
     }
 
     #[test]

@@ -59,6 +59,9 @@ pub const BRANCH: u8 = 140;
 /// Blok degil, yalniz doku: yaprak bloklarinin yuzundeki sapli yapraklar.
 /// Alti yuzu alti ayri demet (bkz. world::trees::sprigs)
 pub const LEAF_SPRIG: u8 = 148;
+/// Duvara dayali el merdiveni: icinden gecilir, tirmanilir. Yonu mesalenin
+/// duvar yonleridir (bkz. world::torch_wall)
+pub const LADDER: u8 = 149;
 
 // ---- Esyalar (100 ve ustu): envanterde durur ama yere konamaz
 pub const COAL: u8 = 100;
@@ -143,7 +146,7 @@ pub fn door_toggled(b: u8) -> u8 {
 }
 
 /// Yaratici modu paletindeki bloklar / esyalar
-pub const HOTBAR: [u8; 40] = [
+pub const HOTBAR: [u8; 41] = [
     GRASS,
     DIRT,
     STONE,
@@ -163,6 +166,7 @@ pub const HOTBAR: [u8; 40] = [
     GLASS,
     TORCH,
     DOOR,
+    LADDER,
     COAL,
     STICK,
     IRON_INGOT,
@@ -203,7 +207,7 @@ pub fn face_color(b: u8, ny: i32, var: f32, shade: f32) -> Color {
         _ if is_branch(b) => (0.45, 0.32, 0.18),
         LEAVES => (0.20, 0.48, 0.16),
         SNOW => (0.95, 0.96, 0.98),
-        PLANKS => (0.80, 0.60, 0.30),
+        PLANKS | LADDER => (0.80, 0.60, 0.30),
         COAL_ORE => (0.42, 0.42, 0.44),
         COAL_BLOCK => (0.13, 0.13, 0.14),
         FURNACE => (0.46, 0.46, 0.48),
@@ -260,6 +264,7 @@ pub fn block_name(b: u8) -> &'static str {
         CHEST => "Sandık",
         GLASS => "Cam",
         TORCH => "Meşale",
+        LADDER => "Merdiven",
         DOOR | DOOR_TOP | DOOR_OPEN | DOOR_TOP_OPEN => "Kapı",
         SHORT_GRASS => "Kısa Ot",
         TALL_GRASS => "Uzun Ot",

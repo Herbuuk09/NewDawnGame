@@ -22,7 +22,7 @@ fn shadow_size(world: &World, feet: Vec3) -> f32 {
 fn draw_corpses(corpses: &[Corpse], camera: Vec3, tint: &dyn Fn(Vec3) -> Color) {
     for c in corpses.iter().filter(|c| (c.pos - camera).length() < 96.0) {
         crate::character::set_light_tint(tint(c.pos + vec3(0.0, 0.5, 0.0)));
-        crate::character::draw_corpse(c.pos, c.yaw, c.fallen(), c.is_skeleton(), c.crumble(), &look_from_skin(&c.skin), c.doll.as_ref());
+        crate::character::draw_corpse(c.pos, c.yaw, c.fallen(), c.is_skeleton().then(|| (c.crumble(), c.moss())), &look_from_skin(&c.skin), c.doll.as_ref());
     }
 }
 
@@ -46,6 +46,7 @@ fn own_pose(g: &Game, held: Option<u8>) -> Pose {
         axe: g.player_anim.axe,
         crouch: g.player.crouching,
         crawl: g.player_anim.crawl(),
+        climb: g.player_anim.climb(),
         air: g.player_anim.air,
         time: g.player_anim.time,
         held,
@@ -70,7 +71,7 @@ fn draw_entity_shadows(
 ) {
     // Yerden yukseldikce oyuncunun golgesi kuculur, sonunda kaybolur
     let own_shadow = shadow_size(&g.world, g.player.render_pos());
-    for cascade in 0..crate::render::CASCADES {
+    for cascade in frame.stale() {
         set_camera(&crate::render::ShadowCamera(frame.cascade(cascade), frame.viewport(cascade)));
         unsafe {
             let gl = get_internal_gl().quad_gl;
@@ -97,7 +98,7 @@ fn draw_entity_shadows(
         draw_corpses(&g.world.corpses, camera_position, &|_| WHITE);
         g.mobs.draw_shadows(camera_position, frame.cascade(cascade), rel);
         g.falling.draw(&gfx.textures.blocks, |_| WHITE);
-        g.dropped.draw(&gfx.textures.blocks, camera_position, get_time() as f32, &|_| WHITE);
+        g.dropped.draw(&gfx.textures.blocks, camera_position, crate::clock::now() as f32, &|_| WHITE);
         unsafe {
             get_internal_gl().quad_gl.pop_model_matrix();
         }
@@ -252,6 +253,9 @@ impl App {
         // Kamera ve model / el kararlari `aim` asamasinda (camera_setup) hesaplandi
         let view = f.camera;
         let camera_position = view.position;
+        // Dondurulunca kamera gezer ama neyin cizilecegi kilitli kalir
+        let locked = g.freeze.map(|z| z.seen);
+        let seen_from = locked.map_or(camera_position, |s| s.camera);
         let (target_w, target_h) = gfx.scene_target.size();
         // Cizim koku: kameraya yakin tam sayi nokta. Her sey bu koke gore
         // (kucuk sayilarla) cizilir; mutlak koordinatlar 100 bin / milyona
@@ -268,7 +272,7 @@ impl App {
             // Yatay gorus + dikey fark: dunyanin tepesinden (y 511) asagidaki
             // araziye ya da yerden yuksek yapilara bakinca da kesilmesin
             z_far: {
-                let horizontal = ((f.radius + 2) as f32 * 16.0 * 1.5).max(512.0);
+                let horizontal = ((f.radius + 2) as f32 * 16.0 * 1.5).max(512.0) + camera_position.distance(seen_from);
                 let vertical = camera_position.y.abs().max(crate::CH as f32 - camera_position.y) + 16.0;
                 (horizontal * horizontal + vertical * vertical).sqrt()
             },
@@ -296,13 +300,15 @@ impl App {
         let map_used = s.shadows > 0 || s.volumetric || s.subsurface || voxel_light || s.ray_tracing;
         let needs_map = sun_ok && sky.strength > 0.0 && map_used;
         // Yeni gelen mesh'ler GPU'ya bir kez yuklenir, sonra her karede sadece cizilir
-        g.world.upload_pending();
-        let map = needs_map.then(|| gfx.shadow_map.begin(s.shadows, sky.dir, camera_position, rel)).flatten();
+        if locked.is_none() {
+            g.world.upload_pending();
+        }
+        let map = needs_map.then(|| gfx.shadow_map.begin(s.shadows, sky.dir, seen_from, rel)).flatten();
         if !map_used {
             gfx.shadow_map.release();
         }
         let voxels = if voxel_light || s.ray_tracing {
-            Some(gfx.voxels.update(&g.world, &gfx.textures.atlas, camera_position, rel))
+            Some(gfx.voxels.update(&g.world, &gfx.textures.atlas, seen_from, rel))
         } else {
             gfx.voxels.release();
             None
@@ -312,7 +318,7 @@ impl App {
         let pose = own_pose(g, f.held);
         if let (Some(frame), Some(pass)) = (map, gfx.shadow_map.pass()) {
             draw_chunk_shadows(&g.world, &gfx.chunk_renderer, &gfx.textures.atlas, pass, &frame, rel);
-            draw_entity_shadows(g, gfx, &self.net, &pose, (frame, pass), camera_position, rel);
+            draw_entity_shadows(g, gfx, &self.net, &pose, (frame, pass), seen_from, rel);
         }
         let open = (sky::smooth_light(&g.world, camera_position).0 / 3.0).min(1.0);
         gfx.sky_open += (open - gfx.sky_open) * (1.0 - (-f.dt * 4.0).exp());
@@ -334,10 +340,10 @@ impl App {
             tones,
             water: Vec4::ZERO,
             sunlit: map.is_some(),
-            fog: sky::fog(g.world.time_of_day, get_time() as f32, camera_position.y, gfx.fog_ground),
+            fog: sky::fog(g.world.time_of_day, crate::clock::now() as f32, camera_position.y, gfx.fog_ground),
             dt: f.dt,
             flames: if s.glow {
-                sky::visible_flames(&g.world, &mut gfx.flame_fade, camera_position, f.front, rel, get_time() as f32, f.dt)
+                sky::visible_flames(&g.world, &mut gfx.flame_fade, camera_position, f.front, rel, crate::clock::now() as f32, f.dt)
             } else {
                 Vec::new()
             },
@@ -351,11 +357,11 @@ impl App {
         }
         gfx.scene_target.bind();
         clear_background(daytime::sky_color(g.world.time_of_day));
-        sky::draw_sky_bodies(camera_position, g.world.time_of_day, get_time() as f32, s.atmospheric_scattering);
+        sky::draw_sky_bodies(camera_position, g.world.time_of_day, crate::clock::now() as f32, s.atmospheric_scattering);
         // Isik: gokyuzu isigi gun isigiyla (gece ay isigi kadar), mesale rengi
         let day = daytime::daylight(g.world.time_of_day);
         let warm = t.light_warm;
-        let time = get_time() as f32;
+        let time = crate::clock::now() as f32;
         let held = held_torches(g, &self.net, f.held, camera_position, time);
         let scene_light = crate::render::SceneLight {
             held,
@@ -398,18 +404,21 @@ impl App {
         }
         gfx.under_water = under.is_some() && s.water_quality > 0;
         let occlusion_started = Instant::now();
-        gfx.occlusion.update(
-            self.settings.occlusion_culling,
-            &g.world,
-            camera_position,
-            f.chunk,
-            f.radius,
-            f.dt,
-        );
+        if locked.is_none() {
+            gfx.occlusion.update(
+                self.settings.occlusion_culling,
+                &g.world,
+                camera_position,
+                f.chunk,
+                f.radius,
+                f.dt,
+            );
+        }
         if let Some(b) = self.bench.as_mut() {
             b.add(bench::S_OCCLUSION, occlusion_started);
         }
         gfx.view_proj = camera.matrix();
+        let chosen = locked.map_or(gfx.view_proj, |s| s.view_proj);
         let draw_started = Instant::now();
         let (stats, water) = draw_chunks(
             &g.world,
@@ -417,9 +426,9 @@ impl App {
             &gfx.textures.atlas,
             gfx.scene_target.pass(),
             gfx.scene_target.size(),
-            gfx.view_proj,
-            (render_camera.matrix(), rel),
-            camera_position,
+            chosen,
+            (render_camera.matrix(), rel, camera_position - rel),
+            seen_from,
             f.chunk,
             f.radius,
             Culling {
@@ -434,7 +443,7 @@ impl App {
         );
         gfx.render_stats = stats;
         // Mesale ve kapilar (ince geometri: ayri cizilir)
-        sky::draw_special_blocks(&g.world, &gfx.textures.blocks, camera_position, &scene_light);
+        sky::draw_special_blocks(&g.world, &gfx.textures.blocks, seen_from, &scene_light);
         if let Some(b) = self.bench.as_mut() {
             b.add(bench::S_DRAW, draw_started);
         }
@@ -451,6 +460,7 @@ impl App {
         // comelme / kol vurusu / eldeki esya agdan; kendi gorunumleriyle.
         // Olu oyuncu cizilmez.
         for r in self.net.remotes.values_mut().filter(|r| r.visible()) {
+            r.avatar.set_climbing(crate::world::on_ladder(&g.world, r.avatar.pos));
             r.avatar.tick(f.dt, &|p| crate::world::floor_near(&g.world, p));
             crate::character::set_light_tint(sky::tint_at(&g.world, &scene_light, r.avatar.pos + vec3(0.0, 1.2, 0.0)));
             let hand = draw_character(r.avatar.pos, &r.avatar.pose(), &r.look, 1.0);
@@ -466,14 +476,14 @@ impl App {
         }
         // Hayvanlar (inek, koyun): tek model tamponu, uzaktakiler cizilmez
         let tint = |p: Vec3| sky::tint_at(&g.world, &scene_light, p);
-        draw_corpses(&g.world.corpses, camera_position, &tint);
+        draw_corpses(&g.world.corpses, seen_from, &tint);
         let mobs_started = Instant::now();
-        g.mobs.draw(camera_position, gfx.view_proj, Vec3::ZERO, &tint);
+        g.mobs.draw(seen_from, chosen, Vec3::ZERO, &tint);
         if let Some(b) = self.bench.as_mut() {
             b.add(bench::S_MOB_DRAW, mobs_started);
         }
         g.falling.draw(&gfx.textures.blocks, tint);
-        g.dropped.draw(&gfx.textures.blocks, camera_position, get_time() as f32, &tint);
+        g.dropped.draw(&gfx.textures.blocks, seen_from, crate::clock::now() as f32, &tint);
         sky::draw_clouds(camera_position, g.world.time_of_day, hours);
         crate::character::clear_light_tint();
         g.particles.draw();

@@ -137,6 +137,8 @@ pub struct Animator {
     stood: Vec2,
     /// Yere yatma ilerlemesi (0 ayakta, 1 surunuyor; bkz. `crawl_to`)
     crawl: f32,
+    /// Merdivene tutunma (0..1; bkz. `climb_to`)
+    climb: f32,
 }
 
 /// Yere yatma / kalkma suresi (sn)
@@ -379,6 +381,17 @@ impl Animator {
         self.crawl = (self.crawl + if down { step } else { -step }).clamp(0.0, 1.0);
     }
 
+    /// Merdivene tutunur ya da birakir; her karede bir kez
+    pub fn climb_to(&mut self, on: bool, dt: f32) {
+        let step = dt / 0.18;
+        self.climb = (self.climb + if on { step } else { -step }).clamp(0.0, 1.0);
+    }
+
+    /// `Pose::climb`: her el yarim blok (iki basamak) yukari uzanir
+    pub fn climb(&self) -> Vec2 {
+        vec2(self.climb, self.prev.map_or(0.0, |p| p.y.rem_euclid(1.0) * TAU))
+    }
+
     /// `Pose::crawl`
     pub fn crawl(&self) -> f32 {
         self.crawl
@@ -452,6 +465,7 @@ pub struct RemoteAvatar {
     net_look: Option<(f32, f32)>,
     crouch: bool,
     crawl: bool,
+    climb: bool,
     held: u8,
     /// Son gorulen vurus sayaci (None: henuz durum gelmedi; ilk durum vurus oynatmaz)
     last_swing_seq: Option<u8>,
@@ -471,6 +485,7 @@ impl RemoteAvatar {
             net_look: None,
             crouch: false,
             crawl: false,
+            climb: false,
             held: 0,
             last_swing_seq: None,
             hurt: 0.0,
@@ -511,6 +526,11 @@ impl RemoteAvatar {
         self.update(target, look, dt, floor);
     }
 
+    /// Merdivende mi (dunyadan bakilir, agdan gelmez)
+    pub fn set_climbing(&mut self, on: bool) {
+        self.climb = on;
+    }
+
     /// Elde tutulan esya (bos el: None)
     pub fn held(&self) -> Option<u8> {
         (self.held != 0).then_some(self.held)
@@ -528,8 +548,10 @@ impl RemoteAvatar {
         let standing = floor(target).is_some_and(|y| (y - target.y).abs() < 0.06);
         let grounded = standing || (self.pos.y - self.last_y).abs() < 0.05;
         self.last_y = self.pos.y;
-        self.anim.update(self.pos, grounded, dt);
+        let climbing = self.climb && !standing;
+        self.anim.update(self.pos, grounded || climbing, dt);
         self.anim.crawl_to(self.crawl, dt);
+        self.anim.climb_to(climbing, dt);
 
         // Bir kez bakis geldiyse (paket kaybinda bile) son bilinen bakis kullanilir
         match (look.or(self.look), self.look) {
@@ -586,6 +608,7 @@ impl RemoteAvatar {
             time: self.anim.time,
             held: self.held(),
             crawl: self.anim.crawl(),
+            climb: self.anim.climb(),
             lying: 0.0,
             feet: self.anim.feet(self.yaw),
             hips: self.anim.hips(),

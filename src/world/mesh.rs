@@ -26,8 +26,8 @@ pub fn pack_geometry(output: MeshOutput) -> PackedGeometry {
         let start = index_of(vertices.len());
         vertices.extend(raw.vertices.iter().map(|v| {
             let mut out = ChunkVertex::encode(v, origin, is_water, cell);
-            // Dal cubuklari blok izgarasinda durmaz: dokulari sabit
-            let stick = raw.tex.0 == WOOD && v.tex[2] == crate::render::FINE_UV;
+            // Dal ve merdiven cubuklari blok izgarasinda durmaz: dokulari sabit
+            let stick = matches!(raw.tex.0, WOOD | PLANKS) && v.tex[2] == crate::render::FINE_UV;
             out.light[2] += material + if stick { 0 } else { style * 4 };
             out
         }));
@@ -300,17 +300,38 @@ pub(super) fn branch_quads(at: Vec3, b: u8, light: [u8; 2], mut add: impl FnMut(
         return;
     };
     let (along, side) = (vec3(dx as f32, 0.0, dz as f32), vec3(dz as f32, 0.0, dx as f32));
-    let face = |n: Vec3| match n {
-        n if n.y.abs() > n.x.abs().max(n.z.abs()) => (n.y < 0.0) as usize,
-        n if n.x.abs() > n.z.abs() => 2 + (n.x < 0.0) as usize,
-        n => 4 + (n.z < 0.0) as usize,
-    };
-    let shade = |n: Vec3| shade_color(face(n));
+    let shade = |n: Vec3| shade_color(face_of(n));
     let half = super::physics::BRANCH_THICK * 0.5;
-    MeshBuilder::stick(at, along * 0.5, Vec3::Y * half, side * half, |n, q| add(face(n) as u8, q), shade, light);
+    MeshBuilder::stick(at, along * 0.5, Vec3::Y * half, side * half, |n, q| add(face_of(n) as u8, q), shade, light);
     let rise = along + Vec3::Y * up as f32;
     let across = along - Vec3::Y * up as f32;
     MeshBuilder::stick(at + rise * 0.28, rise * 0.32, across * 0.09, side * 0.125, |_, q| add(PLANT_DIR, q), shade, light);
+}
+
+/// Yonun baktigi yuz (0 ust, 1 alt, 2..=5 yanlar)
+fn face_of(n: Vec3) -> usize {
+    match n {
+        n if n.y.abs() > n.x.abs().max(n.z.abs()) => (n.y < 0.0) as usize,
+        n if n.x.abs() > n.z.abs() => 2 + (n.x < 0.0) as usize,
+        n => 4 + (n.z < 0.0) as usize,
+    }
+}
+
+/// Merdivenin cubuklari: iki dik kol ve dort basamak. `wall`: duvara dogru yon;
+/// kollar duvardan bir piksel ayrik durur
+fn ladder_quads(at: Vec3, wall: Vec3, light: [u8; 2], mut add: impl FnMut(u8, Vec<MeshVertex>)) {
+    let side = vec3(wall.z.abs(), 0.0, wall.x.abs());
+    let mut stick = |center: Vec3, a: Vec3, p: Vec3, q: Vec3| {
+        MeshBuilder::stick(center, a, p, q, |n, quad| add(face_of(n) as u8, quad), |n| shade_color(face_of(n)), light);
+    };
+    let px = 1.0 / 16.0;
+    for s in [-1.0, 1.0] {
+        stick(at + wall * 0.375 + side * (0.3125 * s), Vec3::Y * 0.5, side * px, wall * px);
+    }
+    for i in 0..4 {
+        let y = -0.375 + 0.25 * i as f32;
+        stick(at + wall * (6.5 * px) + Vec3::Y * y, side * 0.25, Vec3::Y * px, wall * (0.5 * px));
+    }
 }
 
 pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: &Facings, terrain: Terrain) -> MeshOutput {
@@ -554,17 +575,24 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
             builder.mark_wet(v.get(x + n.0, y + n.1, z + n.2) == WATER);
         }
     }
-    // Dallar: yatay cubuk ve ortasindan 45 derece cikan kucuk dal
+    // Dallar (yatay cubuk ve ortasindan 45 derece cikan kucuk dal) ve merdivenler
     for y in 0..=max_y {
         for z in 0..16 {
             for x in 0..16 {
                 let b = v.get(x, y, z);
-                if !is_branch(b) {
+                if !is_branch(b) && b != LADDER {
                     continue;
                 }
                 let l = lit(x, y, z);
                 let light = [light::sky_of(l) * 4, light::block_of(l) * 4];
                 let at = vec3((base_x + x) as f32, y as f32, (base_z + z) as f32);
+                if b == LADDER {
+                    let wall = facing.get(&(x, y, z)).and_then(|&f| super::physics::torch_wall(f)).unwrap_or(Vec3::Z);
+                    ladder_quads(at, wall, light, |dir, quad| {
+                        rot_builders.entry((PLANKS, dir, 2)).or_insert_with(MeshBuilder::new).v.extend(quad);
+                    });
+                    continue;
+                }
                 branch_quads(at, b, light, |dir, quad| {
                     rot_builders.entry((WOOD, dir, 2)).or_insert_with(MeshBuilder::new).v.extend(quad);
                 });
@@ -659,14 +687,14 @@ fn add_plant(builder: &mut MeshBuilder, (x, y, z): Cell, light: [u8; 2]) {
     }
 }
 
-/// Kup olarak mesh'e giren blok (mesale, kapi, dal ve bitkiler ayri cizilir)
+/// Kup olarak mesh'e giren blok (mesale, merdiven, kapi, dal ve bitkiler ayri cizilir)
 pub fn is_cube(b: u8) -> bool {
-    b != AIR && b != WATER && b != TORCH && !is_door(b) && !is_plant(b) && !is_branch(b)
+    b != AIR && b != WATER && b != TORCH && b != LADDER && !is_door(b) && !is_plant(b) && !is_branch(b)
 }
 
 /// Arkasindaki yuzu gostermeyen (gizlemeyen) blok
 pub fn shows_behind(n: u8) -> bool {
-    matches!(n, AIR | WATER | GLASS | TORCH) || is_door(n) || is_plant(n) || is_branch(n)
+    matches!(n, AIR | WATER | GLASS | TORCH | LADDER) || is_door(n) || is_plant(n) || is_branch(n)
 }
 
 pub(super) fn water_mesh(builder: MeshBuilder) -> Vec<RawMesh> {

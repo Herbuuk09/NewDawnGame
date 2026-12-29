@@ -212,8 +212,10 @@ impl App {
         true
     }
 
-    /// Oyun ici gosterge: can, hizli erisim, envanter, sohbet, F3
+    /// Oyun ici gosterge: can, hizli erisim, envanter, sohbet, F3. F1 ile
+    /// gizlenince yalniz acilan pencereler ve yazilan sohbet gorunur.
     fn draw_hud(&mut self, f: &Frame) {
+        let hidden = self.gfx.hud_hidden;
         let g = &mut self.game;
         if !g.god_mode {
             draw_hurt_overlay(g.health.hurt_flash);
@@ -236,12 +238,12 @@ impl App {
             self.menus.mob_map.draw(&g.mobs, &g.mobs.players_buf, g.player.yaw, f.mouse);
         } else if g.map_open {
             self.menus.map.draw(&mut g.world.map, g.player.pos, g.player.yaw, f.mouse);
-        } else if !g.inventory_open {
+        } else if !g.inventory_open && !hidden {
             let pc = cell_of(g.player.pos);
             draw_top_hud(biome_name(pc.0, pc.2, g.world.terrain()), g.world.time_of_day, g.world.day);
-            if self.mouse_free {
-                // Ctrl+F ile serbest birakilan fare: oyun girdisi kapali
-                let t = "Fare serbest";
+            // Ctrl+F ile serbest birakilan fare: oyun girdisi kapali
+            let state = if self.mouse_free { Some("Fare serbest") } else { g.freeze.map(|_| "Donduruldu") };
+            if let Some(t) = state {
                 let w = theme::text_width(t, 20.0);
                 theme::shadow_text(t, (screen_width() - w) / 2.0, top_hud_bottom() + 26.0, 20.0, theme::CREAM);
             } else if f.camera.show_crosshair && !g.admin_open {
@@ -259,7 +261,7 @@ impl App {
                     draw_air_bar(g.breath.bubbles());
                 }
             }
-        } else {
+        } else if g.inventory_open {
             // Olcum (--bench-shot inventory): fare konumlanamaz; onizlemenin
             // sag ustune bakiyormus gibi yapilir (fareye bakma etkisi gorunsun)
             let mouse = match &self.bench {
@@ -296,16 +298,18 @@ impl App {
             );
         }
         // Sesli sohbet: mikrofon acikken simge (konusurken parlar)
-        if self.voice.mic_on() && !self.game.inventory_open && !self.game.map_open {
+        if !hidden && self.voice.mic_on() && !self.game.inventory_open && !self.game.map_open {
             draw_mic_indicator(self.voice.transmitting());
         }
         if self.game.admin_open {
             let g = &self.game;
             let host = self.net.session.as_ref().is_none_or(|s| s.is_host());
-            let action = self.menus.admin.draw(g.god_mode, g.world.time_of_day, host, f.mouse, f.clicked);
-            self.apply_admin(action);
+            let action = self.menus.admin.draw(g.god_mode, g.freeze.is_some(), g.world.time_of_day, self.net.session.is_none(), host, f.mouse, f.clicked);
+            self.apply_admin(action, f);
         }
-        self.chat.draw();
+        if !hidden || self.chat.open {
+            self.chat.draw();
+        }
         if self.gfx.f3_open {
             let sys = self.gfx.diagnostics.update(f.dt);
             let g = &self.game;
@@ -482,6 +486,7 @@ impl App {
         net.pending_fells.clear();
         net.status.clear();
         self.game.in_game = false;
+        self.game.thaw();
         self.game.dropped.clear();
         self.game.world = World::new(0);
         self.gfx.occlusion.clear();

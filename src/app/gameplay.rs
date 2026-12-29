@@ -179,6 +179,21 @@ impl App {
         self.game.in_game && (self.state == State::Playing || awake || f.mp_menu_open)
     }
 
+    /// Farenin bu karedeki bakis hareketi
+    pub(super) fn look_delta(&mut self, f: &Frame) -> Vec2 {
+        // Menu kapaninca kamera ziplamasin: her karede saklanir
+        let last = std::mem::replace(&mut self.last_mouse, f.mouse);
+        // Engine'e gomuluyken ham fare girdisi gelmez: hareket imlecin
+        // kaymasindan olculur (bkz. embed_clip.rs)
+        if crate::panel::active() {
+            crate::panel::take_look_delta().into()
+        } else if paths::launch_args().embedded {
+            crate::embed_clip::take_look_delta().map_or(Vec2::ZERO, |(x, y)| vec2(x, y))
+        } else {
+            f.mouse - last
+        }
+    }
+
     /// Bakis, hareket, fizik, can, olum, hizli erisim secimi
     pub(super) fn simulate_player(&mut self, f: &mut Frame) {
         f.mp_menu_open = self.net.session.is_some()
@@ -195,17 +210,8 @@ impl App {
         if !(g.in_game && (matches!(self.state, State::Playing | State::Intro) || f.mp_menu_open)) {
             return;
         }
-        // Bakis
-        // Engine'e gomuluyken ham fare girdisi gelmez: hareket imlecin
-        // kaymasindan olculur (bkz. embed_clip.rs)
-        let embedded = paths::launch_args().embedded;
-        let delta = if crate::panel::active() {
-            crate::panel::take_look_delta().into()
-        } else if embedded {
-            crate::embed_clip::take_look_delta().map_or(Vec2::ZERO, |(x, y)| vec2(x, y))
-        } else {
-            f.mouse - self.last_mouse
-        };
+        let delta = self.look_delta(f);
+        let g = &mut self.game;
         if !input_blocked {
             if self.skip_look {
                 self.skip_look = false;
@@ -213,9 +219,6 @@ impl App {
                 g.player.look(delta);
             }
         }
-        // Menu kapaninca kamera ziplamasin
-        self.last_mouse = f.mouse;
-
         // Hareket ve fizik (menu acikken girdi yok ama yercekimi isler)
         let mut input = if input_blocked {
             MoveInput::default()
@@ -250,7 +253,7 @@ impl App {
             g.player.pitch = pitch;
             // --bench-shot: gorsel kontrol icin istenen gorunum hep acik
             match b.shot() {
-                bench::BenchShot::World | bench::BenchShot::Mobs | bench::BenchShot::Poses(_) | bench::BenchShot::Water | bench::BenchShot::River(_) | bench::BenchShot::Tree(_) | bench::BenchShot::Fell(_) => {}
+                bench::BenchShot::World | bench::BenchShot::Frozen | bench::BenchShot::Clouds | bench::BenchShot::Mobs | bench::BenchShot::Poses(_) | bench::BenchShot::Water | bench::BenchShot::River(_) | bench::BenchShot::Tree(_) | bench::BenchShot::Fell(_) => {}
                 bench::BenchShot::Inventory => {
                     if !g.inventory_open {
                         g.inventory_open = true;
@@ -304,7 +307,8 @@ impl App {
         // Cizilen konumla: tikler (20 Hz) arasinda da ayaklar yere sabit kalsin
         g.player_anim.sprinting = Some(g.player.sprinting);
         g.player_anim.turn_head(g.player.yaw, g.player.pitch, f.dt);
-        g.player_anim.update(g.player.render_pos(), g.player.on_ground, f.dt);
+        g.player_anim.update(g.player.render_pos(), g.player.on_ground || g.player.climbing, f.dt);
+        g.player_anim.climb_to(g.player.climbing, f.dt);
         g.player_anim.crawl_to(g.player.crawling, f.dt);
         // Govde yonu: birinci sahiste bakisa kilitli (F5'e basinca hizali baslar),
         // ucuncu sahiste kafa 45 dereceye kadar govdeden bagimsiz doner.

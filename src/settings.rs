@@ -386,7 +386,7 @@ impl Settings {
         if let Some(b) = &args.bench {
             s.display_mode = 2;
             s.fullscreen = false;
-            s.resolution = (1280, 720);
+            s.resolution = args.resolution.unwrap_or((1280, 720));
             s.vsync = false;
             s.fps_limit = 0;
             s.view_distance = b.view.clamp(MIN_VIEW_DISTANCE, MAX_VIEW_DISTANCE);

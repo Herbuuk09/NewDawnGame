@@ -9,11 +9,13 @@
 //!   dikey:  ziplama 0.42; her tik (hiz - 0.08) * 0.98  (~1.25 blok yukseklik);
 //!           dusus cikistan agirdir, inis hizi keser ve kisa bir an bekletir
 //!   kosarak ziplama ileri 0.2 itis verir
+//!   merdiven: duvara dogru yurumek ya da ziplama tusu cikarir, birakinca
+//!           yavasca kayar, egilme tutar; dusme hasari olmaz
 //!   yarim blokluk basamak ziplamadan cikilir ve inilir
 //! Kamera iki tik arasini yumusakca ara degerler: goruntu 20 FPS'e dusmez.
 use super::settings::Settings;
 use super::survival::fall_damage;
-use super::world::{branch_floor, cell_of, collides, collides_crawling, has_support, World};
+use super::world::{branch_floor, cell_of, collides, collides_crawling, has_support, on_ladder, World};
 use super::WATER;
 use macroquad::prelude::*;
 
@@ -73,6 +75,11 @@ const JUMP_MEMORY: f32 = 0.2;
 const STAIR: f32 = 0.5;
 /// Basamakta goruntunun oyuncuya yetisme hizi (1/sn)
 const STAIR_CATCH_UP: f32 = 14.0;
+
+/// Merdivende cikis hizi, en hizli kayma ve yana gidis (blok/tik)
+const CLIMB_UP: f32 = 0.12;
+const CLIMB_DOWN: f32 = 0.15;
+const CLIMB_SIDE: f32 = 0.15;
 
 /// Carpisma kutusunun yari genisligi (world::collides ile ayni)
 pub const HALF_W: f32 = 0.3;
@@ -184,6 +191,8 @@ pub struct Player {
     pub crouching: bool,
     /// Surunuyor: istenince (Egilme + C) baslar; ustu kapaliyken kalkamaz
     pub crawling: bool,
+    /// Merdivende asili (ayagi yerde degil)
+    pub climbing: bool,
     /// Istenerek yere yatildi: egilme birakilsa da surunme surer. Yine
     /// Egilme + C ya da ziplama kaldirir
     prone: bool,
@@ -219,6 +228,7 @@ impl Player {
             fov: crate::settings::DEFAULT_FOV,
             crouching: false,
             crawling: false,
+            climbing: false,
             prone: false,
             sprinting: false,
             hit_wall: false,
@@ -507,6 +517,13 @@ impl Player {
         // Hareket ve carpisma (eksen eksen)
         self.update_crawl(world, flying);
 
+        let ladder = !flying && !in_water && on_ladder(world, self.pos);
+        if ladder && !self.on_ground {
+            self.vel.x = self.vel.x.clamp(-CLIMB_SIDE, CLIMB_SIDE);
+            self.vel.z = self.vel.z.clamp(-CLIMB_SIDE, CLIMB_SIDE);
+            self.vel.y = self.vel.y.max(if input.crouch { 0.0 } else { -CLIMB_DOWN });
+        }
+
         let guard = input.crouch && self.on_ground && !flying; // egilirken kenardan dusme
         let mut blocked = false;
         let mut np = self.pos;
@@ -562,6 +579,11 @@ impl Player {
             if world.get(hc.0, hc.1, hc.2) != WATER {
                 self.vel.y = JUMP * crate::tuning::get().jump_power;
             }
+        }
+
+        let pushing = blocked && (forward != 0.0 || strafe != 0.0);
+        if ladder && !self.crawling && (pushing || input.jump_down) {
+            self.vel.y = CLIMB_UP;
         }
 
         np = self.pos;
@@ -622,9 +644,10 @@ impl Player {
             self.vel.z = 0.0;
         }
 
+        self.climbing = ladder && !self.on_ground;
         // Dusme hasari: havada ulasilan en yuksek noktadan yere kadar
-        if in_water || flying {
-            self.fall_start_y = self.pos.y; // suya dusmek hasar vermez
+        if in_water || flying || ladder {
+            self.fall_start_y = self.pos.y; // suya dusmek ve merdivene tutunmak hasar vermez
         } else if !self.on_ground {
             self.fall_start_y = self.fall_start_y.max(self.pos.y);
         }
@@ -728,6 +751,42 @@ mod tests {
         assert!(p.on_ground && p.pos.y > 24.0);
         run(&mut p, &world, input(true, false, false, false), 40);
         assert_eq!(p.pos.y, 20.5, "dalin ucundan yere iner");
+    }
+
+    /// Merdiven: ileri basinca tepeye cikilir, birakinca hasarsiz kayilir,
+    /// egilince asili kalinir
+    #[test]
+    fn ladder_is_climbed_held_and_slid_down() {
+        let mut world = flat_world();
+        for y in 21..=26 {
+            for (x, z) in (3..=6).flat_map(|x| (-2..=2).map(move |z| (x, z))) {
+                world.set(x, y, z, crate::STONE);
+            }
+            world.set(2, y, 0, crate::blocks::LADDER);
+            world.set_facing(2, y, 0, 2);
+        }
+        let go = input(true, false, false, false);
+        let mut p = standing(&world);
+        run(&mut p, &world, go, 40);
+        assert!(p.climbing && p.pos.y > 21.5 && p.pos.y < 25.0, "{}", p.pos);
+        // Egilince yerinde durur
+        run(&mut p, &world, input(false, false, true, false), 2);
+        let held = p.pos.y;
+        run(&mut p, &world, input(false, false, true, false), 40);
+        assert!((p.pos.y - held).abs() < 0.001);
+        // Tepeye cikar ve ustunde yurur
+        let up = (0..60).any(|_| {
+            run(&mut p, &world, go, 1);
+            p.on_ground
+        });
+        run(&mut p, &world, go, 5);
+        assert!(up && p.on_ground && !p.climbing && p.pos.x > 2.5 && p.pos.y == 26.5, "{}", p.pos);
+        // Tepeden birakilan oyuncu hasarsiz iner; ziplama tusu da cikarir
+        p.place(vec3(2.0, 26.4, 0.0));
+        let hurt: i32 = (0..80).map(|_| p.update(&world, MoveInput::default(), false, Vec3::ZERO, TICK).fall_damage).sum();
+        assert!(p.on_ground && hurt == 0 && p.pos.y == 20.5, "{hurt} {}", p.pos);
+        run(&mut p, &world, input(false, false, false, true), 20);
+        assert!(p.pos.y > 21.5);
     }
 
     /// Dogal tepeye ziplamadan cikilir ve inilir: basamak basamak, kosu bozulmadan

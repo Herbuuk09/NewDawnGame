@@ -182,7 +182,8 @@ pub(super) enum JobResult {
         version: u32,
         lod: u8,
         output: PackedGeometry,
-        max_y: i32,
+        /// En yuksek nokta ve karelerin yukseklikleri
+        bounds: (i32, Vec<TileBounds>),
         ms: f32,
     },
 }
@@ -191,14 +192,14 @@ pub(super) fn run_job(job: Job) -> JobResult {
     let started = Instant::now();
     match job {
         Job::Region(job) => {
-            let (output, max_y) = build_region(&job);
+            let (output, bounds) = build_region(&job);
             JobResult::Region {
                 world_id: job.world_id,
                 rk: job.rk,
                 version: job.version,
                 lod: job.lod,
                 output,
-                max_y,
+                bounds,
                 ms: started.elapsed().as_secs_f32() * 1000.0,
             }
         }

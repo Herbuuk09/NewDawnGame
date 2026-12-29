@@ -435,11 +435,15 @@ impl App {
                         let free = |b: u8| b == AIR || b == WATER || is_wild_grass(b);
                         let top = (prev.0, prev.1 + 1, prev.2);
                         // Kapi iki blok yuksek (ustu de bos olmali); mesale bir
-                        // blogun ustune ya da yanina konur
-                        let mount = torch_mount(&g.world, prev, hit);
+                        // blogun ustune ya da yanina, merdiven yanina konur
+                        let mount = match place_id {
+                            TORCH => torch_mount(&g.world, prev, hit),
+                            LADDER => ladder_mount(&g.world, prev, hit),
+                            _ => None,
+                        };
                         let fits = match place_id {
                             DOOR => prev.1 + 1 < CH && free(g.world.get(top.0, top.1, top.2)),
-                            TORCH => mount.is_some(),
+                            TORCH | LADDER => mount.is_some(),
                             _ => true,
                         };
                         if free(old) && fits && prev.1 >= 0 && prev.1 < CH {
@@ -475,10 +479,7 @@ impl App {
                                 // Her blogun ON yuzu koyana baksin. Yon her blokta
                                 // saklanir; yanlari ayni bloklarda gorunmez (mesh
                                 // onlari birlestirir), paket on yuz verince gorunur.
-                                let rot = match mount {
-                                    Some(wall) if place_id == TORCH => wall,
-                                    _ => facing_rot_toward_viewer(f.front),
-                                };
+                                let rot = mount.unwrap_or_else(|| facing_rot_toward_viewer(f.front));
                                 g.world.set_facing(prev.0, prev.1, prev.2, rot);
                                 if door {
                                     g.world.set_facing(top.0, top.1, top.2, rot);
@@ -650,12 +651,13 @@ impl App {
                 }
                 g.falling.fell(&mut g.world, hit, Vec2::from_array(dir), &felled, Some(branch_sticks(held)));
             }
-            // Giden bloklara tutunan mesaleler (ustundeki ve yanlarindaki)
+            // Giden bloklara tutunan mesaleler ve merdivenler (ustundeki ve yanlarindaki)
             for (from, facing) in felled.iter().chain([&hit]).flat_map(|c| (0..=4u8).map(move |facing| (*c, facing))) {
                 let s = torch_support(facing);
                 let c = (from.0 - s.0, from.1 - s.1, from.2 - s.2);
-                if g.world.get(c.0, c.1, c.2) == TORCH && g.world.facing_of(c.0, c.1, c.2) == facing {
-                    extra.push((c, one(TORCH)));
+                let b = g.world.get(c.0, c.1, c.2);
+                if matches!(b, TORCH | LADDER) && g.world.facing_of(c.0, c.1, c.2) == facing {
+                    extra.push((c, one(b)));
                 }
             }
         }

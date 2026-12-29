@@ -11,6 +11,7 @@ pub enum AdminAction {
     None,
     Close,
     GodMode(bool),
+    Freeze(bool),
     SetTime(f32),
     Spawn(MobKind),
 }
@@ -28,8 +29,10 @@ const PAD: f32 = 18.0;
 const GAP: f32 = 8.0;
 const ROW: f32 = 44.0;
 /// Panelin ustunden canli listesine kadar olan yukseklik
-const HEAD: f32 = 318.0;
+const HEAD: f32 = 370.0;
 const HOST_ONLY: &str = "Bunu sadece sunucuyu açan kişi yapabilir.";
+const FREEZE_TIP: &str = "Oyun ve çizim seçimi durur, kamera serbest gezer. O an görünmediği için çizilmeyen yerler boş kalır.";
+const FREEZE_ONLINE: &str = "Çok oyunculuda dondurulamaz.";
 
 #[derive(Default)]
 pub struct AdminPanel {
@@ -64,8 +67,8 @@ impl AdminPanel {
         self.dragging = false;
     }
 
-    /// `host`: saat ve canlilar degistirilebilir (cok oyunculuda misafir degil)
-    pub fn draw(&mut self, god: bool, hour: f32, host: bool, mouse: Vec2, clicked: bool) -> AdminAction {
+    /// `alone`: tek oyunculu (yalnizca orada dondurulur). `host`: saat ve canlilar degistirilebilir (cok oyunculuda misafir degil)
+    pub fn draw(&mut self, god: bool, frozen: bool, hour: f32, alone: bool, host: bool, mouse: Vec2, clicked: bool) -> AdminAction {
         let mobs = spawnable();
         let rows = mobs.len().div_ceil(2);
         let shown = visible_rows(rows, screen_height());
@@ -92,12 +95,17 @@ impl AdminPanel {
             }
         }
 
+        let freeze_mouse = if alone { mouse } else { vec2(-1.0, -1.0) };
+        if theme::draw_tab_button("Oyunu dondur", x, py + 134.0, w, ROW, freeze_mouse, clicked, frozen) {
+            action = AdminAction::Freeze(!frozen);
+        }
+
         // Zaman: hazir saatler ve surgu
-        label(&format!("Zaman: {} ({})", daytime::clock_text(hour), daytime::phase_name(hour)), py + 154.0);
+        label(&format!("Zaman: {} ({})", daytime::clock_text(hour), daytime::phase_name(hour)), py + 206.0);
         let quarter = (w - GAP * 3.0) / 4.0;
         for (i, (name, at)) in TIMES.into_iter().enumerate() {
             let bx = x + i as f32 * (quarter + GAP);
-            if ui_button(name, bx, py + 162.0, quarter, ROW, mouse, clicked, Tone::Normal, host) {
+            if ui_button(name, bx, py + 214.0, quarter, ROW, mouse, clicked, Tone::Normal, host) {
                 action = AdminAction::SetTime(at);
             }
         }
@@ -105,7 +113,7 @@ impl AdminPanel {
         let slider_mouse = if host { mouse } else { vec2(-1.0, -1.0) };
         // En son 19:59: gun donmesin
         let last = daytime::HOURS_PER_DAY - 1.0 / 60.0;
-        if slider("Saat", x, py + 214.0, w, 0.0, last, &mut value, slider_mouse, &mut self.dragging) {
+        if slider("Saat", x, py + 266.0, w, 0.0, last, &mut value, slider_mouse, &mut self.dragging) {
             action = AdminAction::SetTime(value);
         }
 
@@ -127,7 +135,10 @@ impl AdminPanel {
                 action = AdminAction::Spawn(*kind);
             }
         }
-        if !host && crate::ui::hit(mouse, px, py + 140.0, W, h - 140.0) {
+        if crate::ui::hit(mouse, x, py + 134.0, w, ROW) {
+            tooltip(if alone { FREEZE_TIP } else { FREEZE_ONLINE }, mouse);
+        }
+        if !host && crate::ui::hit(mouse, px, py + 192.0, W, h - 192.0) {
             tooltip(HOST_ONLY, mouse);
         }
         action

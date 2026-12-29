@@ -8,7 +8,7 @@ void main() {
     gl_Position = vec4(pos, 0.0, 1.0);
 }"#;
 
-/// Yarim cozunurluk. Cikis: r = aciklik (1 = golgesiz), g = havadaki isik,
+/// Dusuk cozunurluk (postfx.rs `light_divisor`). Cikis: r = aciklik (1 = golgesiz), g = havadaki isik,
 /// b = kameraya uzaklik (birlestirmede kenarlari korumak icin), a = mesale halesi
 pub(super) const GATHER_FRAGMENT: &str = r#"#version 100
 precision highp float;
@@ -42,7 +42,7 @@ vec3 ray(vec2 t) {
 vec3 at(vec2 t) {
     return ray(t) * linear_z(texture2D(Depth, t).r);
 }
-// 4x4'luk tekrar eden gurultu: birlestirmedeki 4x4 ortalama tam yok eder
+// 4x4'luk tekrar eden gurultu: 4x4 ortalama (SMOOTH) tam yok eder
 float noise4() {
     vec2 p = mod(floor(gl_FragCoord.xy), 4.0);
     return fract(mod(p.x * 5.0 + p.y * 7.0 + p.x * p.y * 3.0, 16.0) / 16.0 + 0.03125);
@@ -139,7 +139,7 @@ void main() {
     gl_FragColor = vec4(ao, shafts, min(z, 60000.0), glow);
 }"#;
 
-/// Yarim cozunurluk. rgb: bloklardan (voxel cone tracing) ve ekrandaki komsu
+/// Dusuk cozunurluk. rgb: bloklardan (voxel cone tracing) ve ekrandaki komsu
 /// yuzeylerden (SSGI) seken isik, yuzeyin kendi isigina orani; a: temas
 /// golgesinde kalan dogrudan isik (1 = golge yok)
 pub(super) const BOUNCE_FRAGMENT: &str = r#"
@@ -267,7 +267,7 @@ void main() {
     gl_FragColor = vec4(min(light, vec3(1.6)), shade);
 }"#;
 
-/// Yarim cozunurluk, volumetrik sis: bakis isini boyunca Gunes'i (golge
+/// Dusuk cozunurluk, volumetrik sis: bakis isini boyunca Gunes'i (golge
 /// haritasiyla), gokyuzunu ve mesaleleri (voxel isigiyla) toplar.
 /// rgb: sisten gelen isik (dogrusal), a: sisin gecirdigi
 pub(super) const FOG_FRAGMENT: &str = r#"
@@ -515,6 +515,32 @@ void main() {
     gl_FragColor = vec4(split(exposure), split(rods));
 }"#;
 
+/// Isik gecislerinin 4x4'luk gurultusunu yok eder: 4x4 komsu ortalamasi, ayni
+/// uzakliktakiler agir basar. Ortalamanin yeri pikselin sag ust kosesidir.
+pub(super) const SMOOTH_FRAGMENT: &str = r#"#version 100
+precision highp float;
+varying highp vec2 uv;
+uniform sampler2D Gather;
+uniform sampler2D Source;
+uniform vec4 Half; // boy (piksel), 1 / boy
+uniform vec4 Mode; // x: Source, Gather'in kendisi (uzaklik kanali korunur)
+void main() {
+    vec2 base = floor(uv * Half.xy);
+    float z = texture2D(Gather, (base + 0.5) * Half.zw).b;
+    vec4 sum = vec4(0.0);
+    float total = 0.0;
+    for (int y = -1; y <= 2; y++) {
+        for (int x = -1; x <= 2; x++) {
+            vec2 near = (base + vec2(float(x), float(y)) + 0.5) * Half.zw;
+            float w = exp(-abs(texture2D(Gather, near).b - z) / (0.05 + 0.03 * z)) + 0.00001;
+            sum += texture2D(Source, near) * w;
+            total += w;
+        }
+    }
+    sum /= total;
+    gl_FragColor = Mode.x > 0.5 ? vec4(sum.rg, z, sum.a) : sum;
+}"#;
+
 pub(super) const COMPOSITE_FRAGMENT: &str = r#"#version 100
 precision highp float;
 varying highp vec2 uv;
@@ -523,7 +549,7 @@ uniform sampler2D Depth;
 uniform sampler2D Gather;
 uniform sampler2D Bloom;
 uniform sampler2D Adapted;
-uniform vec4 Half;   // yarim cozunurluk (piksel), 1 / yarim cozunurluk
+uniform vec4 Half;   // isik gecislerinin boyu (piksel), 1 / boyu
 uniform vec4 Clip;   // yakin, uzak, yarim gecis hazir, ACES acik
 uniform vec4 Shafts; // havadaki isigin rengi (dogrusal); w: pozlama
 uniform vec4 Glow;   // mesale halesinin rengi (dogrusal); w: bloom gucu
@@ -575,17 +601,22 @@ void main() {
     if (Clip.z > 0.5) {
         float d = texture2D(Depth, uv).r;
         float z = d < HAND_DEPTH ? 0.0 : min(Clip.x * Clip.y / (Clip.y - d * (Clip.y - Clip.x)), 60000.0);
-        // 4x4 komsu, ayni uzakliktakiler agir basar: gurultu gider, kenar kalir
-        vec2 base = floor(uv * Half.xy - 0.5);
+        // Dort komsu, ayni uzakliktakiler agir basar: kenar kalir. Gurultusu
+        // alinmis (SMOOTH) piksel, sag ust kosesinin degeridir
+        vec2 spot = uv * Half.xy - 1.0;
+        vec2 base = floor(spot);
+        vec2 part = spot - base;
         vec3 sum = vec3(0.0);
         float total = 0.0;
         vec4 bounce = vec4(0.0);
         vec4 fog = vec4(0.0);
-        for (int y = -1; y <= 2; y++) {
-            for (int x = -1; x <= 2; x++) {
-                vec2 near = (base + vec2(float(x), float(y)) + 0.5) * Half.zw;
+        for (int y = 0; y <= 1; y++) {
+            for (int x = 0; x <= 1; x++) {
+                vec2 corner = vec2(float(x), float(y));
+                vec2 near = (base + corner + 0.5) * Half.zw;
                 vec4 g = texture2D(Gather, near);
-                float w = exp(-abs(g.b - z) / (0.05 + 0.03 * z)) + 0.00001;
+                vec2 share = mix(1.0 - part, part, corner) + 0.02;
+                float w = (exp(-abs(g.b - z) / (0.05 + 0.03 * z)) + 0.00001) * share.x * share.y;
                 sum += g.rga * w;
                 if (Eye.y + Eye.w > 0.5) bounce += texture2D(Bounce, near) * w;
                 if (Eye.z > 0.5) fog += texture2D(FogMap, near) * w;

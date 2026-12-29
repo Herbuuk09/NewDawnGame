@@ -1,4 +1,4 @@
-//! Son islem: sahne (HDR renk + derinlik) -> yarim cozunurlukte ortam
+//! Son islem: sahne (HDR renk + derinlik) -> dusuk cozunurlukte ortam
 //! golgelemesi (ambient occlusion), volumetrik isik ve mesale halesi (glow);
 //! alevlerden bloom -> birlestirme + ACES
 //! Filmic ton esleme -> ekrana giden 8 bit doku.
@@ -127,6 +127,13 @@ pub fn exposure_for(light: f32) -> f32 {
     1.1 * light.clamp(0.05, 1.0).powf(-0.65)
 }
 
+/// Isik gecisleri (AO, seken isik, sis) ekranin yarisi kadar pikselde
+/// hesaplanir. Kalite ayari sahneyi buyutunce onlar buyumez: yumusak
+/// etkilerde fark gorunmez ama yuk dort katina cikardi.
+fn light_divisor(scale: f32) -> u32 {
+    (2.0 * scale).round().max(2.0) as u32
+}
+
 #[repr(C)]
 struct GatherUniforms {
     shadow: Mat4,
@@ -186,10 +193,13 @@ const ADAPT_RESTART_SECS: f64 = 1.0;
 /// Boyuta bagli hedefler
 struct Targets {
     size: (u32, u32),
-    /// Yarim cozunurluk (kayan noktali hedef desteklenmiyorsa None)
+    divisor: u32,
+    /// Isik gecislerinin cozunurlugu (kayan noktali hedef desteklenmiyorsa None)
     half: Option<(miniquad::RenderPass, miniquad::TextureId, (u32, u32))>,
-    /// Seken isik ve sis (yarim cozunurluk; `half` ile birlikte)
+    /// Seken isik ve sis (`half` ile ayni boy)
     lit: Vec<(miniquad::RenderPass, miniquad::TextureId)>,
+    /// `half` ve `lit`in gurultusu alinmis halleri
+    smooth: Vec<(miniquad::RenderPass, miniquad::TextureId)>,
     /// Bloom seviyeleri (desteklenmiyorsa bos)
     bloom: Vec<(miniquad::RenderPass, miniquad::TextureId, (u32, u32))>,
     output: miniquad::RenderPass,
@@ -201,6 +211,7 @@ pub struct PostFx {
     /// Derlenmezse None: o etki cizilmez
     bounce: Option<miniquad::Pipeline>,
     fog: Option<miniquad::Pipeline>,
+    smooth: miniquad::Pipeline,
     composite: miniquad::Pipeline,
     bloom_down: miniquad::Pipeline,
     bloom_up: miniquad::Pipeline,
@@ -294,6 +305,7 @@ impl PostFx {
         };
         let bounce = lit(ctx, BOUNCE_FRAGMENT, &["Scene"], ["Mode", "Unused"]);
         let fog = lit(ctx, FOG_FRAGMENT, &[], ["Fog", "FogSky"]);
+        let smooth = pipeline(ctx, SMOOTH_FRAGMENT, &["Gather", "Source"], vec![U::new("Half", Float4), U::new("Mode", Float4)], Default::default())?;
         let composite = pipeline(
             ctx,
             COMPOSITE_FRAGMENT,
@@ -347,6 +359,7 @@ impl PostFx {
             gather,
             bounce,
             fog,
+            smooth,
             composite,
             bloom_down,
             bloom_up,
@@ -368,7 +381,7 @@ impl PostFx {
             if let Some((pass, ..)) = t.half {
                 ctx.delete_render_pass(pass);
             }
-            for (pass, _) in t.lit {
+            for (pass, _) in t.lit.into_iter().chain(t.smooth) {
                 ctx.delete_render_pass(pass);
             }
             for (pass, ..) in t.bloom {
@@ -377,13 +390,13 @@ impl PostFx {
         }
     }
 
-    fn ensure(&mut self, size: (u32, u32)) {
-        if self.targets.as_ref().is_some_and(|t| t.size == size) {
+    fn ensure(&mut self, size: (u32, u32), divisor: u32) {
+        if self.targets.as_ref().is_some_and(|t| t.size == size && t.divisor == divisor) {
             return;
         }
         self.release();
         let ctx = unsafe { get_internal_gl() }.quad_context;
-        let hs = (size.0.div_ceil(2), size.1.div_ceil(2));
+        let hs = (size.0.div_ceil(divisor), size.1.div_ceil(divisor));
         let gather = ctx.new_render_texture(miniquad::TextureParams {
             width: hs.0,
             height: hs.1,
@@ -406,7 +419,7 @@ impl PostFx {
             None
         };
         let mut lit = Vec::new();
-        for _ in 0..if half.is_some() { 2 } else { 0 } {
+        for _ in 0..if half.is_some() { 5 } else { 0 } {
             let ctx = unsafe { get_internal_gl() }.quad_context;
             let texture = ctx.new_render_texture(miniquad::TextureParams {
                 width: hs.0,
@@ -418,6 +431,7 @@ impl PostFx {
             });
             lit.push((ctx.new_render_pass(texture, None), texture));
         }
+        let smooth = lit.split_off(lit.len().min(2));
         let mut bloom = Vec::new();
         let mut level = size;
         for _ in 0..BLOOM_LEVELS {
@@ -441,7 +455,7 @@ impl PostFx {
             }
             bloom.push((pass, texture, level));
         }
-        self.targets = Some(Targets { size, half, lit, bloom, output, texture: Texture2D::from_miniquad_texture(output_tex) });
+        self.targets = Some(Targets { size, divisor, half, lit, smooth, bloom, output, texture: Texture2D::from_miniquad_texture(output_tex) });
     }
 
     /// Otomatik pozlama ve goz uyumunu bir kare ilerletir; kapaliysa ya da
@@ -477,14 +491,16 @@ impl PostFx {
     }
 
     /// Sahneyi isler; sonuc `texture()`. `depth` yoksa sadece ton esleme.
+    /// `scale`: sahnenin ekrana gore buyuklugu (grafik kalitesi)
     pub fn run(
         &mut self,
         scene: miniquad::TextureId,
         depth: Option<miniquad::TextureId>,
         size: (u32, u32),
+        scale: f32,
         frame: &PostFrame,
     ) {
-        self.ensure(size);
+        self.ensure(size, light_divisor(scale));
         unsafe { get_internal_gl() }.flush();
         let adapted = self.step_adaptation(scene, frame);
         let Some(t) = self.targets.as_ref() else {
@@ -499,7 +515,7 @@ impl PostFx {
         let bloom = super::flame::take_drawn() && s.bloom && !t.bloom.is_empty();
         let half = t.half.filter(|_| s.half() || flames > 0).zip(depth);
         let mut drawn = [false; 2];
-        if let Some(((pass, _, _), depth)) = half {
+        if let Some(((pass, gathered, hs), depth)) = half {
             let front = (cam.target - cam.position).normalize();
             let right = front.cross(cam.up).normalize_or_zero();
             let up = right.cross(front);
@@ -565,6 +581,21 @@ impl PostFx {
                 ctx.end_render_pass();
                 drawn[i] = true;
             }
+            // Gurultu burada, az sayida pikselde temizlenir; birlestirme tam
+            // cozunurlukte yalnizca dort komsu okur
+            let sources = [Some(gathered), drawn[0].then(|| t.lit[0].1), drawn[1].then(|| t.lit[1].1)];
+            for (i, (source, &(pass, _))) in sources.into_iter().zip(&t.smooth).enumerate() {
+                let Some(source) = source else {
+                    continue;
+                };
+                self.quad.images = vec![gathered, source];
+                ctx.begin_pass(Some(pass), miniquad::PassAction::Nothing);
+                ctx.apply_pipeline(&self.smooth);
+                ctx.apply_bindings(&self.quad);
+                ctx.apply_uniforms(miniquad::UniformsSource::table(&[inv(hs), vec4(on(i == 0), 0.0, 0.0, 0.0)]));
+                ctx.draw(0, 3, 1);
+                ctx.end_render_pass();
+            }
         }
         if bloom {
             // Asagi: sahne -> 1/2 -> 1/4 ...; sonra yukari dogru toplanir
@@ -624,15 +655,15 @@ impl PostFx {
             water: if depth.is_some() { frame.water } else { Vec4::ZERO },
         };
         // Yarim gecis yoksa okunmaz; yine de gecerli bir doku baglanmali
-        let gather = half.map_or(frame.shadow.texture, |((_, g, _), _)| g);
+        let gather = half.map_or(frame.shadow.texture, |_| t.smooth[0].1);
         self.quad.images = vec![
             scene,
             depth.unwrap_or(frame.shadow.texture),
             gather,
             if bloom { t.bloom[0].1 } else { frame.shadow.texture },
             adapted.unwrap_or(frame.shadow.texture),
-            if drawn[0] { t.lit[0].1 } else { frame.shadow.texture },
-            if drawn[1] { t.lit[1].1 } else { frame.shadow.texture },
+            if drawn[0] { t.smooth[1].1 } else { frame.shadow.texture },
+            if drawn[1] { t.smooth[2].1 } else { frame.shadow.texture },
         ];
         ctx.begin_pass(Some(t.output), miniquad::PassAction::Nothing);
         ctx.apply_pipeline(&self.composite);
@@ -659,6 +690,11 @@ mod tests {
         let (top, mid, deep) = (at(0.0), at(8.0), at(200.0));
         assert!(top.z > mid.z && mid.z > deep.z && deep.z > top.z * 0.1);
         assert!(top.z > top.y && top.y > top.x && top.w == deep.w && top.w > 0.0);
+    }
+
+    #[test]
+    fn light_passes_keep_their_size_when_the_scene_grows() {
+        assert_eq!([0.75, 1.0, 1.5, 2.0].map(light_divisor), [2, 2, 3, 4]);
     }
 
     #[test]

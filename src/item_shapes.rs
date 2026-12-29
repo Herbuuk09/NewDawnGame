@@ -33,7 +33,7 @@ const CRYSTAL: [Rgb; 5] = [[120, 120, 128], [152, 152, 160], [186, 186, 192], [2
 
 /// Esyanin modeli var mi
 pub fn has_model(id: u8) -> bool {
-    id == TORCH || crate::survival::is_tool_or_item(id)
+    matches!(id, TORCH | LADDER) || crate::survival::is_tool_or_item(id)
 }
 
 /// Esyanin `p` noktasindaki voxeli
@@ -53,6 +53,7 @@ pub fn shape(id: u8, p: Vec3) -> Hit {
     }
     match id {
         TORCH => torch(p),
+        LADDER => ladder(p),
         STICK => stick(p),
         COAL => coal(p),
         IRON_INGOT => ingot(p),
@@ -206,6 +207,19 @@ fn stick(p: Vec3) -> Hit {
     }
     // Kesik uclarda odunun ici gorunur
     if p.y.abs() > 0.45 { band(0.95 - d * 8.0, &PALE) } else { grain(p.y, z.atan2(x)) }
+}
+
+fn ladder(p: Vec3) -> Hit {
+    let rail = vec2(p.x.abs() - 0.27, p.z);
+    if p.y.abs() < 0.47 && chamfer(rail.x, rail.y) < 0.055 {
+        // Uclarda kesik odun
+        return if p.y.abs() > 0.445 { band(0.8, &PALE) } else { grain(p.y + p.x.signum(), rail.y.atan2(rail.x)) };
+    }
+    let y = (p.y + 0.5).rem_euclid(0.25) - 0.125;
+    if p.x.abs() < 0.27 && p.y.abs() < 0.47 && chamfer(y, p.z) < 0.034 {
+        return band(0.55 + 6.0 * y, &PALE);
+    }
+    None
 }
 
 fn torch(p: Vec3) -> Hit {

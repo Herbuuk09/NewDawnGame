@@ -52,16 +52,17 @@ pub(super) enum Grip {
     Block,
     /// Et: vurusta agza goturulur
     Food,
-    /// Komur, kulce, tohum, bugday
+    /// Komur, kulce, tohum, bugday, merdiven
     Small,
 }
 
 pub(super) fn grip_of(id: u8) -> Grip {
-    use crate::blocks::{COOKED_BEEF, COOKED_MUTTON, RAW_BEEF, RAW_MUTTON, STICK, TORCH};
+    use crate::blocks::{COOKED_BEEF, COOKED_MUTTON, LADDER, RAW_BEEF, RAW_MUTTON, STICK, TORCH};
     match id {
         TORCH => Grip::Torch,
         RAW_BEEF | COOKED_BEEF | RAW_MUTTON | COOKED_MUTTON => Grip::Food,
         STICK => Grip::Tool,
+        LADDER => Grip::Small,
         _ if crate::survival::tool_info(id).is_some() => Grip::Tool,
         _ if is_tool_or_item(id) => Grip::Small,
         _ => Grip::Block,
@@ -213,6 +214,30 @@ pub(super) fn crawl_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
     }
 }
 
+/// Merdivende: eller basamaklarda, kollar ve karsi bacaklar sirayla yukselir
+fn climb_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
+    let s = pose.climb.y.sin();
+    let x = |a: f32| Some(Mat4::from_rotation_x(a));
+    // `side`: sol +1, sag -1
+    let arm = |side: f32| x(-1.95 - 0.50 * s * side);
+    let fore = |side: f32| x(-0.60 + 0.40 * s * side);
+    let leg = |side: f32| x(-0.70 + 0.40 * s * side);
+    let shin = |side: f32| x(1.05 - 0.45 * s * side);
+    match name {
+        "arm_left" => arm(1.0),
+        "arm_right" => arm(-1.0),
+        "forearm_left" => fore(1.0),
+        "forearm_right" => fore(-1.0),
+        "leg_left" => leg(1.0),
+        "leg_right" => leg(-1.0),
+        "shin_left" => shin(1.0),
+        "shin_right" => shin(-1.0),
+        "body" => Some(Mat4::from_rotation_z(0.04 * s)),
+        "head" => Some(head_rotation(pose, 0.0)),
+        _ => None,
+    }
+}
+
 /// Yatmaya gecerken: diz cokmus, eller yerde. Donusler surunme pozuyla
 /// birlesince parcalar yer duzleminde kalir (govde one, kalca geriye acilir).
 pub(super) fn kneel_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
@@ -279,7 +304,12 @@ pub(super) fn player_mats(def: &ModelDef, feet: Vec3, pose: &Pose) -> Vec<Mat4> 
             _ => None,
         };
         let stand = || {
-            let own = planted.or_else(|| player_part_pose(n, pose));
+            let mut own = planted.or_else(|| player_part_pose(n, pose));
+            // Vururken sag kol merdiveni birakir
+            let busy = pose.swing > 0.0 && matches!(n, "arm_right" | "forearm_right");
+            if pose.climb.x > 0.0 && !busy {
+                own = Some(blend(own.unwrap_or_default(), climb_part_pose(n, pose).unwrap_or_default(), smooth(pose.climb.x)));
+            }
             match chop.iter().flatten().find(|a| a.0 == n) {
                 Some(a) => Some(blend(own.unwrap_or_default(), a.1, smooth(pose.axe))),
                 None => own,
@@ -402,22 +432,22 @@ pub fn draw_character(feet: Vec3, pose: &Pose, look: &Look, brightness: f32) -> 
 
 /// Olen oyuncunun cesedi: yuzustu serilir; iskelete donunce ayni yerde, ayni
 /// yone ayni durusla kemikler (skeleton.bbmodel) kalir. `fallen`: 0 ayakta, 1 yatiyor.
-/// `crumble`: kemiklerin tozlasmasi (0 saglam, 1 yok). `doll` varsa durus ondan gelir.
-pub fn draw_corpse(pos: Vec3, yaw: f32, fallen: f32, skeleton: bool, crumble: f32, look: &Look, doll: Option<&Ragdoll>) {
+/// `bones`: iskeletse tozlasmasi (0 saglam, 1 yok) ve yosunu (0..1). `doll` varsa durus ondan gelir.
+pub fn draw_corpse(pos: Vec3, yaw: f32, fallen: f32, bones: Option<(f32, f32)>, look: &Look, doll: Option<&Ragdoll>) {
     let pose = Pose { body_yaw: yaw, lying: fallen.max(0.001), ..Default::default() };
     let reg = models::registry();
-    let Some(i) = models::index_in(&reg, if skeleton { models::SKELETON_NAME } else { models::PLAYER_NAME }) else {
+    let Some(i) = models::index_in(&reg, if bones.is_some() { models::SKELETON_NAME } else { models::PLAYER_NAME }) else {
         return;
     };
     let def = &reg[i as usize];
     let mut batch = CubeBatch::new();
-    if !skeleton {
+    let Some((crumble, moss)) = bones else {
         let mats = doll.map_or_else(|| player_mats(def, pos, &pose), |d| d.mats(def));
         let mats: Vec<Option<Mat4>> = mats.into_iter().map(Some).collect();
         models::add_parts(&mut batch, i, &mats, 0.0, 1.0, player_texture(def, look, true).as_ref());
         batch.flush();
         return;
-    }
+    };
     // Kemikler etten ince: kafatasi yere gomulmesin diye biraz yuksekte
     let root = body_root(pos + vec3(0.0, 0.06 - 0.10 * crumble, 0.0), &pose) * def.anchor();
     // Tozlasirken kemikler farkli anlarda ufalanir
@@ -430,6 +460,55 @@ pub fn draw_corpse(pos: Vec3, yaw: f32, fallen: f32, skeleton: bool, crumble: f3
         None => models::pose_parts(def, &root, |n| lying_part_pose(n, pose.lying)),
     };
     let mats: Vec<Option<Mat4>> = mats.into_iter().enumerate().map(|(k, m)| Some(m * shrink(def, k, left(&def.parts[k].name)))).collect();
-    models::add_parts(&mut batch, i, &mats, 0.0, 1.0, None);
+    models::add_parts(&mut batch, i, &mats, 0.0, 1.0, mossy_texture(def, moss).as_ref());
     batch.flush();
+}
+
+/// Yosunun kac basamakta buyudugu (basamak basina bir doku)
+const MOSS_STEPS: usize = 12;
+
+thread_local! {
+    /// Yosunlu iskelet dokulari (basamak ve model yuklemesi basina bir kez)
+    static MOSS_TEXTURES: std::cell::RefCell<HashMap<(usize, u32), Option<Texture2D>>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// Modelin dokusu, `moss` (0..1) kadari yosunla kapli; yosun yoksa None
+fn mossy_texture(def: &ModelDef, moss: f32) -> Option<Texture2D> {
+    let step = (moss * MOSS_STEPS as f32).round() as usize;
+    if step == 0 {
+        return None;
+    }
+    MOSS_TEXTURES.with(|t| {
+        let mut t = t.borrow_mut();
+        t.entry((step, models::generation()))
+            .or_insert_with(|| {
+                let mut img = Image::from_file_with_format(def.png.as_ref()?, Some(ImageFormat::Png)).ok()?;
+                grow_moss(&mut img.bytes, img.width as usize, step as f32 / MOSS_STEPS as f32);
+                let tex = Texture2D::from_image(&img);
+                tex.set_filter(FilterMode::Nearest);
+                Some(tex)
+            })
+            .clone()
+    })
+}
+
+/// RGBA dokunun `moss` kadarini obek obek yesile boyar; kapanan yer sonra acilmaz
+fn grow_moss(px: &mut [u8], width: usize, moss: f32) {
+    let noise = |x: usize, y: usize, salt: u32| {
+        let h = (x as u32).wrapping_mul(374_761_393) ^ (y as u32).wrapping_mul(668_265_263) ^ salt.wrapping_mul(0x9E37_79B1);
+        let h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+        ((h ^ (h >> 16)) & 0xffff) as f32 / 65536.0
+    };
+    for (i, p) in px.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % width, i / width);
+        let grain = noise(x, y, 3);
+        if noise(x / 3, y / 3, 1) * 0.65 + noise(x, y, 2) * 0.35 > moss * 0.88 {
+            continue;
+        }
+        // Kemigin golgeleri yosunun altindan da secilir
+        let light = (p[0] as f32 + p[1] as f32 + p[2] as f32) / 765.0 * 0.6 + 0.4;
+        for (c, tone) in p.iter_mut().zip([92.0, 122.0, 66.0]) {
+            *c = (tone * light * (0.75 + 0.5 * grain)) as u8;
+        }
+    }
 }
