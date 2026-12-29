@@ -231,12 +231,17 @@ impl App {
         if bench_survival {
             g.god_mode = false;
         }
-        if !g.god_mode && !bench_survival && !g.energy.can_sprint() {
+        let tires = !g.god_mode && !bench_survival;
+        if tires && g.energy.tired() {
             input.sprint = false;
+            input.tired = true;
             g.player.sprinting = false;
         }
         let moved = g.player.update(&g.world, input, g.god_mode || bench_survival, g.spawn, f.dt);
-        g.energy.tick(f.dt, g.player.sprinting && !g.god_mode && !bench_survival);
+        if tires {
+            g.energy.spend(moved.effort);
+        }
+        g.energy.tick(f.dt, g.player.sprinting && tires);
         if let Some(nth) = self.bench.as_mut().and_then(|b| b.fell_now()) {
             let c = cell_of(g.spawn);
             if let Some((x, h, z)) = find_tree(c.0, c.2, g.world.terrain(), nth) {

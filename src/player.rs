@@ -12,12 +12,13 @@
 //!   merdiven: duvara dogru yurumek ya da ziplama tusu cikarir, birakinca
 //!           yavasca kayar, egilme tutar; dusme hasari olmaz
 //!   kenar: havadayken yeniden ziplama tusu, onde kenar varsa tutunur; bir daha
-//!           basinca cikar, Ctrl ya da egilme tusu birakir (bkz. ledge.rs)
+//!           basinca cikar, kosede egilirken basinca asagi sarkar, Ctrl ya da egilme tusu birakir (bkz. ledge.rs)
 //!   yarim blokluk basamak ziplamadan cikilir ve inilir
 //! Kamera iki tik arasini yumusakca ara degerler: goruntu 20 FPS'e dusmez.
+use super::character::wrap_angle;
 use super::ledge::Ledge;
 use super::settings::Settings;
-use super::survival::fall_damage;
+use super::survival::{energy, fall_damage};
 use super::world::{branch_floor, cell_of, collides, collides_crawling, has_support, on_ladder, World};
 use super::WATER;
 use macroquad::prelude::*;
@@ -86,6 +87,8 @@ const CLIMB_SIDE: f32 = 0.15;
 
 /// Havada basilan ziplama tusu kenar bulunana kadar hatirlanir (sn)
 const GRAB_MEMORY: f32 = 0.25;
+/// Ziplayinca ayaklarin ciktigi yukseklik
+const JUMP_PEAK: f32 = 1.2;
 /// Bundan hizli duserken (blok/tik) kollar oyuncuyu tutamaz
 const GRAB_MAX_FALL: f32 = 0.95;
 
@@ -140,6 +143,8 @@ pub struct MoveInput {
     pub crawl_pressed: bool,
     /// Tutulan kenari birak: Ctrl ya da egilme tusuna yeni basildi
     pub let_go: bool,
+    /// Enerjisi bitti: kenara tutunamaz, tuttugunu birakir
+    pub tired: bool,
     /// Kosma tusu basili (ileri giderken). Yalnizca kosmayi
     /// BASLATIR: tus birakilinca da ileri tusu basili oldukca kosma surer
     /// (Minecraft gibi). Asil durum `Player::sprinting`.
@@ -169,6 +174,7 @@ impl MoveInput {
             // Egilme burada elenmez: ucarken egilme "asagi in" demektir,
             // kosmayi bozup bozmayacagina Player::update karar verir.
             sprint: sprint_key && forward,
+            tired: false,
         }
     }
 }
@@ -180,6 +186,8 @@ pub struct MoveResult {
     pub fall_damage: i32,
     /// Bosluga dustu
     pub in_void: bool,
+    /// Ziplama ve tutunmanin harcadigi enerji (bkz. survival/energy.rs)
+    pub effort: f32,
 }
 
 pub struct Player {
@@ -201,6 +209,8 @@ pub struct Player {
     ground_y: f32,
     /// Tuttugu kenar: asili ya da cikiyor
     ledge: Option<Ledge>,
+    /// Sarkarken bakisin duvara donecegi kalan aci (radyan)
+    turn: f32,
     /// Havadaki ziplama basisi hala gecerli (sn)
     grab_wish: f32,
     pub eye_h: f32,
@@ -243,6 +253,7 @@ impl Player {
             fall_start_y: 0.0,
             ground_y: 0.0,
             ledge: None,
+            turn: 0.0,
             grab_wish: 0.0,
             eye_h: EYE_STAND,
             fov: crate::settings::DEFAULT_FOV,
@@ -269,6 +280,7 @@ impl Player {
         self.fall_start_y = pos.y;
         self.ground_y = pos.y;
         self.ledge = None;
+        self.turn = 0.0;
         self.grab_wish = 0.0;
         self.sprinting = false;
         self.hit_wall = false;
@@ -310,9 +322,9 @@ impl Player {
         self.render_pos() + vec3(0.0, self.eye_h - self.dip.0 * down, 0.0)
     }
 
-    /// Tuttugu kenarin yeri (tutunmuyorsa None)
+    /// Tuttugu kenarin yeri, `render_pos` gibi ara degerli (tutunmuyorsa None)
     pub fn grip(&self) -> Option<Vec3> {
-        self.ledge.map(|l| l.grip)
+        self.ledge.map(|l| l.before.lerp(l.hands(), (self.tick_time / TICK).clamp(0.0, 1.0)))
     }
 
     /// Kenara cikisin gecen kismi (0..1; asiliyken ve tutunmuyorken 0)
@@ -321,23 +333,30 @@ impl Player {
     }
 
     /// Onunde uygun bir kenar varsa tutunur
-    fn grab_ledge(&mut self, world: &World) -> bool {
+    fn grab_ledge(&mut self, world: &World, result: &mut MoveResult) -> bool {
         let wet = world.water_depth(self.pos + vec3(0.0, 0.4, 0.0)) > 0.0;
         let free = !self.on_ground && !self.climbing && !self.crawling && !self.flying && !wet && self.vel.y > -GRAB_MAX_FALL;
         self.ledge = free.then(|| Ledge::find(world, self.pos, self.yaw, self.ground_y, self.vel.y > 0.0)).flatten();
         if self.ledge.is_some() {
             (self.grab_wish, self.jump_wish) = (0.0, 0.0);
+            result.effort += energy::GRAB_COST;
         }
         self.ledge.is_some()
     }
 
-    /// Kenardayken bir tik; kenar yok olursa duser
-    fn hold_ledge(&mut self, world: &World) {
+    /// Kenardayken bir tik: sag / sol tusu kenar boyunca kaydirir. Kenar yok
+    /// olursa duser.
+    fn hold_ledge(&mut self, world: &World, input: MoveInput, result: &mut MoveResult) {
         let Some(mut ledge) = self.ledge.take() else { return };
         self.vel = Vec3::ZERO;
         self.hit_wall = false;
         self.fall_start_y = self.pos.y;
         self.crouching = false;
+        let side = input.right as i32 as f32 - input.left as i32 as f32;
+        let slid = ledge.slide(world, self.yaw, side);
+        if !ledge.climbing() {
+            result.effort += TICK * if slid { energy::SLIDE_COST } else { energy::HANG_COST };
+        }
         let Some(next) = ledge.advance(world).filter(|&p| !collides(world, p)) else { return };
         self.pos = next;
         self.on_ground = ledge.done();
@@ -397,17 +416,39 @@ impl Player {
         // Havada basilan ziplama tusu yalnizca kenar varsa bir ise yarar
         let mut grabbed = self.ledge.is_some();
         self.grab_wish = (self.grab_wish - dt).max(0.0);
-        if input.let_go {
+        let spent = input.tired && !self.ledge.is_some_and(|l| l.climbing());
+        if input.let_go || spent {
             self.ledge = None;
             self.grab_wish = 0.0;
         }
-        if let Some(ledge) = self.ledge.as_mut().filter(|_| input.jump_pressed) {
-            ledge.climb(self.pos);
+        // Kosede egilirken ziplama tusu asagi sarkitir
+        let front = self.front();
+        let corner = input.jump_pressed && input.crouch && !input.tired && self.on_ground && !self.crawling && !self.flying;
+        if let Some(ledge) = corner.then(|| Ledge::below(world, self.pos, self.yaw)).flatten() {
+            self.turn = wrap_angle(ledge.wall_yaw() - self.yaw);
+            self.ledge = Some(ledge);
+            self.on_ground = false;
+            grabbed = true;
             (self.grab_wish, self.jump_wish) = (0.0, 0.0);
-        } else if input.jump_pressed && !self.on_ground {
+            result.effort += energy::GRAB_COST;
+        } else if let Some(ledge) = self.ledge.as_mut().filter(|_| input.jump_pressed) {
+            if ledge.leap(world, front) {
+                result.effort += energy::LEAP_COST;
+            } else if ledge.climb(world, self.pos, front) {
+                result.effort += energy::CLIMB_COST;
+            }
+            (self.grab_wish, self.jump_wish) = (0.0, 0.0);
+        } else if input.jump_pressed && !self.on_ground && !input.tired {
             self.grab_wish = GRAB_MEMORY;
-            grabbed = self.grab_ledge(world);
+            // Yukselirken kenar birazdan yetisecekse basis ona sayilir (ucmayi acmaz)
+            let peak = vec3(self.pos.x, self.ground_y + JUMP_PEAK, self.pos.z);
+            grabbed = self.grab_ledge(world, &mut result) || !self.flying && self.vel.y > 0.0 && Ledge::find(world, peak, self.yaw, self.ground_y, true).is_some();
         }
+
+        // Koseden sarkarken bakis duvara doner
+        let turned = if self.ledge.is_some() { self.turn * (1.0 - (-dt * 9.0).exp()) } else { 0.0 };
+        self.yaw += turned;
+        self.turn = if self.ledge.is_some() { self.turn - turned } else { 0.0 };
 
         // Tanri modunda cift ziplama ucmayi acar / kapatir
         self.jump_tap_timer = (self.jump_tap_timer - dt).max(0.0);
@@ -513,8 +554,8 @@ impl Player {
     }
 
     fn tick(&mut self, world: &World, input: MoveInput, god_mode: bool, result: &mut MoveResult) {
-        if self.ledge.is_some() || self.grab_wish > 0.0 && self.grab_ledge(world) {
-            self.hold_ledge(world);
+        if self.ledge.is_some() || self.grab_wish > 0.0 && self.grab_ledge(world, result) {
+            self.hold_ledge(world, input, result);
             return;
         }
         let in_water = {
@@ -578,6 +619,7 @@ impl Player {
         } else if (input.jump_down || self.jump_wish > 0.0) && self.on_ground && self.rest == 0 && !self.crawling {
             self.jump_wish = 0.0;
             self.vel.y = JUMP * crate::tuning::get().jump_power;
+            result.effort += energy::JUMP_COST;
             if self.sprinting {
                 self.vel += fwd * SPRINT_JUMP_BOOST;
             }
@@ -862,16 +904,18 @@ mod tests {
     #[test]
     fn second_press_hangs_and_third_climbs() {
         for god in [false, true] {
-            for wait in [1, 4, 8] {
-                let (world, mut p) = at_wall(2);
-                jump_twice(&mut p, &world, god, wait, 1);
-                assert!(p.grip().is_some_and(|g| g.y == 22.5), "{wait}");
+            for (high, wait) in [(2, 1), (2, 4), (2, 8), (3, 1), (3, 4), (3, 7)] {
+                let (world, mut p) = at_wall(high);
+                let top = 20.5 + high as f32;
+                jump_twice(&mut p, &world, god, wait, 4);
+                // Eller tam blogun ust kenarinda (duvar x = 1.5'te baslar)
+                assert!(p.grip().is_some_and(|g| g.y == top && (g.x - 1.56).abs() < 0.001), "{high} {wait} {:?}", p.grip());
                 // Basilmadikca asili kalir
                 rest(&mut p, &world, god, 60);
-                assert!(p.grip().is_some() && !p.on_ground && (p.pos.y - 20.65).abs() < 0.01, "{:?}", p.pos);
+                assert!(p.grip().is_some() && !p.on_ground && (p.pos.y - top + 1.72).abs() < 0.01, "{:?}", p.pos);
                 p.update(&world, MoveInput { jump_pressed: true, ..Default::default() }, god, Vec3::ZERO, TICK);
                 rest(&mut p, &world, god, 24);
-                assert!(p.on_ground && !p.flying && p.pos.y == 22.5 && p.pos.x > 1.5, "{wait} {:?}", p.pos);
+                assert!(p.on_ground && !p.flying && p.pos.y == top && p.pos.x > 1.5, "{high} {wait} {:?}", p.pos);
             }
         }
     }
@@ -885,7 +929,7 @@ mod tests {
         }
     }
 
-    /// Bosta, uc blokluk duvarda ve arkasi donukken ikinci basis hicbir sey yapmaz
+    /// Bosta, dort blokluk duvarda ve arkasi donukken ikinci basis hicbir sey yapmaz
     #[test]
     fn second_press_does_nothing_without_a_ledge() {
         let top = |world: &World, p: &mut Player, second: bool| {
@@ -903,7 +947,7 @@ mod tests {
         let world = flat_world();
         let once = top(&world, &mut standing(&world), false);
         assert_eq!(once, top(&world, &mut standing(&world), true));
-        let (world, mut p) = at_wall(3);
+        let (world, mut p) = at_wall(4);
         assert_eq!(once, top(&world, &mut p, true));
         let (world, mut p) = at_wall(2);
         p.yaw = std::f32::consts::PI;
@@ -917,6 +961,238 @@ mod tests {
             world.set(2, 24, z, crate::STONE);
         }
         assert_eq!(once, top(&world, &mut p, true));
+    }
+
+    /// Asiliyken A / D ile duvar boyunca kayar, gecilecek yer yoksa ucta durur, cikis bakisa bagli
+    #[test]
+    fn slides_along_the_ledge() {
+        for (left, side) in [(true, -1.0), (false, 1.0)] {
+            let (mut world, mut p) = at_wall(3);
+            // Dis koseler kapali: duvarin uclarinda ust uste bloklar
+            for (x, y, z) in (2..=4).flat_map(|x| (21..=25).flat_map(move |y| [(x, y, -4), (x, y, 4)])) {
+                world.set(x, y, z, crate::STONE);
+            }
+            jump_twice(&mut p, &world, false, 4, 8);
+            let start = p.grip().expect("tutunmadi");
+            let push = MoveInput { left, right: !left, ..Default::default() };
+            run(&mut p, &world, push, 20);
+            // +x'e bakarken sag +z'dir
+            let moved = (p.grip().unwrap().z - start.z) * side;
+            assert!((0.8..1.6).contains(&moved), "{moved}");
+            run(&mut p, &world, push, 100);
+            let g = p.grip().expect("ucta dustu");
+            assert!((g.x - start.x).abs() < 0.001 && (g.z.abs() - (3.5 - crate::ledge::HANDS)).abs() < 0.07, "{g}");
+            assert!((p.pos.z - g.z).abs() < 0.001 && !collides(&world, p.pos));
+            // Ustunde blok var: duvara bakarken cikmaz, acik tarafa bakinca kayip cikar
+            let press = MoveInput { jump_pressed: true, ..Default::default() };
+            let blocked = (3, 24, side as i32 * 3);
+            world.set(blocked.0 - 1, blocked.1, blocked.2, crate::STONE);
+            let hung = p.pos;
+            run(&mut p, &world, press, 1);
+            run(&mut p, &world, MoveInput::default(), 24);
+            assert!(p.grip().is_some() && p.pos.distance(hung) < 0.001);
+            for (look, climbs) in [(side, false), (-side, true)] {
+                p.yaw = look * 0.6;
+                run(&mut p, &world, press, 1);
+                for _ in 0..40 {
+                    p.update(&world, MoveInput::default(), false, Vec3::ZERO, TICK);
+                    assert!(!collides(&world, p.pos), "{}", p.pos);
+                }
+                assert_eq!(p.on_ground && p.pos.y == 23.5, climbs, "{side} {}", p.pos);
+            }
+        }
+    }
+
+    /// Kenar bitince kose doner, caprazdaki / yandaki / yarim alcak bloga gecer
+    #[test]
+    fn crosses_to_corners_and_other_blocks() {
+        // Tutulan blok (2, 0); D ile +z'ye gidilir. (bloklar, beklenen el yeri, bakilan yon)
+        let cases: [(&[(i32, i32, i32)], Vec3, Vec3); 6] = [
+            // Dis kose: blogun +z yuzu
+            (&[], vec3(-1.0, 0.0, 0.44), Vec3::NEG_Z),
+            // Onde caprazda blok: onun -z yuzu
+            (&[(1, 23, 1)], vec3(-1.0, 0.0, 0.56), Vec3::Z),
+            // Yanda bir blok yuksek, bir blok alcak
+            (&[(2, 23, 1), (2, 24, 1)], vec3(1.56, 1.0, -1.0), Vec3::X),
+            (&[(2, 22, 1)], vec3(1.56, -1.0, -1.0), Vec3::X),
+            // Arada bir blok bosluk
+            (&[(2, 23, 2)], vec3(1.56, 0.0, -1.0), Vec3::X),
+            // Arkada caprazda blok: once kose, sonra onun -x yuzu
+            (&[(3, 23, 1), (3, 24, 1)], vec3(2.56, 1.0, -1.0), Vec3::X),
+        ];
+        for (n, (blocks, hands, into)) in cases.into_iter().enumerate() {
+            let mut world = flat_world();
+            world.set(2, 23, 0, crate::STONE);
+            blocks.iter().for_each(|&(x, y, z)| world.set(x, y, z, crate::STONE));
+            let mut p = standing(&world);
+            p.place(vec3(1.19, 21.8, 0.0));
+            p.ledge = Ledge::find(&world, p.pos, 0.0, 20.5, false);
+            assert!(p.grip().is_some(), "{n}");
+            let push = MoveInput { right: true, ..Default::default() };
+            let there = |p: &Player| {
+                let g = p.grip().expect("dustu");
+                let near = |want: f32, at: f32| want == -1.0 || (want - at).abs() < 0.001;
+                near(hands.x, g.x) && near(hands.z, g.z) && (g.y - 23.5 - hands.y).abs() < 0.001
+            };
+            let mut done = false;
+            for _ in 0..120 {
+                let before = p.pos;
+                p.update(&world, push, false, Vec3::ZERO, TICK);
+                assert!(!collides(&world, p.pos) && p.pos.distance(before) < 0.45, "{n} {before} {}", p.pos);
+                done = there(&p) && p.ledge.is_some_and(|l| vec3(l.wall_yaw().cos(), 0.0, l.wall_yaw().sin()).distance(into) < 0.01);
+                if done {
+                    break;
+                }
+            }
+            assert!(done, "{n} {:?} {}", p.grip(), p.pos);
+            // Bakis degismez; duvara bakinca ustune cikilir
+            run(&mut p, &world, MoveInput::default(), 30);
+            assert_eq!(p.yaw, 0.0, "{n}");
+            p.yaw = into.z.atan2(into.x);
+            run(&mut p, &world, MoveInput { jump_pressed: true, ..Default::default() }, 1);
+            run(&mut p, &world, MoveInput::default(), 24);
+            assert!(p.on_ground && p.pos.y > 22.0, "{n} {}", p.pos);
+        }
+    }
+
+    /// Baska bir kenara bakip ziplama tusuna basinca oraya atlayip tutunur
+    #[test]
+    fn leaps_to_the_ledge_in_view() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        // Tutulan blok (2, 23, 0). (hedef blok, bakis, atlar mi)
+        let cases = [
+            ((2, 23, 4), FRAC_PI_2, true), // yanda, 3 blok bosluk
+            ((-2, 23, 0), PI, true), // arkadaki duvar
+            ((-1, 24, 0), PI, true), // arkada, bir blok yuksek
+            ((-2, 22, 0), PI, true), // arkada, bir blok alcak
+            ((-6, 23, 0), PI, false), // cok uzak
+            ((-2, 26, 0), PI, false), // cok yuksek
+            ((2, 23, 4), 0.0, false), // tuttugu duvara bakiyor
+        ];
+        for (n, (to, yaw, leaps)) in cases.into_iter().enumerate() {
+            let mut world = flat_world();
+            world.set(2, 23, 0, crate::STONE);
+            world.set(to.0, to.1, to.2, crate::STONE);
+            let mut p = standing(&world);
+            p.place(vec3(1.19, 21.8, 0.0));
+            p.ledge = Ledge::find(&world, p.pos, 0.0, 20.5, false);
+            run(&mut p, &world, MoveInput::default(), 10);
+            p.yaw = yaw;
+            // Hedefin ust kenarina bakar
+            let v = vec3(to.0 as f32, to.1 as f32 + 0.5, to.2 as f32) - (p.pos + Vec3::Y * 1.62);
+            p.pitch = if yaw == 0.0 { 0.0 } else { (v.y / vec2(v.x, v.z).length()).atan() };
+            let press = MoveInput { jump_pressed: true, ..Default::default() };
+            let cost = p.update(&world, press, false, Vec3::ZERO, TICK).effort;
+            for _ in 0..30 {
+                let before = p.pos;
+                p.update(&world, MoveInput::default(), false, Vec3::ZERO, TICK);
+                assert!(!collides(&world, p.pos) && p.pos.distance(before) < 0.6, "{n} {before} {}", p.pos);
+            }
+            if leaps {
+                let g = p.grip().unwrap_or_else(|| panic!("{n} tutunmadi {}", p.pos));
+                assert!(g.y == to.1 as f32 + 0.5 && vec2(g.x - to.0 as f32, g.z - to.2 as f32).length() < 0.6, "{n} {g}");
+                assert!(p.yaw == yaw && cost >= energy::LEAP_COST, "{n} {}", p.yaw);
+            } else {
+                assert!(p.grip().is_none() && p.on_ground && p.pos.y == 23.5, "{n} {}", p.pos);
+            }
+        }
+    }
+
+    /// D basili tutulunca tek blogun cevresi dolanilir
+    #[test]
+    fn goes_all_the_way_around_a_block() {
+        let mut world = flat_world();
+        world.set(2, 23, 0, crate::STONE);
+        let mut p = standing(&world);
+        p.place(vec3(1.19, 21.8, 0.0));
+        p.ledge = Ledge::find(&world, p.pos, 0.0, 20.5, false);
+        let mut sides = Vec::new();
+        for _ in 0..200 {
+            p.update(&world, MoveInput { right: true, ..Default::default() }, false, Vec3::ZERO, TICK);
+            let yaw = (p.ledge.expect("dustu").wall_yaw().to_degrees().round() as i32).rem_euclid(360);
+            if sides.last() != Some(&yaw) {
+                sides.push(yaw);
+            }
+        }
+        assert!(sides.len() >= 5 && sides[..5] == [0, 270, 180, 90, 0], "{sides:?}");
+    }
+
+    #[test]
+    fn ledge_moves_cost_energy_and_need_it() {
+        let (world, mut p) = at_wall(3);
+        let press = MoveInput { jump_pressed: true, ..Default::default() };
+        let go = |p: &mut Player, inp: MoveInput, n: usize| (0..n).map(|_| p.update(&world, inp, false, Vec3::ZERO, TICK).effort).sum::<f32>();
+        assert_eq!(go(&mut p, press, 1), energy::JUMP_COST);
+        assert_eq!(go(&mut p, MoveInput::default(), 4), 0.0);
+        assert!(go(&mut p, press, 1) >= energy::GRAB_COST);
+        assert!((go(&mut p, MoveInput::default(), 20) - energy::HANG_COST).abs() < 0.001);
+        assert!((go(&mut p, press, 1) - energy::CLIMB_COST).abs() < 0.001);
+        // Cikarken biten enerji yari yolda dusurmez
+        go(&mut p, MoveInput { tired: true, ..Default::default() }, 24);
+        assert!(p.on_ground && p.pos.y == 23.5);
+        // Enerji bitince asiliyken duser, bitikken tutunamaz
+        let (_, mut p) = at_wall(3);
+        for (i, n) in [(press, 1), (MoveInput::default(), 4), (press, 1), (MoveInput::default(), 6)] {
+            go(&mut p, i, n);
+        }
+        assert!(p.grip().is_some());
+        go(&mut p, MoveInput { tired: true, ..Default::default() }, 20);
+        assert!(p.grip().is_none() && p.on_ground);
+        for (i, n) in [(press, 1), (MoveInput::default(), 4), (MoveInput { tired: true, ..press }, 1)] {
+            go(&mut p, i, n);
+        }
+        assert!(p.grip().is_none());
+    }
+
+    /// Blogun kosesinde egilirken ziplama tusu sarkitip tutturur, sonra cikilir
+    #[test]
+    fn crouched_jump_at_a_corner_hangs_below() {
+        let press = MoveInput { jump_pressed: true, jump_down: true, crouch: true, ..Default::default() };
+        let sneak = |back: bool| MoveInput { crouch: true, forward: !back, backward: back, ..Default::default() };
+        for (god, back) in [(false, false), (true, false), (false, true)] {
+            let (world, mut p) = at_wall(3);
+            p.place(vec3(2.0, 23.5, 0.0));
+            // Duvarin -x kosesine dogru: yuzu ya da sirti kenara donuk
+            p.yaw = if back { 0.0 } else { std::f32::consts::PI };
+            run(&mut p, &world, sneak(back), 60);
+            assert!(p.on_ground && p.pos.x < 1.5, "{}", p.pos);
+            p.update(&world, press, god, Vec3::ZERO, TICK);
+            assert!(p.grip().is_some_and(|g| (g.x - 1.56).abs() < 0.001 && g.y == 23.5));
+            for _ in 0..40 {
+                p.update(&world, MoveInput { crouch: true, ..Default::default() }, god, Vec3::ZERO, TICK);
+                assert!(!collides(&world, p.pos) && p.grip().is_some(), "{}", p.pos);
+            }
+            assert!((p.pos.y - 23.5 + 1.72).abs() < 0.01 && !p.flying && p.yaw.sin().abs() < 0.02 && p.yaw.cos() > 0.99, "{} {}", p.pos, p.yaw);
+            run(&mut p, &world, MoveInput { jump_pressed: true, ..Default::default() }, 1);
+            run(&mut p, &world, MoveInput::default(), 24);
+            assert!(p.on_ground && p.pos.y == 23.5 && p.pos.x > 1.5);
+        }
+        // Kosede degilken ve asagida yer yokken normal ziplar
+        for (high, x) in [(3, 3.0), (1, 1.6)] {
+            let (world, mut p) = at_wall(high);
+            p.place(vec3(x, 20.5 + high as f32, 0.0));
+            p.yaw = std::f32::consts::PI;
+            run(&mut p, &world, MoveInput { crouch: true, ..Default::default() }, 4);
+            run(&mut p, &world, press, 1);
+            assert!(p.grip().is_none() && p.vel.y > 0.0);
+        }
+    }
+
+    /// Capraz bakarken ve tek blokluk direkte de eller blogun ustunde kalir
+    #[test]
+    fn hands_stay_on_the_block() {
+        for (yaw, z) in [(0.6, 0.0), (-0.6, 0.0), (0.0, 0.45), (0.0, -0.45)] {
+            let mut world = flat_world();
+            world.set(2, 21, 0, crate::STONE);
+            world.set(2, 22, 0, crate::STONE);
+            let mut p = standing(&world);
+            p.place(vec3(1.15, 20.5, z));
+            run(&mut p, &world, MoveInput::default(), 2);
+            p.yaw = yaw;
+            jump_twice(&mut p, &world, false, 4, 8);
+            let g = p.grip().expect("tutunmadi");
+            assert!((g.x - 1.56).abs() < 0.001 && g.z.abs() <= 0.5 - crate::ledge::HANDS + 0.001, "{yaw} {z} {g}");
+        }
     }
 
     #[test]

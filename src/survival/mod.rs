@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 mod breath;
 pub mod corpse;
 pub mod crafting;
-mod energy;
+pub mod energy;
 pub mod hunger;
 mod inventory;
 mod items;

@@ -20,6 +20,7 @@ mod body;
 mod cubes;
 mod held;
 mod ledge;
+pub use ledge::draw_ledge_arms;
 mod ragdoll;
 #[cfg(test)]
 mod tests;
@@ -88,6 +89,8 @@ pub struct Pose {
     pub climb: Vec2,
     /// Kenara tutunma: (0..1 gecis, kenarin ayaktan ileri uzakligi, yuksekligi; blok)
     pub ledge: Vec3,
+    /// Kenar boyunca kayma: ellerin adimi (dongu; saga gidince artar) ve siddeti (0..1)
+    pub slide: Vec2,
     /// Olu: yere serilme (0 ayakta, 1 yatiyor)
     pub lying: f32,
     /// Ayaklarin durustaki yerine gore kaymasi (sol, sag; x: sola, y: yukari,

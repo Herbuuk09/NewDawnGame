@@ -295,7 +295,7 @@ pub(super) fn player_mats(def: &ModelDef, feet: Vec3, pose: &Pose) -> Vec<Mat4> 
     let root = body_root(feet, pose) * def.anchor();
     let [left, right] = [0, 1].map(|i| planted_leg(def, i, pose));
     let chop = if pose.axe > 0.0 && pose.crawl <= 0.0 && pose.lying <= 0.0 { axe::arms(def, pose.swing) } else { None };
-    let hang = if pose.ledge.x > 0.0 && pose.lying <= 0.0 { ledge::parts(def, pose) } else { None };
+    let hang = if pose.ledge.x > 0.0 && pose.lying <= 0.0 { ledge::parts(def, pose, 1.0) } else { None };
     models::pose_parts(def, &root, |n| {
         let planted = match n {
             "leg_left" => left.map(|l| l.0),

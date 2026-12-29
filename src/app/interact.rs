@@ -217,7 +217,14 @@ impl App {
             let right = f.front.cross(Vec3::Y).normalize_or_zero();
             let up = right.cross(f.front).normalize_or_zero();
             let front = (f.front + up * (breath * 0.0022 - nod)).normalize_or_zero();
-            f.camera = CameraSetup::first_person(f.eye + Vec3::Y * (breath * 0.011 + step.y) + right * step.x, front);
+            // Asiliyken bas kenarin ustunden bakar ve duvardan uzaklasir: tutan eller gorunur
+            let ledge = g.player_anim.ledge(g.body_yaw);
+            let hang = ledge.x * ((ledge.z - 0.4) / 1.2).clamp(0.0, 1.0);
+            let back = vec3(-g.body_yaw.cos(), 0.0, -g.body_yaw.sin()) * 0.30 * hang;
+            let lifted = f.eye + Vec3::Y * 0.28 * hang;
+            // Arkada blok varsa icine girmesin (yakin duzlem payiyla)
+            let eye = if solid(cell_of(lifted + back * 1.4)) { lifted } else { lifted + back };
+            f.camera = CameraSetup::first_person(eye + Vec3::Y * (breath * 0.011 + step.y) + right * step.x, front);
             f.camera.up = (Vec3::Y + right * roll).normalize();
         }
         f.camera = super::camera::zoom_out(f.camera, &mut g.camera_zoom, g.camera_view, f.eye, f.front, f.dt);

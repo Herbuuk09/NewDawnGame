@@ -142,6 +142,8 @@ pub struct Animator {
     /// Kenara tutunma (0..1) ve tutulan yer (bkz. `hold_ledge`)
     holding: f32,
     grip: Vec3,
+    /// `Pose::slide`
+    pub slide: Vec2,
 }
 
 /// Yere yatma / kalkma suresi (sn)
@@ -149,6 +151,9 @@ pub(super) const CRAWL_SECS: f32 = 0.6;
 
 /// Bir nefesin suresi (sn): 3600'u tam boler, saat basa donunce sicramaz
 pub(super) const BREATH_SECS: f32 = 4.0;
+
+/// Kenarda kayarken bir elin tek adimda aldigi yol (blok)
+pub(super) const HAND_STEP: f32 = 0.40;
 
 impl Animator {
     /// Birinci sahista nefes: -1 verilmis, 1 alinmis. `delay` sn geriden gelir;
@@ -392,6 +397,16 @@ impl Animator {
 
     /// Kenara tutunur ya da birakir; her karede bir kez
     pub fn hold_ledge(&mut self, grip: Option<Vec3>, dt: f32) {
+        let mut speed = 0.0;
+        if let (Some(to), Some(yaw), true) = (grip, self.wall_yaw(), self.holding > 0.5) {
+            // Saga dogru gidilen yol; atlayis ve isinlanma sayilmaz
+            let step = (to - self.grip).dot(vec3(-yaw.sin(), 0.0, yaw.cos()));
+            if step.abs() < 3.0 * dt {
+                self.slide.x = (self.slide.x + step / HAND_STEP).rem_euclid(1.0);
+                speed = step.abs() / dt.max(1e-4);
+            }
+        }
+        self.slide.y += ((speed / 0.8).min(1.0) - self.slide.y) * (1.0 - (-dt * 12.0).exp());
         self.grip = grip.unwrap_or(self.grip);
         self.holding = (self.holding + if grip.is_some() { dt / 0.10 } else { -dt / 0.16 }).clamp(0.0, 1.0);
     }
@@ -407,11 +422,6 @@ impl Animator {
     pub fn wall_yaw(&self) -> Option<f32> {
         let to = self.prev.map_or(Vec3::ZERO, |p| self.grip - p);
         (self.holding > 0.0 && to.y > 0.2 && vec2(to.x, to.z).length() > 0.2).then(|| to.z.atan2(to.x))
-    }
-
-    /// Gozden tutulan kenara ve ellerin onu ne kadar tuttugu (0..1)
-    pub(super) fn hands_on_ledge(&self, eye: Vec3) -> (Vec3, f32) {
-        (self.grip - eye, ledge::hold(self.ledge(0.0)))
     }
 
     /// `Pose::climb`: her el yarim blok (iki basamak) yukari uzanir
@@ -493,7 +503,9 @@ pub struct RemoteAvatar {
     crouch: bool,
     crawl: bool,
     climb: bool,
+    /// Tuttugu kenar: agdan gelen ve `pos` gibi yumusak izlenen yeri
     ledge: Option<Vec3>,
+    ledge_seen: Option<Vec3>,
     held: u8,
     /// Son gorulen vurus sayaci (None: henuz durum gelmedi; ilk durum vurus oynatmaz)
     last_swing_seq: Option<u8>,
@@ -515,6 +527,7 @@ impl RemoteAvatar {
             crawl: false,
             climb: false,
             ledge: None,
+            ledge_seen: None,
             held: 0,
             last_swing_seq: None,
             hurt: 0.0,
@@ -546,6 +559,9 @@ impl RemoteAvatar {
         self.crouch = s.crouch;
         self.crawl = s.crawl;
         self.ledge = s.ledge.map(Vec3::from);
+        if self.ledge_seen.is_none() || self.ledge.is_none() {
+            self.ledge_seen = self.ledge;
+        }
         self.held = s.held;
     }
 
@@ -580,7 +596,10 @@ impl RemoteAvatar {
         self.last_y = self.pos.y;
         let climbing = self.climb && !standing;
         self.anim.update(self.pos, grounded || climbing || self.ledge.is_some(), dt);
-        self.anim.hold_ledge(self.ledge, dt);
+        if let (Some(seen), Some(to)) = (&mut self.ledge_seen, self.ledge) {
+            *seen += (to - *seen) * (dt * 14.0).min(1.0);
+        }
+        self.anim.hold_ledge(self.ledge_seen, dt);
         self.anim.crawl_to(self.crawl, dt);
         self.anim.climb_to(climbing, dt);
 
@@ -644,6 +663,7 @@ impl RemoteAvatar {
             crawl: self.anim.crawl(),
             climb: self.anim.climb(),
             ledge: self.anim.ledge(self.yaw),
+            slide: self.anim.slide,
             lying: 0.0,
             feet: self.anim.feet(self.yaw),
             hips: self.anim.hips(),

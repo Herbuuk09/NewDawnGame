@@ -48,6 +48,7 @@ fn own_pose(g: &Game, held: Option<u8>) -> Pose {
         crawl: g.player_anim.crawl(),
         climb: g.player_anim.climb(),
         ledge: g.player_anim.ledge(g.body_yaw),
+        slide: g.player_anim.slide,
         air: g.player_anim.air,
         time: g.player_anim.time,
         held,
@@ -174,8 +175,7 @@ fn draw_hand(g: &Game, gfx: &Gfx, f: &Frame, rel: Vec3) {
     crate::character::set_light_tint(sky::tint_at(&g.world, &gfx.scene_light, f.eye));
     draw_first_person_hand(
         hand_camera.matrix() * Mat4::from_translation(Vec3::NEG_Y * f.camera.hand_drop),
-        f.eye,
-        rel,
+        f.eye - rel,
         f.front,
         &g.player_anim,
         &Look::local(),
@@ -457,6 +457,9 @@ impl App {
             if let Some(id) = f.held.filter(|_| !pose.hands_busy()) {
                 draw_held_item(hand, id, &gfx.textures.blocks);
             }
+        } else if view.draw_hand && !g.health.dead && pose.ledge.x > 0.0 {
+            crate::character::set_light_tint(sky::tint_at(&g.world, &scene_light, f.eye));
+            crate::character::draw_ledge_arms(g.player.render_pos(), &pose, &Look::local());
         }
         // Ag oyunculari: yumusak hareket + yurume animasyonu, kafa bakis yonune,
         // comelme / kol vurusu / eldeki esya agdan; kendi gorunumleriyle.
@@ -519,7 +522,7 @@ impl App {
             get_internal_gl().quad_gl.pop_model_matrix();
         }
 
-        if view.draw_hand && !g.health.dead {
+        if view.draw_hand && !g.health.dead && pose.ledge.x <= 0.0 {
             draw_hand(g, gfx, f, rel);
         }
         crate::render::set_hdr(false);

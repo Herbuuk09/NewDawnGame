@@ -1,4 +1,4 @@
-//! Enerji: kostukca azalir, kosma bitince kisa bir beklemeden sonra yavasca
+//! Enerji: kostukca, ziplayinca ve kenara tutununca azalir, durunca kisa bir beklemeden sonra yavasca
 //! dolar. Yemekle ilgisi yok (tokluk: hunger.rs).
 
 /// Tam enerji (cubukta "10/10")
@@ -9,15 +9,24 @@ const SPRINT_SECS: f32 = 15.0;
 const REST_SECS: f32 = 1.5;
 /// Bostan tam dolma suresi (sn)
 const REFILL_SECS: f32 = 14.0;
-/// Enerji bitince yeniden kosmak icin gereken en az enerji
+/// Bir ziplama, kenari yakalama ve kenarin ustune cikma
+pub const JUMP_COST: f32 = 0.3;
+pub const GRAB_COST: f32 = 0.4;
+pub const CLIMB_COST: f32 = 1.2;
+/// Kenardan kenara atlama
+pub const LEAP_COST: f32 = 0.8;
+/// Kenarda asili durmanin ve yana kaymanin saniyelik bedeli
+pub const HANG_COST: f32 = 0.35;
+pub const SLIDE_COST: f32 = 0.8;
+/// Enerji bitince yeniden kosmak ve tutunmak icin gereken en az enerji
 const RECOVERED: f32 = 2.0;
 
 pub struct Energy {
     /// 0..MAX_ENERGY
     level: f32,
-    /// Son kosmadan bu yana gecen sure
+    /// Son yorulmadan bu yana gecen sure
     rest: f32,
-    /// Tukendi: biraz dolana kadar kosulamaz
+    /// Tukendi: biraz dolana kadar kosulamaz, tutunulamaz
     tired: bool,
 }
 
@@ -36,16 +45,23 @@ impl Energy {
         self.level
     }
 
-    pub fn can_sprint(&self) -> bool {
-        !self.tired
+    pub fn tired(&self) -> bool {
+        self.tired
+    }
+
+    /// Bir hareketin bedeli
+    pub fn spend(&mut self, cost: f32) {
+        if cost > 0.0 {
+            self.rest = 0.0;
+            self.level = (self.level - cost).max(0.0);
+            self.tired |= self.level <= 0.0;
+        }
     }
 
     pub fn tick(&mut self, dt: f32, sprinting: bool) {
         let max = MAX_ENERGY as f32;
         if sprinting {
-            self.rest = 0.0;
-            self.level = (self.level - dt * max / SPRINT_SECS).max(0.0);
-            self.tired |= self.level <= 0.0;
+            self.spend(dt * max / SPRINT_SECS);
             return;
         }
         self.rest += dt;
@@ -68,7 +84,7 @@ mod tests {
     fn sprinting_drains_then_rest_refills_slowly() {
         let mut e = Energy::new();
         run(&mut e, SPRINT_SECS / 2.0, true);
-        assert!((e.level() - 5.0).abs() < 0.1 && e.can_sprint());
+        assert!((e.level() - 5.0).abs() < 0.1 && !e.tired());
         // Bekleme bitmeden dolmaz
         run(&mut e, REST_SECS - 0.2, false);
         assert!((e.level() - 5.0).abs() < 0.1);
@@ -77,22 +93,36 @@ mod tests {
     }
 
     #[test]
+    fn moves_cost_energy_and_delay_the_refill() {
+        let mut e = Energy::new();
+        for cost in [JUMP_COST, GRAB_COST, CLIMB_COST] {
+            e.spend(cost);
+        }
+        let left = e.level();
+        assert!((left - (MAX_ENERGY as f32 - JUMP_COST - GRAB_COST - CLIMB_COST)).abs() < 0.001);
+        run(&mut e, REST_SECS - 0.2, false);
+        assert_eq!(e.level(), left);
+        e.spend(99.0);
+        assert!(e.level() == 0.0 && e.tired());
+    }
+
+    #[test]
     fn empty_energy_stops_sprinting_until_recovered() {
         let mut e = Energy::new();
         run(&mut e, SPRINT_SECS + 0.5, true);
-        assert!(e.level() == 0.0 && !e.can_sprint());
+        assert!(e.level() == 0.0 && e.tired());
         run(&mut e, REST_SECS + 1.0, false);
-        assert!(e.level() > 0.0 && !e.can_sprint());
+        assert!(e.level() > 0.0 && e.tired());
         run(&mut e, REFILL_SECS * 0.2, false);
-        assert!(e.can_sprint());
+        assert!(!e.tired());
     }
 
     #[test]
     fn saved_energy_continues_where_it_was() {
         let mut e = Energy::from_saved(0.0);
-        assert!(e.level() == 0.0 && !e.can_sprint());
+        assert!(e.level() == 0.0 && e.tired());
         run(&mut e, REST_SECS - 0.2, false);
         assert_eq!(e.level(), 0.0);
-        assert!(Energy::from_saved(5.0).can_sprint());
+        assert!(!Energy::from_saved(5.0).tired());
     }
 }

@@ -52,18 +52,26 @@ pub(super) fn draw_pose_sheet(eye: Vec3, textures: &std::collections::HashMap<(u
     }
 }
 
-/// `--bench-shot poses:254`: kenara tutunma; asili, sonra cikisin alti ani
+/// `--bench-shot poses:254`: kenara tutunma; asili, cikisin alti
+/// ani ve ustte arkadan, saga kaymanin dort ani
 pub(super) fn draw_ledge_sheet(eye: Vec3) {
     crate::character::clear_light_tint();
-    let steps = [(0.36, 1.85), (0.36, 1.5), (0.36, 1.15), (0.36, 0.8), (0.36, 0.5), (0.2, 0.2), (0.0, 0.0)];
+    let steps = [(0.37, 1.72), (0.37, 1.45), (0.36, 1.15), (0.36, 0.8), (0.36, 0.5), (0.2, 0.2), (0.0, 0.0)];
     for (i, (ahead, high)) in steps.into_iter().enumerate() {
-        let at = eye + vec3(7.5, 0.4 - high, i as f32 * 1.7 - 5.1);
-        let yaw = PI * 0.5 + 0.1;
+        let at = eye + vec3(8.5, 0.4 - high, i as f32 * 2.0 - 6.4);
+        let yaw = PI * 0.5;
         let pose = Pose { body_yaw: yaw, ledge: vec3(1.0, ahead, high), time: 1.0, ..Default::default() };
         draw_character(at, &pose, &Look::local(), 1.0);
-        // Kenar
-        let edge = eye + vec3(7.5, 0.38, i as f32 * 1.7 - 5.1) + vec3(yaw.cos(), 0.0, yaw.sin()) * ahead;
-        draw_cube(edge, Vec3::splat(0.05), None, RED);
+        // Tutulan blok: eller tam ust kenarinda
+        let block = at + vec3(yaw.cos(), 0.0, yaw.sin()) * (ahead + 0.44) + Vec3::Y * (high - 0.5);
+        draw_cube(block, vec3(0.7, 1.0, 1.0), None, GRAY);
+    }
+    for i in 0..4 {
+        let at = eye + vec3(8.0, 1.2, i as f32 * 1.6 - 2.4);
+        let slide = vec2(i as f32 * 0.25 + 0.12, 1.0);
+        let pose = Pose { ledge: vec3(1.0, 0.37, 1.72), slide, time: 1.0, ..Default::default() };
+        draw_character(at, &pose, &Look::local(), 1.0);
+        draw_cube(at + vec3(0.81, 1.22, 0.0), vec3(1.0, 1.0, 1.6), None, GRAY);
     }
 }
 
