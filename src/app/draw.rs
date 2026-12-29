@@ -1,5 +1,5 @@
 //! 3B dunyanin cizimi ve ustune binen ekran efektleri.
-use super::bench_scenes::{draw_lying_sheet, draw_pose_sheet};
+use super::bench_scenes::{draw_ledge_sheet, draw_lying_sheet, draw_pose_sheet};
 use super::*;
 use crate::character::head_yaw_for;
 
@@ -47,6 +47,7 @@ fn own_pose(g: &Game, held: Option<u8>) -> Pose {
         crouch: g.player.crouching,
         crawl: g.player_anim.crawl(),
         climb: g.player_anim.climb(),
+        ledge: g.player_anim.ledge(g.body_yaw),
         air: g.player_anim.air,
         time: g.player_anim.time,
         held,
@@ -173,7 +174,8 @@ fn draw_hand(g: &Game, gfx: &Gfx, f: &Frame, rel: Vec3) {
     crate::character::set_light_tint(sky::tint_at(&g.world, &gfx.scene_light, f.eye));
     draw_first_person_hand(
         hand_camera.matrix() * Mat4::from_translation(Vec3::NEG_Y * f.camera.hand_drop),
-        f.eye - rel,
+        f.eye,
+        rel,
         f.front,
         &g.player_anim,
         &Look::local(),
@@ -452,7 +454,7 @@ impl App {
         if view.draw_model && !g.health.dead {
             crate::character::set_light_tint(sky::tint_at(&g.world, &scene_light, g.player.pos + vec3(0.0, 1.2, 0.0)));
             let hand = draw_character(g.player.render_pos(), &pose, &Look::local(), 1.0);
-            if let Some(id) = f.held {
+            if let Some(id) = f.held.filter(|_| !pose.hands_busy()) {
                 draw_held_item(hand, id, &gfx.textures.blocks);
             }
         }
@@ -463,13 +465,15 @@ impl App {
             r.avatar.set_climbing(crate::world::on_ladder(&g.world, r.avatar.pos));
             r.avatar.tick(f.dt, &|p| crate::world::floor_near(&g.world, p));
             crate::character::set_light_tint(sky::tint_at(&g.world, &scene_light, r.avatar.pos + vec3(0.0, 1.2, 0.0)));
-            let hand = draw_character(r.avatar.pos, &r.avatar.pose(), &r.look, 1.0);
-            if let Some(id) = r.avatar.held() {
+            let pose = r.avatar.pose();
+            let hand = draw_character(r.avatar.pos, &pose, &r.look, 1.0);
+            if let Some(id) = r.avatar.held().filter(|_| !pose.hands_busy()) {
                 draw_held_item(hand, id, &gfx.textures.blocks);
             }
         }
 
         match self.bench.as_ref().map(|b| b.shot()) {
+            Some(bench::BenchShot::Poses(254)) => draw_ledge_sheet(f.eye),
             Some(bench::BenchShot::Poses(255)) => draw_lying_sheet(f.eye, &gfx.textures.blocks),
             Some(bench::BenchShot::Poses(_)) => draw_pose_sheet(f.eye, &gfx.textures.blocks),
             _ => {}

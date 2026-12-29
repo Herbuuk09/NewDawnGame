@@ -14,7 +14,7 @@ pub use mob_proto::*;
 /// Protokol degisince artir: eski surumle yeni surum birbirine baglanmaz
 /// (yanlis yorumlanan mesajlar yerine temiz bir "baglanamadi" olur).
 /// (Herkes araziyi kendi uretir: dunya uretimi degisince de artirilmali.)
-pub const PROTOCOL_ID: u64 = 0x4D43_4441_576B; // + merdiven
+pub const PROTOCOL_ID: u64 = 0x4D43_4441_576C; // + kenara tutunma
 pub const DEFAULT_PORT: u16 = 5000;
 pub const MAX_CLIENTS: usize = 16;
 pub const MAX_NAME_CHARS: usize = 16;
@@ -73,6 +73,9 @@ pub struct PlayerStateData {
     /// Surunuyor mu (1 blokluk bosluk)
     #[serde(default)]
     pub crawl: bool,
+    /// Tutunup ciktigi kenar
+    #[serde(default)]
+    pub ledge: Option<[f32; 3]>,
     /// Elde tutulan esya id'si (0 = bos el)
     #[serde(default)]
     pub held: u8,
@@ -1151,6 +1154,7 @@ mod tests {
     fn player_state_roundtrip_and_defaults() {
         let state = PlayerStateData {
             crawl: true,
+            ledge: Some([1.5, 3.5, 3.0]),
             p: [1.0, 2.0, 3.0],
             yaw: -2.5,
             pitch: 0.75,

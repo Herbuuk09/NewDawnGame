@@ -175,10 +175,11 @@ pub(super) fn upright(yaw: f32, lean: f32) -> Mat4 {
 }
 
 /// Birinci sahis el / eldeki esya. Sahnenin kendi kamerasi (`view_proj`) ile
-/// ayni gorunur; `rebind` kameradan sonra sahne hedefini tekrar baglar.
+/// ayni gorunur; `eye` dunyada, cizim `rel`e gore. `rebind` kameradan sonra sahne hedefini tekrar baglar.
 pub fn draw_first_person_hand(
     view_proj: Mat4,
     eye: Vec3,
+    rel: Vec3,
     front: Vec3,
     anim: &Animator,
     look: &Look,
@@ -199,6 +200,8 @@ pub fn draw_first_person_hand(
     });
     rebind();
 
+    let to_ledge = anim.hands_on_ledge(eye);
+    let eye = eye - rel;
     // Kamera cercevesi: x = ekranin sagi, y = yukari, z = bakis yonu
     let right = front.cross(Vec3::Y).normalize_or_zero();
     let up = right.cross(front).normalize_or_zero();
@@ -222,6 +225,9 @@ pub fn draw_first_person_hand(
     let hit = (s * PI).sin();
     let hit2 = (s.sqrt() * PI).sin();
 
+    if draw_hands_on_ledge(to_ledge, look, (eye, right, up, front), brightness) {
+        return;
+    }
     if let Some(id) = held {
         let view = Mat4::from_cols(right.extend(0.0), up.extend(0.0), (-front).extend(0.0), eye.extend(1.0));
         let bob = Mat4::from_translation(vec3(bob_x, bob_y + breathe, 0.0)) * Mat4::from_rotation_x(breath * 0.008);
@@ -270,4 +276,27 @@ pub fn draw_first_person_hand(
         models::add_parts(&mut batch, pi, &mats, 0.0, brightness, texture.as_ref());
         batch.flush();
     }
+}
+
+/// Birinci sahista kenari tutan iki el. Kenar gorus disindaysa eller ekranin
+/// kenarinda kalir. `to`: gozden kenara, `k`: tutma siddeti; tutunmuyorsa false.
+fn draw_hands_on_ledge((to, k): (Vec3, f32), look: &Look, (eye, right, up, front): (Vec3, Vec3, Vec3, Vec3), brightness: f32) -> bool {
+    let reg = models::registry();
+    let Some((pi, def)) = models::index_in(&reg, models::PLAYER_NAME).and_then(|pi| Some((pi, reg.get(pi as usize)?))).filter(|_| k > 0.0) else {
+        return false;
+    };
+    let view = Mat4::from_cols(right.extend(0.0), up.extend(0.0), (-front).extend(0.0), eye.extend(1.0));
+    // Baska yone bakinca eller gorunmez
+    let facing = vec2(to.x, to.z).normalize_or_zero().dot(vec2(front.x, front.z).normalize_or_zero());
+    let k = if to.y < -1.0 { k } else { k * animator::smooth((facing - 0.2) / 0.5) };
+    let at = vec3(to.dot(right).clamp(-0.5, 0.5), to.dot(up).clamp(-0.30, 0.05), -to.dot(front).clamp(0.85, 1.05));
+    let texture = player_texture(def, look, false);
+    let mut batch = CubeBatch::new();
+    for (name, place) in ledge::arms_in_view(def, at, k).into_iter().flatten() {
+        if let Some(i) = def.part(name) {
+            models::add_parts(&mut batch, pi, &models::subtree(def, i, view * place), 0.0, brightness, texture.as_ref());
+        }
+    }
+    batch.flush();
+    true
 }

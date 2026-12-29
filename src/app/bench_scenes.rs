@@ -52,6 +52,21 @@ pub(super) fn draw_pose_sheet(eye: Vec3, textures: &std::collections::HashMap<(u
     }
 }
 
+/// `--bench-shot poses:254`: kenara tutunma; asili, sonra cikisin alti ani
+pub(super) fn draw_ledge_sheet(eye: Vec3) {
+    crate::character::clear_light_tint();
+    let steps = [(0.36, 1.85), (0.36, 1.5), (0.36, 1.15), (0.36, 0.8), (0.36, 0.5), (0.2, 0.2), (0.0, 0.0)];
+    for (i, (ahead, high)) in steps.into_iter().enumerate() {
+        let at = eye + vec3(7.5, 0.4 - high, i as f32 * 1.7 - 5.1);
+        let yaw = PI * 0.5 + 0.1;
+        let pose = Pose { body_yaw: yaw, ledge: vec3(1.0, ahead, high), time: 1.0, ..Default::default() };
+        draw_character(at, &pose, &Look::local(), 1.0);
+        // Kenar
+        let edge = eye + vec3(7.5, 0.38, i as f32 * 1.7 - 5.1) + vec3(yaw.cos(), 0.0, yaw.sin()) * ahead;
+        draw_cube(edge, Vec3::splat(0.05), None, RED);
+    }
+}
+
 /// `--bench-shot poses:255`: surunme (dort an), ceset ve iskelet
 pub(super) fn draw_lying_sheet(eye: Vec3, textures: &std::collections::HashMap<(u8, u8), Texture2D>) {
     crate::character::clear_light_tint();

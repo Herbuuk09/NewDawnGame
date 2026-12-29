@@ -210,6 +210,7 @@ impl App {
             crouch: g.player.crouching,
             flying: g.player.flying,
             crawl: g.player.crawling,
+            ledge: g.player.grip().map(|p| p.to_array()),
             held: g.inventory.selected_block(g.selected).unwrap_or(0),
             swing_seq: g.swing_seq,
             dead: g.health.dead,

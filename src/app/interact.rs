@@ -211,6 +211,9 @@ impl App {
             // adimlarla oynar. Nisan (f.eye, f.front) sabit kalir: secilen blok degismez
             let breath = if g.health.dead { 0.0 } else { g.player_anim.breath(0.0) };
             let (step, roll, nod) = if g.health.dead { Default::default() } else { g.player_anim.head_step() };
+            // Kenara cikarken bas asagi egilir ve yuklenilen kola yatar
+            let pull = (g.player.ledge_progress() * std::f32::consts::PI).sin();
+            let (roll, nod) = (roll + 0.035 * pull, nod + 0.10 * pull);
             let right = f.front.cross(Vec3::Y).normalize_or_zero();
             let up = right.cross(f.front).normalize_or_zero();
             let front = (f.front + up * (breath * 0.0022 - nod)).normalize_or_zero();
@@ -236,7 +239,8 @@ impl App {
             && !self.game.inventory_open
             && !self.game.map_open
             && !self.game.admin_open
-            && !self.game.health.dead;
+            && !self.game.health.dead
+            && self.game.player.grip().is_none();
         let g = &mut self.game;
         g.break_cooldown = (g.break_cooldown - f.dt).max(0.0);
         g.place_cooldown = (g.place_cooldown - f.dt).max(0.0);
@@ -325,7 +329,7 @@ impl App {
         let mut placed_block: Option<(Cell, u8)> = None;
         let held = g.inventory.selected_block(g.selected);
         f.held = match self.bench.as_ref().map(|b| b.shot()) {
-            Some(crate::bench::BenchShot::Poses(id)) => (id != 0 && id != 255).then_some(id),
+            Some(crate::bench::BenchShot::Poses(id)) => (id != 0 && id < 254).then_some(id),
             _ => held,
         };
         // Orta tik: bakilan blok cubuktaysa yuvasi secilir, cantadaysa secili yuvaya gelir

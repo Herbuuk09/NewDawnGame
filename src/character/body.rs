@@ -295,6 +295,7 @@ pub(super) fn player_mats(def: &ModelDef, feet: Vec3, pose: &Pose) -> Vec<Mat4> 
     let root = body_root(feet, pose) * def.anchor();
     let [left, right] = [0, 1].map(|i| planted_leg(def, i, pose));
     let chop = if pose.axe > 0.0 && pose.crawl <= 0.0 && pose.lying <= 0.0 { axe::arms(def, pose.swing) } else { None };
+    let hang = if pose.ledge.x > 0.0 && pose.lying <= 0.0 { ledge::parts(def, pose) } else { None };
     models::pose_parts(def, &root, |n| {
         let planted = match n {
             "leg_left" => left.map(|l| l.0),
@@ -309,6 +310,9 @@ pub(super) fn player_mats(def: &ModelDef, feet: Vec3, pose: &Pose) -> Vec<Mat4> 
             let busy = pose.swing > 0.0 && matches!(n, "arm_right" | "forearm_right");
             if pose.climb.x > 0.0 && !busy {
                 own = Some(blend(own.unwrap_or_default(), climb_part_pose(n, pose).unwrap_or_default(), smooth(pose.climb.x)));
+            }
+            if let Some((_, m, k)) = hang.iter().flatten().find(|p| p.0 == n) {
+                own = Some(blend(own.unwrap_or_default(), *m, *k));
             }
             match chop.iter().flatten().find(|a| a.0 == n) {
                 Some(a) => Some(blend(own.unwrap_or_default(), a.1, smooth(pose.axe))),

@@ -19,6 +19,7 @@ mod axe;
 mod body;
 mod cubes;
 mod held;
+mod ledge;
 mod ragdoll;
 #[cfg(test)]
 mod tests;
@@ -85,6 +86,8 @@ pub struct Pose {
     pub crawl: f32,
     /// Merdivene tirmanma: (0..1 gecis, yukseklikle ilerleyen dongu, radyan)
     pub climb: Vec2,
+    /// Kenara tutunma: (0..1 gecis, kenarin ayaktan ileri uzakligi, yuksekligi; blok)
+    pub ledge: Vec3,
     /// Olu: yere serilme (0 ayakta, 1 yatiyor)
     pub lying: f32,
     /// Ayaklarin durustaki yerine gore kaymasi (sol, sag; x: sola, y: yukari,
@@ -97,4 +100,11 @@ pub struct Pose {
     pub jump: Vec3,
     /// Ziplarken onde olan bacak: 1 sol, -1 sag
     pub lead: f32,
+}
+
+impl Pose {
+    /// Iki el de kenari tutuyor: eldeki esya gorunmez
+    pub fn hands_busy(&self) -> bool {
+        ledge::hold(self.ledge) > 0.4
+    }
 }

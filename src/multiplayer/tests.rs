@@ -249,6 +249,7 @@ fn replication_matrix() {
     // --- PlayerState: her alan iki yone ve istemciden istemciye
     let ali_state = PlayerStateData {
         crawl: false,
+        ledge: Some([0.5, 21.5, 0.0]),
         p: [0.0, 20.0, 0.0],
         yaw: 0.5,
         pitch: -0.25,
@@ -261,6 +262,7 @@ fn replication_matrix() {
     };
     let host_state = PlayerStateData {
         crawl: false,
+        ledge: None,
         p: [3.0, 21.0, -4.0],
         yaw: -1.0,
         pitch: 0.5,

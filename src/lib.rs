@@ -15,6 +15,7 @@ pub mod embed_clip;
 pub mod engine_link;
 pub mod falling;
 pub mod intro;
+mod ledge;
 pub mod map;
 pub mod mobs;
 pub mod mods;

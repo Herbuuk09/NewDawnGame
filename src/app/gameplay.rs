@@ -307,8 +307,9 @@ impl App {
         // Cizilen konumla: tikler (20 Hz) arasinda da ayaklar yere sabit kalsin
         g.player_anim.sprinting = Some(g.player.sprinting);
         g.player_anim.turn_head(g.player.yaw, g.player.pitch, f.dt);
-        g.player_anim.update(g.player.render_pos(), g.player.on_ground || g.player.climbing, f.dt);
+        g.player_anim.update(g.player.render_pos(), g.player.on_ground || g.player.climbing || g.player.grip().is_some(), f.dt);
         g.player_anim.climb_to(g.player.climbing, f.dt);
+        g.player_anim.hold_ledge(g.player.grip(), f.dt);
         g.player_anim.crawl_to(g.player.crawling, f.dt);
         // Govde yonu: birinci sahiste bakisa kilitli (F5'e basinca hizali baslar),
         // ucuncu sahiste kafa 45 dereceye kadar govdeden bagimsiz doner.
@@ -318,6 +319,8 @@ impl App {
         } else {
             g.player.yaw
         };
+        // Kenara tutunurken govde duvara donuk kalir
+        g.body_yaw = g.player_anim.wall_yaw().unwrap_or(g.body_yaw);
         g.player_anim.step_feet(g.body_yaw, g.player.on_ground, f.dt, g.player.pos.y, &|p| crate::world::floor_near(&g.world, p));
         // Olum nedeni: bu karede olduren hasarin kaynagi
         let mut cause = DeathCause::Other;

@@ -63,6 +63,23 @@ pub(super) fn twist(s: f32) -> f32 {
     moment(&BODY, s).twist
 }
 
+/// Iki kemikli ters kinematik: (kol, on kol) donusu ve elin vardigi yer.
+/// `pole`: dirsegin baktigi yon
+pub(super) fn reach(shoulder: Vec3, elbow: Vec3, hand: Vec3, to: Vec3, pole: Vec3) -> (Quat, Quat, Vec3) {
+    let (upper, lower) = (elbow - shoulder, hand - elbow);
+    let (a, b) = (upper.length(), lower.length());
+    let way = to - shoulder;
+    let d = way.length().clamp((a - b).abs() + 1e-3, (a + b) * 0.999);
+    let dir = way.normalize_or(Vec3::NEG_Y);
+    let ahead = (a * a - b * b + d * d) / (2.0 * d);
+    let side = (pole - dir * pole.dot(dir)).normalize_or(Vec3::X);
+    let bend = shoulder + dir * ahead + side * (a * a - ahead * ahead).max(0.0).sqrt();
+    let end = shoulder + dir * d;
+    let first = Quat::from_rotation_arc(upper.normalize(), (bend - shoulder).normalize());
+    let second = Quat::from_rotation_arc(lower.normalize(), (end - bend).normalize());
+    (first, second, end)
+}
+
 /// Kol, on kol ve el donusumleri (parcalarin kendi pivotunda), adlariyla
 pub(super) fn arms(def: &ModelDef, s: f32) -> Option<[(&'static str, Mat4); 5]> {
     let pivot = |n: &str| def.part(n).map(|i| def.parts[i].pivot);
@@ -72,26 +89,9 @@ pub(super) fn arms(def: &ModelDef, s: f32) -> Option<[(&'static str, Mat4); 5]> 
     let grip = k.grip * px + vec3(pivot("body")?.x, 0.0, pivot("body")?.z);
     let hand = pivot("hand_right")?;
     let mirror = |v: Vec3| vec3(-v.x, v.y, v.z);
-    // Iki kemikli ters kinematik: (kol, on kol) donusu ve elin vardigi yer
-    let reach = |shoulder: Vec3, elbow: Vec3, hand: Vec3, to: Vec3, out: f32| {
-        let (upper, lower) = (elbow - shoulder, hand - elbow);
-        let (a, b) = (upper.length(), lower.length());
-        let way = to - shoulder;
-        let d = way.length().clamp((a - b).abs() + 1e-3, (a + b) * 0.999);
-        let dir = way.normalize_or(Vec3::NEG_Y);
-        let ahead = (a * a - b * b + d * d) / (2.0 * d);
-        // Dirsek disa ve asagi bakar
-        let pole = vec3(out, -0.9, -0.3);
-        let side = (pole - dir * pole.dot(dir)).normalize_or(Vec3::X);
-        let bend = shoulder + dir * ahead + side * (a * a - ahead * ahead).max(0.0).sqrt();
-        let end = shoulder + dir * d;
-        let first = Quat::from_rotation_arc(upper.normalize(), (bend - shoulder).normalize());
-        let second = Quat::from_rotation_arc(lower.normalize(), (end - bend).normalize());
-        (first, second, end)
-    };
     let gap = along * HAND_GAP;
-    let (ra, rf, end) = reach(pivot("arm_right")?, pivot("forearm_right")?, hand, grip + gap, -1.0);
-    let (la, lf, _) = reach(pivot("arm_left")?, pivot("forearm_left")?, mirror(hand), grip - gap, 1.0);
+    let (ra, rf, end) = reach(pivot("arm_right")?, pivot("forearm_right")?, hand, grip + gap, vec3(-1.0, -0.9, -0.3));
+    let (la, lf, _) = reach(pivot("arm_left")?, pivot("forearm_left")?, mirror(hand), grip - gap, vec3(1.0, -0.9, -0.3));
     let turned_by = Mat4::from_quat;
     Some([
         ("arm_right", turned_by(ra)),
