@@ -312,8 +312,17 @@ fn double(src: &Image) -> Image {
     })
 }
 
-/// Kodla cizilen esya: 8x8 hucreler inceltilir, ust ve alt kenari isiklanir
+/// Esya: voxel modelinin resmi. Modeli olmayan duz simgelerde 8x8 hucreler
+/// inceltilir, ust ve alt kenari isiklanir
 fn paint_item(id: u8, size: usize) -> Image {
+    if let Some((model, tint)) = crate::item_models::find(id) {
+        let icon = resample(&model.icon, 0, 0, model.icon.width as usize, size);
+        let tint: Px = tint.into();
+        return paint(size, size, |x, y| {
+            let c = pixel(&icon, x, y);
+            std::array::from_fn(|i| (c[i] as u32 * tint[i] as u32 / 255) as u8)
+        });
+    }
     let cells = super::icons::glyph_cells(id);
     let coarse = paint(16, 16, |x, y| {
         let (cx, cy) = ((x as f32 + 0.5) / 2.0, (y as f32 + 0.5) / 2.0);
@@ -523,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn stick_stays_in_one_piece_after_smoothing() {
+    fn stick_icon_stays_in_one_piece() {
         let img = paint_item(crate::STICK, 32);
         // Her satirda en az bir dolu piksel: cubuk kopmaz
         let row = |y: i32| (0..32).any(|x| pixel(&img, x, y)[3] > 0);

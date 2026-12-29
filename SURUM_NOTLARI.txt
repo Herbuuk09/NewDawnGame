@@ -5,6 +5,13 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.30.0 ===
+
+Yeni
+- Butun esyalar voxel model oldu: aletler, mesale, komur, demir kulce, etler, tohum, bugday, cubuk.
+- Ayni modeller elde, yerde ve envanterde gorunur. Tahta, tas ve demir aletler agzindan ve bagindan ayirt edilir.
+- Elde ve yerde duran mesalenin alevi dalgalanir; suya dusen mesale soner.
+
 === Pre-Alpha v0.29.0 ===
 
 Yeni

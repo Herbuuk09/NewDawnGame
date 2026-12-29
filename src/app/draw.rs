@@ -97,7 +97,7 @@ fn draw_entity_shadows(
         draw_corpses(&g.world.corpses, camera_position, &|_| WHITE);
         g.mobs.draw_shadows(camera_position, frame.cascade(cascade), rel);
         g.falling.draw(&gfx.textures.blocks, |_| WHITE);
-        g.dropped.draw(&gfx.textures.blocks, get_time() as f32, &|_| WHITE);
+        g.dropped.draw(&gfx.textures.blocks, camera_position, get_time() as f32, &|_| WHITE);
         unsafe {
             get_internal_gl().quad_gl.pop_model_matrix();
         }
@@ -473,7 +473,7 @@ impl App {
             b.add(bench::S_MOB_DRAW, mobs_started);
         }
         g.falling.draw(&gfx.textures.blocks, tint);
-        g.dropped.draw(&gfx.textures.blocks, get_time() as f32, &tint);
+        g.dropped.draw(&gfx.textures.blocks, camera_position, get_time() as f32, &tint);
         sky::draw_clouds(camera_position, g.world.time_of_day, hours);
         crate::character::clear_light_tint();
         g.particles.draw();

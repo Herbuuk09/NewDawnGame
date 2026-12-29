@@ -34,8 +34,7 @@
   "description": "Oyunun varsayilan piksel texture paketi",
   "format": 2,
   "items": {
-    "grass": "items/grass.png",
-    "wooden_pickaxe": "items/wooden_pickaxe.png"
+    "grass": "items/grass.png"
   },
   "name": "default pack",
   "ui": {

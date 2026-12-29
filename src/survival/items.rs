@@ -1,7 +1,6 @@
 // Yere dusen esyalar: fizik, toplama ve cizim.
-use super::{is_tool_or_item, Inventory, Stack};
+use super::{Inventory, Stack};
 use crate::world::{cell_of, is_solid, solid_top, World};
-use crate::WOODEN_PICKAXE;
 use macroquad::prelude::*;
 use std::collections::HashMap;
 
@@ -302,9 +301,10 @@ impl DroppedItems {
         picked_any
     }
 
-    pub fn draw(&self, textures: &HashMap<(u8, u8), Texture2D>, time: f32, tint: &dyn Fn(Vec3) -> Color) {
+    pub fn draw(&self, textures: &HashMap<(u8, u8), Texture2D>, camera: Vec3, time: f32, tint: &dyn Fn(Vec3) -> Color) {
         // Butun esyalar tek biriktiricide: doku basina tek cizim (bkz. CubeBatch)
         let mut batch = crate::character::CubeBatch::new();
+        let mut fire = crate::character::CubeBatch::new();
         for (i, item) in self.items.iter().enumerate() {
             let tex = crate::character::block_cube_textures(textures, item.id);
             let bob = ((time * 2.5 + i as f32 * 0.7).sin() * 0.5 + 0.5) * 0.12;
@@ -315,21 +315,16 @@ impl DroppedItems {
             let copies = if item.count > 16 { 3 } else if item.count > 1 { 2 } else { 1 };
             let m = Mat4::from_rotation_translation(Quat::from_rotation_y(angle), center);
             crate::character::set_light_tint(tint(item.pos));
+            let near = crate::item_models::level_at(item.pos.distance(camera));
             for k in 0..copies {
                 let off = vec3(k as f32 * 0.07, k as f32 * 0.06, k as f32 * -0.05);
-                if is_tool_or_item(item.id) {
-                    // Esyalar ince, yassi bir parca olarak cizilir
-                    let color = crate::world::face_color(item.id, 1, 1.0, 1.0);
-                    if item.id == WOODEN_PICKAXE {
-                        batch.color_cube(&m, off, vec3(0.05, 0.34, 0.03), color);
-                        batch.color_cube(
-                            &m,
-                            off + vec3(0.0, 0.15, 0.0),
-                            vec3(0.30, 0.07, 0.035),
-                            Color::new(0.72, 0.53, 0.28, 1.0),
-                        );
-                    } else {
-                        batch.color_cube(&m, off, vec3(0.22, 0.18, 0.05), color);
+                // Alttaki kopyalar biraz daha kaba
+                let level = (near + usize::from(k > 0)).min(2);
+                let place = m * Mat4::from_translation(off) * crate::character::lying_item(item.id);
+                if crate::character::add_item(&mut batch, &place, item.id, level) {
+                    // Suya dusen mesale soner
+                    if !item.afloat {
+                        crate::character::add_item_flame(&mut fire, &place, item.id, level);
                     }
                     continue;
                 }
@@ -341,6 +336,8 @@ impl DroppedItems {
                 }
             }
         }
+        batch.flush();
+        crate::render::flush_flames(&mut fire);
     }
 }
 

@@ -554,6 +554,7 @@ impl App {
     pub async fn new() -> Self {
         // Modlar her seyden once: bloklar, dokular ve tarifler bu kayda bakar
         mods::init();
+        crate::item_models::prepare();
         let scripts = ScriptHost::new();
         let settings = Settings::load();
         crate::theme::set_font_dir(crate::paths::game_dir().join("fonts"));

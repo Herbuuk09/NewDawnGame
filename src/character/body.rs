@@ -68,6 +68,11 @@ pub(super) fn grip_of(id: u8) -> Grip {
     }
 }
 
+/// Agza goturulen esya mi
+pub fn is_food(id: u8) -> bool {
+    grip_of(id) == Grip::Food
+}
+
 /// Sag kolun vurus egrisi: `s` (0..1) -> (kolun kalkisi, dirsek bukulmesi).
 /// Once geri / yukari kurulur, sonra hizla one iner ve yerine doner.
 pub(super) fn chop(s: f32) -> (f32, f32) {

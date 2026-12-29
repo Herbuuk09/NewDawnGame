@@ -3,8 +3,8 @@ use crate::survival::Stack;
 use crate::theme;
 use crate::world::face_color;
 use crate::{
-    BED, CHEST, COAL, COAL_BLOCK, COAL_ORE, COBBLESTONE, COOKED_BEEF, COOKED_MUTTON, CRAFTING_TABLE, DOOR, FURNACE, GLASS, IRON_INGOT,
-    IRON_ORE, RAW_BEEF, RAW_MUTTON, SEEDS, STICK, TORCH, WHEAT, WOODEN_AXE, WOODEN_PICKAXE, WOODEN_SHOVEL,
+    BED, CHEST, COAL, COAL_BLOCK, COAL_ORE, COBBLESTONE, COOKED_BEEF, CRAFTING_TABLE, DOOR, FURNACE, GLASS, IRON_ORE, RAW_BEEF,
+    TORCH, WOODEN_AXE, WOODEN_PICKAXE, WOODEN_SHOVEL,
 };
 use crate::render::BlockAtlas;
 use macroquad::models::{draw_mesh, Mesh, Vertex};
@@ -121,7 +121,7 @@ pub fn item_icon_name(id: u8) -> Option<String> {
 }
 
 /// Esya / blok simgesi. Paket items/<ad>.png veriyorsa o cizilir, mod
-/// esyasinin kendi dokusu; yoksa kodla cizilen simge (glyph_cells).
+/// esyasinin kendi dokusu; yoksa voxel modelin resmi ya da kodla cizilen simge.
 pub fn draw_item_icon(id: u8, x: f32, y: f32, size: f32, alpha: f32) {
     let tint = Color::new(1.0, 1.0, 1.0, alpha);
     if let Some(p) = item_icon_name(id).and_then(|n| theme::skin_item(&n)) {
@@ -139,102 +139,7 @@ pub fn draw_item_icon(id: u8, x: f32, y: f32, size: f32, alpha: f32) {
 pub(super) fn glyph_cells(id: u8) -> Vec<(f32, f32, f32, f32, Color)> {
     let mut cells = Vec::new();
     let mut cell = |x: f32, y: f32, w: f32, h: f32, c: Color| cells.push((x, y, w, h, c));
-    if crate::mods::is_mod_item(id) {
-        // Dokusuz mod esyasi: renkli kristal
-        let c = face_color(id, 1, 1.0, 1.0);
-        cell(3.0, 0.0, 2.0, 8.0, c);
-        cell(1.0, 2.0, 6.0, 4.0, c);
-        cell(2.0, 1.0, 4.0, 6.0, c);
-        cell(3.0, 1.0, 1.0, 2.0, face_color(id, 1, 1.35, 1.0));
-        return cells;
-    }
     match id {
-        COAL => {
-            // Koyu yuvada secilsin diye gercek komurden acik
-            let dark = Color::new(0.26, 0.26, 0.30, 1.0);
-            let mid = Color::new(0.50, 0.51, 0.56, 1.0);
-            cell(2.0, 1.0, 4.0, 6.0, dark);
-            cell(1.0, 2.0, 6.0, 4.0, dark);
-            cell(2.0, 2.0, 2.0, 1.0, mid);
-            cell(5.0, 4.0, 1.0, 1.0, mid);
-            cell(3.0, 5.0, 1.0, 1.0, mid);
-        }
-        _ if crate::survival::is_tool(id) => {
-            let (stick, shade) = (Color::new(0.50, 0.34, 0.17, 1.0), Color::new(0.38, 0.25, 0.12, 1.0));
-            let (head, edge) = tool_head_colors(id);
-            // Sap: sol alttan sag uste capraz
-            for i in 0..6 {
-                cell(1.0 + i as f32, 7.0 - i as f32, 1.0, 1.0, shade);
-                cell(1.0 + i as f32, 6.0 - i as f32, 1.0, 1.0, stick);
-            }
-            match crate::survival::tool_info(id).map(|(k, _)| k) {
-                Some(crate::survival::ToolKind::Pickaxe) => {
-                    // Bas: ustte yay
-                    cell(2.0, 0.0, 5.0, 1.0, head);
-                    cell(6.0, 1.0, 2.0, 1.0, head);
-                    cell(7.0, 2.0, 1.0, 3.0, head);
-                    cell(1.0, 1.0, 1.0, 1.0, edge);
-                    cell(7.0, 5.0, 1.0, 1.0, edge);
-                }
-                Some(crate::survival::ToolKind::Axe) => {
-                    // Bas: sapin ust ucunda yana acilan genis agiz
-                    cell(4.0, 0.0, 3.0, 3.0, head);
-                    cell(5.0, 3.0, 2.0, 1.0, head);
-                    cell(7.0, 0.0, 1.0, 3.0, edge);
-                }
-                Some(crate::survival::ToolKind::Hoe) => {
-                    // Capa: sapin ucundan geriye uzanan ince agiz
-                    cell(3.0, 0.0, 4.0, 1.0, head);
-                    cell(6.0, 1.0, 1.0, 1.0, head);
-                    cell(2.0, 0.0, 1.0, 2.0, edge);
-                }
-                _ => {
-                    // Kurek: sapin ucunda yassi agiz
-                    cell(5.0, 0.0, 3.0, 3.0, head);
-                    cell(6.0, 0.0, 2.0, 1.0, edge);
-                }
-            }
-        }
-        SEEDS => {
-            let (light, dark) = (Color::new(0.62, 0.68, 0.28, 1.0), Color::new(0.38, 0.44, 0.16, 1.0));
-            for (cx, cy) in [(2.0, 1.0), (5.0, 2.0), (1.0, 4.0), (3.5, 4.0), (6.0, 5.0), (2.5, 6.5)] {
-                cell(cx, cy, 1.0, 1.5, dark);
-                cell(cx, cy, 1.0, 0.7, light);
-            }
-        }
-        WHEAT => {
-            let (stem, grain, light) = (
-                Color::new(0.70, 0.55, 0.20, 1.0),
-                Color::new(0.86, 0.70, 0.28, 1.0),
-                Color::new(0.97, 0.86, 0.48, 1.0),
-            );
-            // Sap sol alttan, basak sag ustte
-            for i in 0..4 {
-                cell(1.0 + i as f32, 6.5 - i as f32, 2.0, 1.0, stem);
-            }
-            for (cx, cy) in [(4.0, 2.0), (5.0, 3.0), (5.0, 1.0), (6.0, 2.0), (6.0, 0.0)] {
-                cell(cx, cy, 1.0, 1.0, grain);
-                cell(cx, cy, 0.5, 0.5, light);
-            }
-        }
-        STICK => {
-            let (light, dark) = (Color::new(0.62, 0.44, 0.23, 1.0), Color::new(0.50, 0.34, 0.16, 1.0));
-            for i in 0..7 {
-                cell(i as f32, 6.0 - i as f32, 1.0, 1.0, light);
-                cell(1.0 + i as f32, 6.0 - i as f32, 1.0, 1.0, dark);
-            }
-        }
-        IRON_INGOT => {
-            let (light, dark) = (Color::new(0.88, 0.88, 0.90, 1.0), Color::new(0.58, 0.58, 0.62, 1.0));
-            cell(1.0, 3.0, 6.0, 3.0, dark);
-            cell(2.0, 2.0, 5.0, 3.0, light);
-            cell(2.0, 2.0, 5.0, 1.0, WHITE);
-        }
-        TORCH => {
-            cell(3.5, 3.0, 1.0, 5.0, Color::new(0.45, 0.30, 0.14, 1.0));
-            cell(3.0, 1.0, 2.0, 2.0, Color::new(1.0, 0.72, 0.22, 1.0));
-            cell(3.5, 0.5, 1.0, 1.0, Color::new(1.0, 0.95, 0.65, 1.0));
-        }
         DOOR => {
             let wood = Color::new(0.62, 0.44, 0.22, 1.0);
             let dark = Color::new(0.40, 0.27, 0.12, 1.0);
@@ -243,13 +148,6 @@ pub(super) fn glyph_cells(id: u8) -> Vec<(f32, f32, f32, f32, Color)> {
             cell(2.0, 3.7, 4.0, 0.5, dark);
             cell(2.5, 1.0, 3.0, 2.0, Color::new(0.75, 0.88, 0.95, 1.0));
             cell(4.7, 4.6, 0.6, 0.6, Color::new(0.20, 0.20, 0.22, 1.0));
-        }
-        RAW_BEEF | COOKED_BEEF | RAW_MUTTON | COOKED_MUTTON => {
-            let (meat, light) = meat_colors(id);
-            let bone = Color::new(0.93, 0.90, 0.82, 1.0);
-            for (cx, cy, w, h, c) in meat_cells(meat, light, bone) {
-                cell(cx, cy, w, h, c);
-            }
         }
         _ => {
             cell(0.0, 0.0, 8.0, 8.0, face_color(id, 1, 1.0, 1.0));
@@ -314,37 +212,6 @@ pub(super) fn glyph_cells(id: u8) -> Vec<(f32, f32, f32, f32, Color)> {
         }
     }
     cells
-}
-
-/// Aletin bas renkleri seviyesine gore: (bas, kenar)
-pub fn tool_head_colors(id: u8) -> (Color, Color) {
-    match crate::survival::tool_info(id).map(|(_, t)| t) {
-        Some(1) => (Color::new(0.58, 0.58, 0.60, 1.0), Color::new(0.38, 0.38, 0.40, 1.0)),
-        Some(2) => (Color::new(0.88, 0.88, 0.90, 1.0), Color::new(0.62, 0.62, 0.66, 1.0)),
-        _ => (Color::new(0.76, 0.56, 0.30, 1.0), Color::new(0.36, 0.24, 0.11, 1.0)),
-    }
-}
-
-/// Et simgesinin renkleri: (et, parlak kenar)
-pub fn meat_colors(id: u8) -> (Color, Color) {
-    match id {
-        COOKED_BEEF => (Color::new(0.55, 0.32, 0.18, 1.0), Color::new(0.74, 0.48, 0.26, 1.0)),
-        COOKED_MUTTON => (Color::new(0.70, 0.46, 0.26, 1.0), Color::new(0.88, 0.66, 0.40, 1.0)),
-        RAW_MUTTON => (Color::new(0.91, 0.50, 0.50, 1.0), Color::new(1.0, 0.80, 0.77, 1.0)),
-        _ => (Color::new(0.80, 0.27, 0.30, 1.0), Color::new(0.95, 0.55, 0.55, 1.0)),
-    }
-}
-
-/// Et simgesi (8x8 izgara): (x, y, w, h, renk). skin_gen de ayni hucreleri cizer.
-pub fn meat_cells(meat: Color, light: Color, bone: Color) -> [(f32, f32, f32, f32, Color); 6] {
-    [
-        (1.0, 2.0, 5.0, 4.0, meat),
-        (2.0, 1.0, 3.0, 6.0, meat),
-        (2.0, 2.0, 2.0, 1.0, light),
-        (6.0, 4.0, 1.0, 1.0, bone),
-        (7.0, 5.0, 1.0, 2.0, bone),
-        (5.0, 5.0, 1.0, 1.0, bone),
-    ]
 }
 
 /// Asinmis aletin dayaniklilik cubugu (yesilden kirmiziya)

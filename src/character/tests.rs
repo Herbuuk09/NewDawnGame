@@ -515,8 +515,7 @@ fn held_items_point_the_right_way() {
     let down = hand(crate::blocks::IRON_PICKAXE, 0.7).w_axis.y;
     assert!(up > hand(crate::blocks::IRON_PICKAXE, 0.0).w_axis.y + 0.4 && down < up - 0.2, "{up} {down}");
     for id in (0..=255u8).filter(|&id| is_tool_or_item(id)) {
-        let shape = held_shape(id);
-        assert!(shape.iter().all(|r| r.len() == 16) && shape.iter().any(|r| r.contains('b') || r.contains('h')), "{id}");
+        assert!(crate::item_models::find(id).is_some(), "{id}");
     }
 }
 

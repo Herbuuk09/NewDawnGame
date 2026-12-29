@@ -687,7 +687,10 @@ impl SkinSource {
             .iter()
             .filter_map(|(k, v)| Some((k.clone(), safe_join(&self.dir, v)?)))
             .collect();
-        if let Ok(rd) = std::fs::read_dir(self.dir.join("items")) {
+        // Default'un simgeleri pack.json'da yazar: klasorunde eski surumlerden
+        // kalan resimler voxel simgelerin yerine gecmesin
+        let folder = (!self.dir.ends_with("Default")).then(|| std::fs::read_dir(self.dir.join("items")));
+        if let Some(Ok(rd)) = folder {
             for e in rd.flatten().take(MAX_ITEM_FILES) {
                 let p = e.path();
                 let is_png = p

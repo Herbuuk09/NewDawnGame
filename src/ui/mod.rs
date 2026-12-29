@@ -13,7 +13,7 @@ pub mod text_input;
 mod widgets;
 
 pub use hud::*;
-pub use icons::{clear_mod_icons, draw_speaking_icon, meat_colors, tool_head_colors};
+pub use icons::{clear_mod_icons, draw_speaking_icon};
 pub use inventory::*;
 pub use serif::{with_font, Weight};
 pub use portrait::{draw_portrait, PortraitCamera};

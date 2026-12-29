@@ -6,10 +6,7 @@
 //! (cokluornekleme yok), draw_rectangle_lines kalinligin yarisi kadar iceri cizer.
 use crate::theme::{self, UI_PARTS};
 use crate::world::face_color;
-use crate::{
-    COAL, COAL_BLOCK, COAL_ORE, COOKED_BEEF, COOKED_MUTTON, RAW_BEEF, RAW_MUTTON, DIRT, FURNACE, GRASS, LEAVES, PLANKS, SAND, SNOW, STONE, WOOD,
-    WOODEN_PICKAXE,
-};
+use crate::{COAL_BLOCK, COAL_ORE, DIRT, FURNACE, GRASS, LEAVES, PLANKS, SAND, SNOW, STONE, WOOD};
 use macroquad::prelude::*;
 use std::path::Path;
 
@@ -237,60 +234,27 @@ fn item_icon(id: u8) -> Canvas {
     let cell = |c: &mut Canvas, cx: f32, cy: f32, w: f32, h: f32, col: Color| {
         c.rect(cx * px, cy * px, w * px, h * px, col);
     };
+    c.rect(0.0, 0.0, 16.0, 16.0, face_color(id, 1, 1.0, 1.0));
     match id {
-        COAL => {
-            let dark = rgba(0.10, 0.10, 0.11, 1.0);
-            let mid = rgba(0.22, 0.22, 0.24, 1.0);
-            cell(&mut c, 2.0, 1.0, 4.0, 6.0, dark);
-            cell(&mut c, 1.0, 2.0, 6.0, 4.0, dark);
-            cell(&mut c, 2.0, 2.0, 2.0, 1.0, mid);
-            cell(&mut c, 5.0, 4.0, 1.0, 1.0, mid);
-            cell(&mut c, 3.0, 5.0, 1.0, 1.0, mid);
-        }
-        WOODEN_PICKAXE => {
-            let stick = rgba(0.45, 0.30, 0.14, 1.0);
-            let head = rgba(0.76, 0.56, 0.30, 1.0);
-            let edge = rgba(0.36, 0.24, 0.11, 1.0);
-            for i in 0..6 {
-                cell(&mut c, 1.0 + i as f32, 6.0 - i as f32, 1.0, 1.0, stick);
-            }
-            cell(&mut c, 2.0, 0.0, 5.0, 1.0, head);
-            cell(&mut c, 6.0, 1.0, 2.0, 1.0, head);
-            cell(&mut c, 7.0, 2.0, 1.0, 3.0, head);
-            cell(&mut c, 1.0, 1.0, 1.0, 1.0, edge);
-            cell(&mut c, 7.0, 5.0, 1.0, 1.0, edge);
-        }
-        RAW_BEEF | COOKED_BEEF | RAW_MUTTON | COOKED_MUTTON => {
-            let (meat, light) = super::icons::meat_colors(id);
-            let bone = rgba(0.93, 0.90, 0.82, 1.0);
-            for (cx, cy, w, h, col) in super::icons::meat_cells(meat, light, bone) {
-                cell(&mut c, cx, cy, w, h, col);
+        COAL_ORE => {
+            for (cx, cy) in [(1.0, 1.0), (5.0, 2.0), (2.0, 5.0), (6.0, 6.0)] {
+                cell(&mut c, cx, cy, 1.5, 1.5, rgba(0.08, 0.08, 0.09, 1.0));
             }
         }
-        _ => {
-            c.rect(0.0, 0.0, 16.0, 16.0, face_color(id, 1, 1.0, 1.0));
-            match id {
-                COAL_ORE => {
-                    for (cx, cy) in [(1.0, 1.0), (5.0, 2.0), (2.0, 5.0), (6.0, 6.0)] {
-                        cell(&mut c, cx, cy, 1.5, 1.5, rgba(0.08, 0.08, 0.09, 1.0));
-                    }
-                }
-                COAL_BLOCK => {
-                    let col = rgba(0.24, 0.24, 0.26, 1.0);
-                    cell(&mut c, 2.0, 2.0, 1.0, 1.0, col);
-                    cell(&mut c, 5.0, 4.0, 1.0, 1.0, col);
-                }
-                FURNACE => {
-                    cell(&mut c, 2.0, 4.0, 4.0, 3.0, rgba(0.08, 0.07, 0.07, 1.0));
-                    cell(&mut c, 2.5, 5.5, 3.0, 1.0, rgba(0.95, 0.50, 0.12, 1.0));
-                    cell(&mut c, 2.0, 1.5, 4.0, 0.6, rgba(0.25, 0.25, 0.27, 1.0));
-                }
-                _ => {}
-            }
-            // Ust yuz golgesi
-            c.rect(0.0, 16.0 - 16.0 * 0.35, 16.0, 16.0 * 0.35, rgba(0.0, 0.0, 0.0, 0.22));
+        COAL_BLOCK => {
+            let col = rgba(0.24, 0.24, 0.26, 1.0);
+            cell(&mut c, 2.0, 2.0, 1.0, 1.0, col);
+            cell(&mut c, 5.0, 4.0, 1.0, 1.0, col);
         }
+        FURNACE => {
+            cell(&mut c, 2.0, 4.0, 4.0, 3.0, rgba(0.08, 0.07, 0.07, 1.0));
+            cell(&mut c, 2.5, 5.5, 3.0, 1.0, rgba(0.95, 0.50, 0.12, 1.0));
+            cell(&mut c, 2.0, 1.5, 4.0, 0.6, rgba(0.25, 0.25, 0.27, 1.0));
+        }
+        _ => {}
     }
+    // Ust yuz golgesi
+    c.rect(0.0, 16.0 - 16.0 * 0.35, 16.0, 16.0 * 0.35, rgba(0.0, 0.0, 0.0, 0.22));
     c
 }
 
@@ -423,7 +387,7 @@ fn default_parts() -> Vec<(&'static str, Canvas)> {
     ]
 }
 
-const DEFAULT_ITEMS: [(u8, &str); 17] = [
+const DEFAULT_ITEMS: [(u8, &str); 11] = [
     (GRASS, "grass"),
     (STONE, "stone"),
     (DIRT, "dirt"),
@@ -435,12 +399,6 @@ const DEFAULT_ITEMS: [(u8, &str); 17] = [
     (COAL_ORE, "coal_ore"),
     (COAL_BLOCK, "coal_block"),
     (FURNACE, "furnace"),
-    (COAL, "coal"),
-    (WOODEN_PICKAXE, "wooden_pickaxe"),
-    (RAW_BEEF, "raw_meat"),
-    (COOKED_BEEF, "cooked_meat"),
-    (RAW_MUTTON, "raw_mutton"),
-    (COOKED_MUTTON, "cooked_mutton"),
 ];
 
 #[test]

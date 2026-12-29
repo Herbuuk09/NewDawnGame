@@ -1,9 +1,5 @@
-//! Eldeki esya ve birinci sahista gorunen el.
+//! Eldeki ve yerdeki esya, birinci sahista gorunen el.
 use super::*;
-
-/// Alet pikselinin ve kucuk esya (kulce, et) pikselinin boyu (blok)
-pub(super) const TOOL_PIXEL: f32 = 0.052;
-pub(super) const ITEM_PIXEL: f32 = 0.036;
 
 /// Eldeki esyayi cizer. `hand`: avucun ortasi (hand_right); kol asagi
 /// sarkarken +Z ileri, -Y parmak ucu. Sap +Z boyunca avuctan gecer, aletin
@@ -35,58 +31,78 @@ pub(super) fn draw_item(m: Mat4, id: u8, textures: &HashMap<(u8, u8), Texture2D>
         }
         return;
     }
-    if id == crate::blocks::TORCH {
-        for i in 0..6 {
-            let k = if i % 2 == 0 { 1.0 } else { 0.86 };
-            let wood = Color::new(0.52 * k, 0.36 * k, 0.18 * k, 1.0);
-            shaded_box(&mut batch, &m, vec3(0.0, 0.0, -0.15 + 0.1 * i as f32), vec3(0.105, 0.105, 0.1), wood);
-        }
-        batch.flush();
-        let tip = m * Mat4::from_translation(vec3(0.0, 0.0, 0.45)) * Mat4::from_rotation_x(FRAC_PI_2);
-        let tint = LIGHT_TINT.with(|t| t.replace([1.0, 1.0, 1.0]));
-        crate::render::add_flame(&mut batch, &tip, Vec3::ZERO, 0.15, 1.0);
-        LIGHT_TINT.with(|t| t.set(tint));
-        crate::render::flush_flames(&mut batch);
-        return;
-    }
-    add_shape(&mut batch, &m, id);
+    add_item(&mut batch, &(m * item_place(id)), id, 0);
+    batch.flush();
+    let mut fire = CubeBatch::new();
+    add_item_flame(&mut fire, &(m * item_place(id)), id, 0);
+    crate::render::flush_flames(&mut fire);
 }
 
-/// 16x16 seklin her pikselini kalin bir kup olarak ekler; komsu pikselle
-/// bitisen yuzler cizilmez
-pub(super) fn add_shape(batch: &mut CubeBatch, m: &Mat4, id: u8) {
-    let shape = held_shape(id);
-    let at = |x: i32, y: i32| -> u8 {
-        if (0..16).contains(&x) && (0..16).contains(&y) {
-            shape[15 - y as usize].as_bytes()[x as usize]
-        } else {
-            b'.'
-        }
+/// Modelin (sap +Y, agiz +X) eldeki yeri: sap +Z'ye, agiz -Y'ye gelir;
+/// tutulan yer ortaya kayar
+fn item_place(id: u8) -> Mat4 {
+    use crate::blocks::{COAL, IRON_INGOT, SEEDS, STICK, WHEAT};
+    // (boy, tutulan yerin modeldeki yuksekligi)
+    let (size, grip) = match grip_of(id) {
+        Grip::Torch => (0.80, -0.22),
+        _ if id == STICK => (0.90, -0.24),
+        Grip::Tool => (1.0, -0.29),
+        Grip::Food => (0.62, -0.26),
+        _ => match id {
+            WHEAT => (0.85, -0.12),
+            IRON_INGOT => (0.50, -0.10),
+            COAL | SEEDS => (0.45, -0.22),
+            _ => (0.50, -0.30),
+        },
     };
-    // Aletlerin capraz sapi +Z'ye gelir; digerleri dik durur. Resmin sagi -Y.
-    let tool = grip_of(id) == Grip::Tool;
-    let (turn, px, grip) = if tool { (-PI / 4.0, TOOL_PIXEL, vec2(4.0, 4.0)) } else { (0.0, ITEM_PIXEL, vec2(8.0, 5.0)) };
-    let m = *m
-        * Mat4::from_rotation_x(turn)
-        * Mat4::from_cols(-Vec4::Y * px, Vec4::Z * px, -Vec4::X * px, Vec4::W)
-        * Mat4::from_translation(vec3(-grip.x, -grip.y, 0.0));
-    for y in 0..16 {
-        for x in 0..16 {
-            let key = at(x, y);
-            if key == b'.' {
-                continue;
-            }
-            let color = shape_color(id, key);
-            // block_cube_corners sirasi: +X, -X, ust, alt, on, arka
-            let hidden = [at(x + 1, y), at(x - 1, y), at(x, y + 1), at(x, y - 1), b'.', b'.'].map(|k| k != b'.');
-            let depth = if tool { 1.0 } else { 1.4 };
-            for (f, (corners, uv)) in block_cube_corners(vec3(x as f32, y as f32, 0.0), vec3(1.0, 1.0, depth)).into_iter().enumerate() {
-                if !hidden[f] {
-                    batch.quad(None, &m, corners, uv, shaded(&m, corners, color));
-                }
-            }
-        }
+    Mat4::from_cols(-Vec4::Y * size, Vec4::Z * size, -Vec4::X * size, Vec4::W) * Mat4::from_translation(vec3(0.0, -grip, 0.0))
+}
+
+/// Yerdeki esyanin durusu: aletler hafif yatik, hepsi blok kadar yer tutar
+pub fn lying_item(id: u8) -> Mat4 {
+    let (size, lean) = match grip_of(id) {
+        Grip::Tool | Grip::Torch => (0.52, -0.7),
+        _ => (0.42, 0.0),
+    };
+    Mat4::from_rotation_z(lean) * Mat4::from_scale(Vec3::splat(size))
+}
+
+/// Esyanin voxel modelini ekler; `level`: incelik (bkz. item_models::level_at).
+/// Modeli yoksa (blok) false
+pub fn add_item(batch: &mut CubeBatch, m: &Mat4, id: u8, level: usize) -> bool {
+    let Some((model, tint)) = crate::item_models::find(id) else {
+        return false;
+    };
+    // Modelin yumusak golgesi dokusunda; dunyadaki yon yalnizca biraz ekler
+    let shades = crate::item_models::DIRS.map(|d| {
+        let k = 0.62 + 0.42 * models::face_shade(m.transform_vector3(d).normalize_or_zero(), 1.0);
+        Color::new(tint.r * k, tint.g * k, tint.b * k, 1.0)
+    });
+    let texture = crate::item_models::texture();
+    for q in &model.levels[level].quads {
+        batch.quad(Some(&texture), m, q.corners, q.uv, shades[q.dir]);
     }
+    true
+}
+
+/// Mesalenin alevi: ucuna dogru artan, dalgalanan bir sallanti. Ayri
+/// biriktiricide toplanir, `render::flush_flames` ile cizilir
+pub fn add_item_flame(batch: &mut CubeBatch, m: &Mat4, id: u8, level: usize) {
+    let Some((model, _)) = crate::item_models::find(id) else {
+        return;
+    };
+    let time = (get_time() % 3600.0) as f32;
+    let sway = |c: Vec3| {
+        let h = ((c.y - 0.20) / 0.30).clamp(0.0, 1.0);
+        let bend = vec3((time * 6.3 + h * 4.0).sin(), 0.0, (time * 5.1 + h * 3.0 + 1.0).sin()) * 0.028 * h * h;
+        c + bend + vec3(0.0, 0.035 * (time * 9.0).sin() * h, 0.0)
+    };
+    // Alev kendi isigidir: cevrenin isigiyla kararmaz
+    let light = LIGHT_TINT.with(|t| t.replace([1.0, 1.0, 1.0]));
+    for q in &model.levels[level].flame {
+        batch.quad(None, m, q.corners.map(sway), q.uv, q.color);
+    }
+    LIGHT_TINT.with(|t| t.set(light));
 }
 
 /// Yuzun yonune gore golgeli renk (modellerin golgesiyle ayni)
@@ -100,51 +116,6 @@ pub(super) fn shaded(m: &Mat4, c: [Vec3; 4], color: Color) -> Color {
 pub(super) fn shaded_box(batch: &mut CubeBatch, m: &Mat4, center: Vec3, size: Vec3, color: Color) {
     for (corners, uv) in block_cube_corners(center, size) {
         batch.quad(None, m, corners, uv, shaded(m, corners, color));
-    }
-}
-
-/// Esyanin piksel sekli
-pub(super) fn held_shape(id: u8) -> &'static crate::held_shapes::Shape {
-    use crate::blocks::{COAL, COOKED_BEEF, COOKED_MUTTON, RAW_BEEF, RAW_MUTTON, SEEDS, STICK, WHEAT};
-    use crate::held_shapes as shapes;
-    use crate::survival::{tool_info, ToolKind};
-    match (tool_info(id), id) {
-        (Some((ToolKind::Pickaxe, _)), _) => &shapes::PICKAXE,
-        (Some((ToolKind::Axe, _)), _) => &shapes::AXE,
-        (Some((ToolKind::Shovel, _)), _) => &shapes::SHOVEL,
-        (Some((ToolKind::Hoe, _)), _) => &shapes::HOE,
-        (_, STICK) => &shapes::STICK,
-        (_, SEEDS) => &shapes::SEEDS,
-        (_, WHEAT) => &shapes::WHEAT,
-        (_, RAW_BEEF | COOKED_BEEF | RAW_MUTTON | COOKED_MUTTON) => &shapes::MEAT,
-        (_, COAL) => &shapes::LUMP,
-        _ => &shapes::INGOT,
-    }
-}
-
-/// Sekildeki harfin rengi (bkz. held_shapes)
-pub(super) fn shape_color(id: u8, key: u8) -> Color {
-    let tone = |c: Color, k: f32| Color::new((c.r * k).min(1.0), (c.g * k).min(1.0), (c.b * k).min(1.0), 1.0);
-    let wood = Color::new(0.58, 0.40, 0.20, 1.0);
-    let meat = grip_of(id) == Grip::Food;
-    let (body, dark) = if crate::survival::tool_info(id).is_some() {
-        crate::ui::tool_head_colors(id)
-    } else if meat {
-        let c = crate::ui::meat_colors(id).0;
-        (c, tone(c, 0.72))
-    } else {
-        let c = face_color(id, 1, 1.0, 1.0);
-        (c, tone(c, 0.68))
-    };
-    match key {
-        b'h' => wood,
-        b'g' => tone(wood, 0.78),
-        b'H' => tone(wood, 0.58),
-        b'a' => tone(body, 1.18),
-        b'c' => dark,
-        b'f' => crate::ui::meat_colors(id).1,
-        b'w' => Color::new(0.93, 0.89, 0.80, 1.0),
-        _ => body,
     }
 }
 
