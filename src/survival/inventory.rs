@@ -1,7 +1,7 @@
 // Envanter: yiginlar (Stack), oyuncu envanteri ve yuva tiklama mantigi.
 use super::{
-    item_group, known_item, max_stack, slot_accepts, tool_durability, HOTBAR_GROUPS, HOTBAR_SLOTS,
-    INVENTORY_SLOTS,
+    food_value, item_group, known_item, max_stack, slot_accepts, tool_durability, BAG_COLS, BAG_ROWS, HOTBAR_GROUPS,
+    HOTBAR_SLOTS, INVENTORY_SLOTS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -109,6 +109,63 @@ impl Stack {
         let max = tool_durability(self.id)?;
         (self.wear > 0).then(|| 1.0 - self.wear as f32 / max as f32)
     }
+}
+
+/// Cantayi duzenleme bicimi
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SortMode {
+    /// Soldan saga
+    Rows,
+    /// Yukaridan asagi
+    Columns,
+    /// Her tur kendi karesinde, aralarinda bos sutun
+    Groups,
+}
+
+/// Duzenlemede esyanin turu: alet, blok, yiyecek, diger
+fn category(id: u8) -> usize {
+    match item_group(id) {
+        2 if food_value(id).is_none() => 3,
+        group => group,
+    }
+}
+
+/// Sirali yiginlarin cantadaki hucreleri (satir satir numara). `categories`:
+/// yiginlarin turleri, sirali.
+fn bag_places(mode: SortMode, categories: &[usize]) -> Vec<usize> {
+    let cells = BAG_COLS * BAG_ROWS;
+    let by_column = |i: usize| i % BAG_ROWS * BAG_COLS + i / BAG_ROWS;
+    let count = categories.len().min(cells);
+    match mode {
+        SortMode::Rows => return (0..count).collect(),
+        SortMode::Columns => return (0..count).map(by_column).collect(),
+        SortMode::Groups => {}
+    }
+    let sizes: Vec<usize> = categories.chunk_by(|a, b| a == b).map(|g| g.len()).collect();
+    let gaps = sizes.len().saturating_sub(1);
+    // Once kareye yakin, sigmazsa en dar bicim; o da sigmazsa bosluk azalir
+    let narrow = |n: usize| n.div_ceil(BAG_ROWS);
+    let square = |n: usize| ((n as f32).sqrt().ceil() as usize).max(narrow(n));
+    let mut widths: Vec<usize> = sizes.iter().map(|&n| square(n)).collect();
+    if widths.iter().sum::<usize>() + gaps > BAG_COLS {
+        widths = sizes.iter().map(|&n| narrow(n)).collect();
+    }
+    let used: usize = widths.iter().sum();
+    if used > BAG_COLS {
+        return (0..count).map(by_column).collect();
+    }
+    let mut spare = (BAG_COLS - used).min(gaps);
+    let mut left = 0;
+    let mut places = Vec::with_capacity(count);
+    for (n, w) in sizes.into_iter().zip(widths) {
+        places.extend((0..n).map(|i| i / w * BAG_COLS + left + i % w));
+        left += w;
+        if spare > 0 {
+            left += 1;
+            spare -= 1;
+        }
+    }
+    places
 }
 
 #[derive(Clone)]
@@ -385,9 +442,10 @@ impl Inventory {
         self.cursor = (left > 0).then_some(c.with_count(left));
     }
 
-    /// "Duzenle": cantadaki ayni esyalari birlestirir ve ture gore siralar
-    /// (aletler, bloklar, diger). Hizli erisim cubuguna dokunulmaz.
-    pub fn sort_bag(&mut self) {
+    /// Cantadaki ayni esyalari birlestirir, ture gore siralar (aletler,
+    /// bloklar, yiyecek, diger) ve `mode` ile dizer. Hizli erisim cubuguna
+    /// dokunulmaz.
+    pub fn sort_bag(&mut self, mode: SortMode) {
         let mut totals: Vec<(u8, u32)> = Vec::new();
         // Asinmis aletler birlesmez: kendi yiginlariyla siraya girer
         let mut worn: Vec<Stack> = Vec::new();
@@ -413,12 +471,14 @@ impl Inventory {
             }
         }
         stacks.extend(worn);
-        stacks.sort_by_key(|s| (item_group(s.id), s.id, s.wear));
+        stacks.sort_by_key(|s| (category(s.id), s.id, s.wear));
+        let categories: Vec<usize> = stacks.iter().map(|s| category(s.id)).collect();
+        let places = bag_places(mode, &categories);
         // Cantada yer yoksa (olmamali: ayni esyalar ancak azalir) envantere eklenir
         let mut rest = Vec::new();
         for (k, s) in stacks.into_iter().enumerate() {
-            match self.slots.get_mut(HOTBAR_SLOTS + k) {
-                Some(slot) => *slot = Some(s),
+            match places.get(k) {
+                Some(cell) => self.slots[HOTBAR_SLOTS + cell] = Some(s),
                 None => rest.push(s),
             }
         }
@@ -550,7 +610,7 @@ mod tests {
         inv.cursor = None;
         inv.slots[30] = st(WOODEN_PICKAXE, 1);
         inv.slots[25] = st(COAL, 4);
-        inv.sort_bag();
+        inv.sort_bag(SortMode::Rows);
         assert_eq!(inv.slots[13], st(WOODEN_PICKAXE, 1), "once aletler");
         assert_eq!(inv.slots[14], st(STONE, 9), "tas yiginlari birlesti");
         assert_eq!(inv.slots[15], st(COAL, 4));
@@ -564,15 +624,15 @@ mod tests {
         // Bloklar once blok cubuguna (4..10. yuvalar) gider
         assert_eq!(inv.slots[3], Some(Stack::new(DIRT, 64)));
         assert_eq!(inv.slots[4], Some(Stack::new(DIRT, 36)));
-        // Blok icin yer: 7 blok yuvasi + 24 canta yuvasi
-        assert_eq!(inv.add(DIRT, 64 * 40), 64 * 40 - (64 * 31 - 100));
+        // Blok icin yer: 7 blok yuvasi + 21 canta yuvasi
+        assert_eq!(inv.add(DIRT, 64 * 40), 64 * 40 - (64 * 28 - 100));
         assert!(!inv.can_accept(STONE));
         // Alet ve diger yuvalari bos kaldi; kazma ve komur hala sigar
         assert!(inv.can_accept(WOODEN_PICKAXE) && inv.can_accept(COAL));
     }
 
     #[test]
-    fn old_38_slot_save_fits_into_24_slot_bag() {
+    fn old_bigger_bag_fits_into_21_slots() {
         // 0.4.0 ilk surumu: 38 yuva. 35+ yuvalardaki esyalar bos yere tasinir.
         let (inv, overflow) =
             Inventory::from_saved(&[(36, STONE, 5), (37, COAL, 2), (11, DIRT, 1), (8, COAL, 4), (5, WOOD, 6)], 2);
@@ -583,6 +643,34 @@ mod tests {
         assert_eq!(inv.slots[13], Some(Stack::new(DIRT, 1)));
         assert_eq!(inv.slots[10].map(|s| s.id), Some(COAL));
         assert_eq!(inv.slots[5], Some(Stack::new(WOOD, 6)));
+        // 24 yuvali tam dolu canta: son uc yigin kaybolmaz, disari doner
+        let full: Vec<(usize, u8, u32)> = (0..37).map(|i| (i, [WOODEN_PICKAXE, STONE, COAL][if i < 13 { super::HOTBAR_GROUPS.iter().position(|g| i < g.1).unwrap() } else { 1 }], 1)).collect();
+        let (inv, overflow) = Inventory::from_saved(&full[..13], 3);
+        assert!(overflow.is_empty() && inv.slots[..13].iter().all(|s| s.is_some()));
+        let stuffed: Vec<(usize, u8, u32)> = full.iter().map(|&(i, id, n)| (i, id, if id == STONE { 64 } else { n })).collect();
+        let (inv, overflow) = Inventory::from_saved(&stuffed, 3);
+        assert!(inv.slots.iter().all(|s| s.is_some()));
+        assert_eq!(overflow, vec![Stack::new(STONE, 64); 3]);
+    }
+
+    #[test]
+    fn sort_modes_place_stacks() {
+        assert_eq!(bag_places(SortMode::Rows, &[1; 9]), (0..9).collect::<Vec<_>>());
+        assert_eq!(bag_places(SortMode::Columns, &[1; 5]), vec![0, 7, 14, 1, 8]);
+        // Dort blok 2x2, bir bos sutun, uc yiyecek 2x2, bos sutun, diger
+        assert_eq!(bag_places(SortMode::Groups, &[1, 1, 1, 1, 2, 2, 2, 3]), vec![0, 1, 7, 8, 3, 4, 10, 6]);
+        // Her dolulukta herkes ayri bir hucreye gider
+        for n in 0..=21usize {
+            for split in 0..=n {
+                let categories: Vec<usize> = (0..n).map(|i| if i < split { i * 2 / split.max(1) } else { 2 + (i - split) % 3 / 2 }).collect();
+                let mut sorted = categories.clone();
+                sorted.sort();
+                let mut cells = bag_places(SortMode::Groups, &sorted);
+                cells.sort();
+                cells.dedup();
+                assert!(cells.len() == n && cells.iter().all(|c| *c < 21), "{sorted:?}");
+            }
+        }
     }
 
     #[test]

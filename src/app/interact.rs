@@ -546,8 +546,6 @@ impl App {
             }
             CRAFTING_TABLE => {
                 g.open_table = Some(cell);
-                g.craft_grid.size = 3;
-                crate::ui::set_book_open(false);
                 open_screen(g);
                 self.skip_look = true;
             }

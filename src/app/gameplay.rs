@@ -122,24 +122,22 @@ impl App {
         // Bosluga dusulduyse ceset dogus noktasina (bosluktan alinamaz)
         let in_void = cause == DeathCause::Void || g.player.pos.y < VOID_Y;
         let at = if in_void { g.spawn } else { g.player.pos };
-        // Tum esyalar (elde tutulan ve uretim izgarasindaki dahil) cesette
-        // kalir. Tek oyunculu: hemen yerel olarak. Cok oyunculu: asagidaki TEK
+        // Tum esyalar (elde tutulan dahil) cesette kalir. Tek oyunculu: hemen yerel olarak. Cok oyunculu: asagidaki TEK
         // olum mesajiyla (host dogrular, herkese Corpse gonderir).
-        let mut stacks = g.inventory.drain_all();
-        stacks.extend(g.craft_grid.drain());
+        let stacks = g.inventory.drain_all();
         let (corpse, rest) = Corpse::new(at, g.body_yaw, &self.settings.player_name, super::net::local_skin(), stacks);
         let (yaw, slots) = (corpse.yaw, corpse.chest.to_net());
         if self.net.session.is_none() {
             push_corpse(&mut g.world.corpses, corpse);
         }
-        // Cesede sigmayan (envanter ve izgara birlikte tikabasa) yere duser
+        // Cesede sigmayan yere duser
         for s in rest {
             let vel = g.dropped.roll_velocity(6.0);
             items::spawn_stack_with_velocity(&mut g.dropped, self.net.session.as_mut(), at + vec3(0.0, 1.0, 0.0), vel, s, 2.0);
         }
         g.inv_drag = None;
         g.inventory_open = false;
-        g.close_containers(None);
+        g.close_containers();
         g.breaking = None;
         if g.map_open {
             g.map_open = false;
@@ -288,10 +286,10 @@ impl App {
                         g.open_chest = Some(cell);
                     } else if g.open_table.is_none() {
                         g.open_table = Some(cell);
-                        g.craft_grid = CraftGrid::new(3);
-                        for (i, it) in [(0, IRON_INGOT), (1, IRON_INGOT), (2, IRON_INGOT), (4, STICK), (7, STICK)] {
-                            g.craft_grid.cells[i] = Some(Stack::new(it, 1));
-                        }
+                        g.inventory.add(IRON_INGOT, 7);
+                        g.inventory.add(STICK, 4);
+                        let recipe = recipes().iter().position(|r| r.output.0 == IRON_PICKAXE).unwrap_or(0);
+                        g.craft = CraftPick { recipe, times: 2 };
                     }
                     g.inventory_open = true;
                 }
@@ -462,7 +460,7 @@ impl App {
             g.world.corpses.iter().find(|c| c.id == id).is_none_or(|c| !c.within_open_range(g.player.pos, 1.0))
         });
         if corpse_gone || gone(g.open_furnace, FURNACE) || gone(g.open_chest, CHEST) || gone(g.open_table, CRAFTING_TABLE) {
-            g.close_containers(self.net.session.as_mut());
+            g.close_containers();
             if g.inventory_open {
                 g.inventory_open = false;
                 g.return_cursor_item(self.net.session.as_mut());
@@ -477,15 +475,12 @@ impl App {
         } else if g.open_corpse.is_some() {
             InventoryPanel::Corpse
         } else if g.open_table.is_some() {
-            InventoryPanel::Table
+            InventoryPanel::Crafting
         } else if g.god_mode {
             InventoryPanel::Creative
         } else {
             InventoryPanel::Crafting
         };
-        if let Some(size) = f.inventory_panel.grid_size() {
-            g.craft_grid.size = size;
-        }
 
         // Envanter ekrani (Minecraft'taki gibi):
         //  sol / sag tik: al, birak, yarisini al, tek birak
@@ -569,71 +564,35 @@ impl App {
                     }
                 }
             }
-            Some(InventoryTarget::Sort) => {
+            Some(InventoryTarget::Sort(mode)) => {
                 if left {
-                    g.inventory.sort_bag();
+                    g.inventory.sort_bag(mode);
+                    g.sort_mode = Some(mode);
                 }
             }
             Some(InventoryTarget::Palette(id)) => g.inventory.take_from_palette(id, right),
-            Some(InventoryTarget::Recipe(i)) => {
-                // Tarif kitabi: malzemeler envanterden izgaraya dizilir
-                if left && g.inventory.cursor.is_none() {
-                    if let Some(r) = recipes().get(i) {
-                        if g.craft_grid.fill_from(&mut g.inventory, r) {
-                            crate::ui::set_book_open(false);
-                        }
-                    }
-                }
-            }
-            Some(InventoryTarget::Book) => {
+            Some(InventoryTarget::Recipe(recipe)) => {
                 if left {
-                    crate::ui::set_book_open(!crate::ui::book_open());
+                    g.craft = CraftPick { recipe, times: 1 };
                 }
             }
-            Some(InventoryTarget::Grid(i)) => {
-                let i = i as usize;
-                if shift && left {
-                    if let Some(s) = g.craft_grid.cells[i].take() {
-                        g.craft_grid.cells[i] = g.inventory.add_stack(s);
-                    }
-                } else {
-                    click_slot(&mut g.inventory.cursor, &mut g.craft_grid.cells[i], right);
-                }
+            // Shift + tik: en az / en fazla
+            Some(InventoryTarget::CraftLess) => {
+                let times = g.craft.clamped(&g.inventory, recipes()).times;
+                g.craft.times = if shift { 1 } else { times.saturating_sub(1).max(1) };
             }
-            Some(InventoryTarget::GridOutput) => {
-                if shift && left {
-                    // Shift + tik: malzeme yettikce (en fazla bir yigin) uret, envantere
-                    for _ in 0..64 {
-                        let Some(out) = g.craft_grid.output(recipes()) else {
-                            break;
-                        };
-                        if !g.inventory.can_accept(out.id) {
-                            break;
-                        }
-                        if let Some(s) = g.craft_grid.take_output(recipes()) {
-                            if let Some(rest) = g.inventory.add_stack(s) {
-                                g.inventory.cursor = Some(rest);
-                                break;
-                            }
-                        }
+            Some(InventoryTarget::CraftMore) => {
+                let times = g.craft.clamped(&g.inventory, recipes()).times;
+                g.craft.times = if shift { u32::MAX } else { times + 1 };
+                g.craft = g.craft.clamped(&g.inventory, recipes());
+            }
+            Some(InventoryTarget::Craft) => {
+                let pick = g.craft.clamped(&g.inventory, recipes());
+                if let Some(r) = recipes().get(pick.recipe).filter(|_| left) {
+                    if r.craft(&mut g.inventory, pick.times, g.open_table.is_some()) > 0 {
+                        g.name_timer = g.name_timer.max(1.2);
                     }
-                    g.name_timer = g.name_timer.max(1.2);
-                } else if left || right {
-                    // Sonuc ele alinir (elde ayni esya varsa ustune, sigarsa)
-                    if let Some(out) = g.craft_grid.output(recipes()) {
-                        let fits = match g.inventory.cursor {
-                            None => true,
-                            Some(c) => c.id == out.id && c.wear == 0 && c.count + out.count <= max_stack(c.id),
-                        };
-                        if fits {
-                            if let Some(s) = g.craft_grid.take_output(recipes()) {
-                                match g.inventory.cursor.as_mut() {
-                                    Some(c) => c.count += s.count,
-                                    None => g.inventory.cursor = Some(s),
-                                }
-                            }
-                        }
-                    }
+                    g.craft = pick.clamped(&g.inventory, recipes());
                 }
             }
             Some(InventoryTarget::Chest(k)) => {

@@ -36,8 +36,8 @@ pub fn width(s: &str, px: f32, weight: Weight) -> f32 {
     with_font(weight, |font| measure_text(s, font, px as u16, 1.0).width)
 }
 
-/// Dikeyde `cy`ye ortali beyaz yazi; arkasinda yumusak golge. `shadow`: 0..1
-pub fn draw(s: &str, x: f32, cy: f32, px: f32, weight: Weight, alpha: f32, shadow: f32) {
+/// Dikeyde `cy`ye ortali yazi; arkasinda yumusak golge. `shadow`: 0..1
+pub fn draw(s: &str, x: f32, cy: f32, px: f32, weight: Weight, color: Color, shadow: f32) {
     with_font(weight, |font| {
         let cap = measure_text("H", font, px as u16, 1.0).offset_y;
         let (x, y) = (x.round(), (cy + cap / 2.0).round());
@@ -48,9 +48,9 @@ pub fn draw(s: &str, x: f32, cy: f32, px: f32, weight: Weight, alpha: f32, shado
         let r = (px / 28.0).max(1.0);
         for (reach, a) in [(2.0, 0.10), (1.0, 0.24)] {
             for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (0.7, 0.7), (-0.7, 0.7)] {
-                put(dx * reach * r, (dy * reach + 0.5) * r, Color::new(0.0, 0.0, 0.0, a * shadow * alpha));
+                put(dx * reach * r, (dy * reach + 0.5) * r, Color::new(0.0, 0.0, 0.0, a * shadow * color.a));
             }
         }
-        put(0.0, 0.0, Color::new(1.0, 1.0, 1.0, alpha));
+        put(0.0, 0.0, color);
     });
 }

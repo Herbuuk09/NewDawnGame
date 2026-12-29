@@ -1,14 +1,12 @@
 //! Oyun ici gosterge (HUD): nisangah, ust bilgi (biyom + saat), hizli erisim
-//! cubugu, can cubugu, kirma ilerlemesi, hasar / olum ekrani.
-use super::icons::{
-    draw_cube_icons, draw_durability, draw_hunger_icon, draw_item_glyph, draw_mic_icon, draw_stack_count,
-    is_cube_icon, GLYPH_PAD,
-};
-use super::hud_art::{self, Art};
+//! cubugu, can ve enerji cubuklari, kirma ilerlemesi, hasar / olum ekrani.
+use super::icons::draw_mic_icon;
+use super::pixel_art::{top_icon, BarKind, Pen, Sprite, Style};
 use super::serif::{self, Weight};
+use super::slots::{draw_slots, SlotView};
 use super::widgets::{button, centered_text};
 use crate::render::BlockAtlas;
-use crate::survival::{Inventory, Stack, HOTBAR_GROUPS, HOTBAR_SLOTS, MAX_FOOD, MAX_HEALTH};
+use crate::survival::{Inventory, AIR_BUBBLES, HOTBAR_GROUPS, HOTBAR_SLOTS, MAX_FOOD, MAX_HEALTH};
 use crate::theme;
 use crate::world::block_name;
 use macroquad::prelude::*;
@@ -41,6 +39,7 @@ pub fn draw_crosshair() {
 #[derive(Clone, Copy)]
 struct Layout {
     k: f32,
+    pen: Pen,
     x0: f32,
     /// Yuvalarin ustu ve boyu
     y: f32,
@@ -54,10 +53,11 @@ impl Layout {
     fn new(w: f32, h: f32) -> Self {
         // Dar pencerede yuvalar ekrana sigar
         let k = (h / 900.0).min(w / 1150.0).max(0.4);
+        let pen = Pen::new(k);
         let px = |v: f32| (v * k).round();
-        let (slot, gap, group_gap) = (px(72.0), px(8.0), px(36.0));
+        let (slot, gap, group_gap) = (pen.snap(72.0 * k), px(8.0), px(36.0));
         let total = HOTBAR_SLOTS as f32 * slot + (HOTBAR_SLOTS - 3) as f32 * gap + 2.0 * group_gap;
-        Layout { k, x0: ((w - total) / 2.0).round(), y: (h - slot - px(24.0)).round(), slot, gap, group_gap }
+        Layout { k, pen, x0: ((w - total) / 2.0).round(), y: (h - slot - px(24.0)).round(), slot, gap, group_gap }
     }
 
     fn screen() -> Self {
@@ -73,6 +73,35 @@ impl Layout {
     fn group_edges(&self, group: usize) -> (f32, f32) {
         let (a, b) = HOTBAR_GROUPS[group];
         (self.slot_x(a), self.slot_x(b - 1) + self.slot)
+    }
+
+    /// Can ve enerji cubuklarinin ustu
+    fn bars_y(&self) -> f32 {
+        (self.y - 40.0 * self.k).round()
+    }
+
+    /// Cubuk (0 can, 1 enerji) ve simgesinin ortasi. Ikisi blok grubunun
+    /// genisligini paylasir; simgeler dis kenarlarda durur.
+    fn stat(&self, index: usize) -> (Vec2, Rect) {
+        let (left, right) = self.group_edges(1);
+        // Simge 20 cizim pikseli genis
+        let (icon, gap, h) = (22.0 * self.pen.p, (12.0 * self.k).round(), self.pen.snap(28.0 * self.k));
+        let half = ((right - left - gap) / 2.0).floor();
+        // Kutu piksel katina yuvarlanir: tasmasin diye asagi
+        let w = ((half - icon) / self.pen.p).floor() * self.pen.p;
+        let (y, mid) = (self.bars_y(), self.bars_y() + h / 2.0);
+        if index == 0 {
+            (vec2(left + 10.0 * self.pen.p, mid), Rect::new(left + icon, y, w, h))
+        } else {
+            (vec2(right - 10.0 * self.pen.p, mid), Rect::new(right - icon - w, y, w, h))
+        }
+    }
+
+    /// Nefes kabarciklari: ilk kabarcigin ortasi ve adim
+    fn bubbles(&self) -> (f32, f32) {
+        let (left, right) = self.group_edges(2);
+        let step = (right - left) / AIR_BUBBLES as f32;
+        (left + step / 2.0, step)
     }
 
     fn icon(&self) -> f32 {
@@ -100,102 +129,25 @@ pub fn draw_top_hud(biome: &str, hour: f32, day: u32) {
     let y = l.top();
     let x = ((screen_width() - (icon * 2.0 + pad * 2.0 + bw + cw + 44.0 * l.k)) / 2.0).round();
     let x2 = (x + icon + pad + bw + 44.0 * l.k).round();
-    let sky = Art::Sky(crate::daytime::phase(hour));
-    hud_art::draw(l.slot, icon, [(Art::World, x, y), (sky, x2, y)].into_iter());
+    for (index, x) in [(0, x), (1 + crate::daytime::phase(hour), x2)] {
+        // Acik gokyuzunde de secilsin
+        l.pen.fill(x + 2.0, y + 3.0, icon, icon, Color::new(0.0, 0.0, 0.0, 0.18));
+        top_icon(index, x, y, icon);
+    }
     for (s, at) in [(biome, x), (clock.as_str(), x2)] {
-        serif::draw(s, at + icon + pad, y + icon / 2.0, fs, Weight::Regular, 1.0, 0.8);
+        serif::draw(s, at + icon + pad, y + icon / 2.0, fs, Weight::Regular, WHITE, 0.8);
     }
 }
 
 // ---------------------------------------------------------------- hizli erisim cubugu
 /// Yuvalarin tuslari (bkz. app/gameplay.rs HOTBAR_KEYS)
-const KEY_LABELS: [&str; HOTBAR_SLOTS] = ["Z", "X", "C", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"];
+pub(super) const KEY_LABELS: [&str; HOTBAR_SLOTS] = ["Z", "X", "C", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"];
 
 pub(super) fn group_of(slot: usize) -> usize {
     HOTBAR_GROUPS
         .iter()
         .position(|&(a, b)| slot >= a && slot < b)
         .unwrap_or(0)
-}
-
-/// Envanter ekranindaki hizli erisim satiri: her grup bordo cerceveli ayri bir kutu
-pub(super) fn draw_slot_group(
-    inventory: &Inventory,
-    selected: Option<usize>,
-    slot_x: impl Fn(usize) -> f32,
-    y: f32,
-    size: f32,
-    hover: Option<usize>,
-) {
-    for &(a, b) in HOTBAR_GROUPS.iter() {
-        let gx = slot_x(a) - 4.0;
-        let gw = slot_x(b - 1) + size + 4.0 - gx;
-        if !theme::draw_skin("hotbar_group", gx, y - 4.0, gw, size + 8.0) {
-            draw_rectangle(gx, y - 4.0, gw, size + 8.0, theme::MAROON);
-            draw_rectangle(
-                gx + 2.0,
-                y - 2.0,
-                gw - 4.0,
-                size + 4.0,
-                Color::new(0.12, 0.08, 0.09, 0.80),
-            );
-        }
-    }
-    let slots: Vec<(f32, f32, Option<Stack>)> =
-        (0..HOTBAR_SLOTS).map(|i| (slot_x(i), y, inventory.slots[i])).collect();
-    draw_slots_layered(
-        &slots,
-        size,
-        |_, x, y| {
-            if !theme::draw_skin("hotbar_slot", x, y, size, size) {
-                draw_rectangle(x, y, size, size, Color::new(0.30, 0.20, 0.18, 0.55));
-                draw_rectangle_lines(x, y, size, size, 1.0, Color::new(0.75, 0.50, 0.32, 0.55));
-            }
-        },
-        |i, x, y| {
-            if hover == Some(i) {
-                draw_slot_hover(x, y, size);
-            }
-            if selected == Some(i)
-                && !theme::draw_skin("hotbar_selected", x - 3.0, y - 3.0, size + 6.0, size + 6.0)
-            {
-                draw_rectangle_lines(x - 3.0, y - 3.0, size + 6.0, size + 6.0, 4.0, theme::GOLD);
-                draw_rectangle_lines(x - 1.0, y - 1.0, size + 2.0, size + 2.0, 1.0, WHITE);
-            }
-        },
-    );
-    // Yuva numaralari en ustte (hepsi tek font cizimi)
-    for (i, &(x, y, _)) in slots.iter().enumerate() {
-        theme::text(KEY_LABELS[i], x + 4.0, y + 13.0, 14.0, Color::new(1.0, 1.0, 1.0, 0.55));
-    }
-}
-
-/// Yuvalari katman katman cizer: once butun zeminler (`bg`), sonra butun
-/// simgeler, sonra butun adetler, en son ustteki isaretler (`over`: uzerine
-/// gelme / secili cerceve). Yuvalar ust uste binmedigi icin goruntu yuva yuva
-/// cizmekle birebir ayni; ama doku (arayuz atlasi / sekil / font) yuva basina
-/// degil katman basina degisir. macroquad her doku degisiminde ayri bir cizim
-/// cagrisi ve hic geri vermedigi bir GPU tamponu acar (bkz. main.rs).
-pub(super) fn draw_slots_layered(
-    slots: &[(f32, f32, Option<Stack>)],
-    size: f32,
-    bg: impl Fn(usize, f32, f32),
-    over: impl Fn(usize, f32, f32),
-) {
-    for (i, &(x, y, _)) in slots.iter().enumerate() {
-        bg(i, x, y);
-    }
-    for &(x, y, stack) in slots {
-        if let Some(s) = stack {
-            draw_item_glyph(s.id, x, y, size);
-        }
-    }
-    for &(x, y, stack) in slots {
-        draw_stack_count(stack, x, y, size);
-    }
-    for (i, &(x, y, _)) in slots.iter().enumerate() {
-        over(i, x, y);
-    }
 }
 
 /// Mikrofon acikken hizli erisim cubugunun sagindaki simge. `speaking`:
@@ -214,157 +166,77 @@ pub fn draw_mic_indicator(speaking: bool) {
 }
 
 /// Hizli erisim cubugu: ayri ayri, saydam yuvalar. Tus yuvanin icinde altta,
-/// adet sag ustte. Katman katman cizilir (bkz. draw_slots_layered).
+/// adet sag ustte.
 pub fn draw_hotbar(inventory: &Inventory, atlas: &BlockAtlas, selected: usize, name_timer: f32) {
     let l = Layout::screen();
-    let (k, y) = (l.k, l.y);
-    hud_art::draw(
-        l.slot,
-        l.icon(),
-        (0..HOTBAR_SLOTS).map(|i| (if i == selected { Art::SelectedSlot } else { Art::Slot }, l.slot_x(i), y)),
-    );
-    let items = || (0..HOTBAR_SLOTS).filter_map(|i| Some((inventory.slots[i]?, l.slot_x(i))));
-    let icon = (38.0 * k).round();
-    let (dx, dy) = (((l.slot - icon) / 2.0).round(), (6.0 * k).round());
-    draw_cube_icons(atlas, icon, items().filter(|(s, _)| is_cube_icon(s.id)).map(|(s, x)| (s.id, x + dx, y + dy)));
-    for (s, x) in items().filter(|(s, _)| !is_cube_icon(s.id)) {
-        // draw_item_glyph kutunun kenarinda pay birakir
-        let grow = icon * GLYPH_PAD / (1.0 - 2.0 * GLYPH_PAD);
-        draw_item_glyph(s.id, x + dx - grow, y + dy - grow, icon + 2.0 * grow);
-    }
-    for (s, x) in items() {
-        draw_durability(s, x + dx, y + dy + icon + 1.0, icon, (4.0 * k).max(2.0));
-    }
-    for (i, key) in KEY_LABELS.iter().enumerate() {
-        let px = 20.0 * k;
-        let x = l.slot_x(i) + (l.slot - serif::width(key, px, Weight::Regular)) / 2.0;
-        serif::draw(key, x, y + l.slot - 17.0 * k, px, Weight::Regular, if i == selected { 1.0 } else { 0.87 }, 1.0);
-    }
-    for (s, x) in items().filter(|(s, _)| s.count > 1) {
-        let (count, px) = (s.count.to_string(), 21.0 * k);
-        let x = x + l.slot - 7.0 * k - serif::width(&count, px, Weight::Bold);
-        serif::draw(&count, x, y + 15.0 * k, px, Weight::Bold, 1.0, 1.0);
-    }
-    // Secilen esyanin ismi, can cubugunun ustunde belirir ve sonra kaybolur
+    let slots: Vec<SlotView> = (0..HOTBAR_SLOTS)
+        .map(|i| SlotView {
+            style: if i == selected { Style::SlotSelected } else { Style::Slot },
+            key: Some(KEY_LABELS[i]),
+            ..SlotView::new(vec2(l.slot_x(i), l.y), inventory.slots[i])
+        })
+        .collect();
+    draw_slots(l.pen, atlas, l.slot, &slots);
+    // Secilen esyanin ismi, cubuklarin ustunde belirir ve sonra kaybolur
     if let Some(id) = inventory.selected_block(selected).filter(|_| name_timer > 0.0) {
-        let (label, px) = (block_name(id), 28.0 * k);
+        let (label, px) = (block_name(id), 28.0 * l.k);
         let x = (screen_width() - serif::width(label, px, Weight::Regular)) / 2.0;
-        serif::draw(label, x, y - 10.0 - HEALTH_BAR_H - 18.0 * k, px, Weight::Regular, name_timer.min(1.0), 1.0);
+        let color = Color::new(1.0, 1.0, 1.0, name_timer.min(1.0));
+        serif::draw(label, x, l.bars_y() - 20.0 * l.k, px, Weight::Regular, color, 1.0);
     }
 }
 
-/// Tokluk simgesinin kutusu (piksel)
-pub const HUD_ICON_BOX: f32 = 22.0;
-/// Iki simgenin sol kenarlari arasi
-pub const HUD_ICON_STEP: f32 = 40.0;
-
-/// Simge satiri: grubun [gx0, gx1] araligina ortali `count` simge, ustu
-/// `frame_top` olan grup cercevesinin 6 px ustunde. (ilk simgenin x'i, y, kutu, adim)
-pub fn icon_row_layout(gx0: f32, gx1: f32, frame_top: f32, count: i32) -> (f32, f32, f32, f32) {
-    let n = count.max(1) as f32;
-    // Cok simge olursa grubun genisligine sigsin
-    let step = HUD_ICON_STEP.min((gx1 - gx0 - HUD_ICON_BOX) / (n - 1.0).max(1.0));
-    let row_w = step * (n - 1.0) + HUD_ICON_BOX;
-    let x0 = (gx0 + gx1) / 2.0 - row_w / 2.0;
-    let y = frame_top - 6.0 - HUD_ICON_BOX;
-    (x0.round(), y, HUD_ICON_BOX, step)
+/// Dusuk can ya da aclikta cubugun titremesi
+fn shake(on: bool) -> f32 {
+    if on { ((get_time() * 30.0).sin() * 1.5) as f32 } else { 0.0 }
 }
 
-/// Can cubugunun yuksekligi
-const HEALTH_BAR_H: f32 = 22.0;
-
-/// Can cubugu: dolgu can kadar, icinde "10/10". `flash` hasar alinca
-/// cerceveyi beyaz yakar; `text` None ise "can / en fazla" yazilir.
-pub(super) fn draw_health_box(x: f32, y: f32, w: f32, h: f32, hp: i32, flash: bool, text: Option<&str>) {
-    if !theme::draw_skin("health_bar", x, y, w, h) {
-        draw_rectangle(x, y, w, h, theme::MAROON);
-        draw_rectangle(x + 3.0, y + 3.0, w - 6.0, h - 6.0, Color::new(0.16, 0.05, 0.05, 1.0));
-    }
-    let fill = (w - 6.0) * (hp as f32 / MAX_HEALTH as f32).clamp(0.0, 1.0);
-    if fill > 0.0 && !theme::draw_skin("health_fill", x + 3.0, y + 3.0, fill, h - 6.0) {
-        draw_rectangle(x + 3.0, y + 3.0, fill, h - 6.0, Color::new(0.80, 0.13, 0.13, 1.0));
-        draw_rectangle(x + 3.0, y + 3.0, fill, (h - 6.0) / 3.0, Color::new(1.0, 0.55, 0.45, 0.45));
-    }
-    if flash {
-        draw_rectangle_lines(x, y, w, h, 6.0, WHITE);
-    }
-    let own = format!("{}/{}", hp.max(0), MAX_HEALTH);
-    let label = text.unwrap_or(&own);
-    let tw = theme::text_width(label, 18.0);
-    theme::shadow_text(label, (x + (w - tw) / 2.0).round(), y + h / 2.0 + 6.0, 18.0, WHITE);
+/// Icinde "8/10" yazan can / enerji cubugu
+pub(super) fn draw_stat_bar(pen: Pen, kind: BarKind, r: Rect, value: i32, max: i32, label: Option<&str>, gain: f32, flash: bool) {
+    pen.bar(kind, r, value as f32 / max as f32, gain, flash);
+    let own = format!("{}/{}", value.max(0), max);
+    let (text, px) = (label.unwrap_or(&own), (r.h * 0.65).max(11.0));
+    let x = r.x + (r.w - serif::width(text, px, Weight::Bold)) / 2.0;
+    serif::draw(text, x, r.y + r.h / 2.0, px, Weight::Bold, WHITE, 1.0);
 }
 
-/// Can cubugu: orta (blok) grubunun ustunde, onunla ayni genislikte.
+/// Can cubugu: blok grubunun ustunde sol yari, kalbi solunda
 pub fn draw_health_bar(hp: i32, flash: f32) {
     let l = Layout::screen();
-    let (hotbar_y, (gx0, gx1)) = (l.y, l.group_edges(1));
     let blink = flash > 0.0 && ((flash * 20.0) as i32) % 2 == 0;
-    // Can azalinca cubuk hafifce titrer
-    let shake = if hp <= crate::survival::HEALTH_STEP { ((get_time() * 30.0).sin() * 1.5) as f32 } else { 0.0 };
-    draw_health_box(gx0, hotbar_y - 10.0 - HEALTH_BAR_H + shake, gx1 - gx0, HEALTH_BAR_H, hp, blink, None);
+    let (icon, mut bar) = l.stat(0);
+    let dy = shake(hp <= crate::survival::HEALTH_STEP);
+    bar.y += dy;
+    l.pen.sprite(Sprite::Heart, icon.x, icon.y + dy, WHITE);
+    draw_stat_bar(l.pen, BarKind::Health, bar, hp, MAX_HEALTH, None, 0.0, blink);
 }
 
-/// Tokluk simge sayisi (her simge 2 puan)
-pub const HUNGER_ICONS: i32 = MAX_FOOD / 2;
-
-/// Tokluk satirinin yerlesimi: can cubuguyla ayni yukseklikte, sag grubun
-/// (HOTBAR_GROUPS[2]) ustunde ve ortasinda
-fn hunger_row_layout() -> (f32, f32, f32, f32) {
+/// Enerji (tokluk) cubugu: sag yari, simsegi saginda. `eating` (0..1):
+/// yerken dolacak kisim soluk gorunur.
+pub fn draw_energy_bar(food: i32, eating: Option<f32>) {
     let l = Layout::screen();
-    let (gx0, gx1) = l.group_edges(2);
-    icon_row_layout(gx0, gx1, l.y - 4.0, HUNGER_ICONS)
+    let (icon, mut bar) = l.stat(1);
+    let dy = shake(food <= 0);
+    bar.y += dy;
+    l.pen.sprite(Sprite::Bolt, icon.x, icon.y + dy, WHITE);
+    draw_stat_bar(l.pen, BarKind::Energy, bar, food, MAX_FOOD, None, eating.map_or(0.0, |p| 0.2 * p.clamp(0.0, 1.0)), false);
 }
 
-/// `i`. simgenin dolulugu: 0 bos, 1 yarim, 2 dolu
-pub fn hunger_icon_fill(food: i32, i: i32) -> u8 {
-    (food - i * 2).clamp(0, 2) as u8
-}
-
-/// Tokluk satiri. Tokluk 0'da simgeler titrer. `eating` (0..1) yerken
-/// dolacak simge ilerledikce hafifce buyur.
-pub fn draw_hunger_bar(food: i32, eating: Option<f32>) {
-    let (x0, y, bx, step) = hunger_row_layout();
-    let starving = food <= 0;
-    let next = (food / 2).clamp(0, HUNGER_ICONS - 1);
-    for i in 0..HUNGER_ICONS {
-        let x = x0 + i as f32 * step;
-        let shake = if starving {
-            ((get_time() * 30.0 + i as f64 * 1.7).sin() * 1.5) as f32
-        } else {
-            0.0
-        };
-        let grow = match eating {
-            Some(p) if i == next => bx * 0.25 * p.clamp(0.0, 1.0),
-            _ => 0.0,
-        };
-        let s = bx + grow;
-        draw_hunger_icon(x - grow / 2.0, y + shake - grow / 2.0, s, hunger_icon_fill(food, i));
-    }
-}
-
-/// Nefes satiri (kafa suyun altindayken): tokluk satirinin ustunde,
-/// `full` dolu kabarcik (AIR_BUBBLES uzerinden)
+/// Nefes satiri (kafa suyun altindayken): sag grubun ustunde, cubuklarin
+/// hizasinda. `full`: dolu kabarcik (AIR_BUBBLES uzerinden)
 pub fn draw_air_bar(full: i32) {
-    let (x0, y, bx, step) = hunger_row_layout();
-    let y = y - bx - 4.0;
-    for i in 0..crate::survival::AIR_BUBBLES {
-        let cx = x0 + i as f32 * step + bx / 2.0;
-        let cy = y + bx / 2.0;
-        let r = bx * 0.36;
+    let l = Layout::screen();
+    let (x0, step) = l.bubbles();
+    let (cy, r) = (l.stat(0).0.y, 9.0 * l.k);
+    for i in 0..AIR_BUBBLES {
+        let cx = x0 + i as f32 * step;
         if i < full {
-            draw_circle(cx, cy, r + 1.5, theme::MAROON);
+            draw_circle(cx, cy, r + 1.5, Color::new(0.04, 0.05, 0.08, 0.9));
             draw_circle(cx, cy, r, Color::new(0.45, 0.72, 0.95, 1.0));
             draw_circle(cx - r * 0.35, cy - r * 0.35, r * 0.28, Color::new(1.0, 1.0, 1.0, 0.8));
         } else {
             draw_circle_lines(cx, cy, r, 1.5, Color::new(0.45, 0.72, 0.95, 0.35));
         }
-    }
-}
-
-/// Fare ustundeki yuvanin ortusu
-pub(super) fn draw_slot_hover(x: f32, y: f32, size: f32) {
-    if !theme::draw_skin("slot_hover", x, y, size, size) {
-        draw_rectangle(x, y, size, size, Color::new(1.0, 1.0, 1.0, 0.18));
     }
 }
 
@@ -493,13 +365,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hunger_row_fits_over_right_group() {
-        let l = Layout::new(1280.0, 720.0);
-        let (rx0, rx1) = l.group_edges(2);
-        let (fx, fy, fb, fstep) = icon_row_layout(rx0, rx1, 600.0, HUNGER_ICONS);
-        assert!(fy + fb <= 600.0);
-        assert!(fx >= rx0 - 1.0 && fx + fstep * (HUNGER_ICONS - 1) as f32 + fb <= rx1 + 1.0);
-        assert!(fstep >= fb * 0.9, "simgeler ust uste binmez");
+    fn stat_bars_stay_over_the_block_slots() {
+        for (w, h) in [(800.0, 600.0), (1280.0, 720.0), (1600.0, 900.0), (1920.0, 1080.0), (2560.0, 1440.0)] {
+            let l = Layout::new(w, h);
+            let (left, right) = l.group_edges(1);
+            let ((heart, health), (bolt, energy)) = (l.stat(0), l.stat(1));
+            let reach = 10.0 * l.pen.p; // simgeler 20 piksel genis
+            assert!(heart.x - reach >= left - 1.0 && bolt.x + reach <= right + 1.0, "{w}x{h}");
+            assert!(heart.x + reach <= health.x + 2.0 && energy.right() <= bolt.x - reach + 2.0, "{w}x{h}");
+            assert!(health.right() < energy.x && health.bottom() < l.y, "{w}x{h}");
+            assert!((health.w - energy.w).abs() < 0.1);
+        }
     }
 
     #[test]
@@ -511,15 +387,5 @@ mod tests {
             assert!((l.x0 - (w - last)).abs() <= 1.0, "{w}x{h} ortali");
             assert!((1..HOTBAR_SLOTS).all(|i| l.slot_x(i) - l.slot_x(i - 1) > l.slot), "{w}x{h}");
         }
-    }
-
-    #[test]
-    fn hunger_icons_two_points_each_with_halves() {
-        assert_eq!(HUNGER_ICONS, 5);
-        let fills = |food: i32| (0..HUNGER_ICONS).map(|i| hunger_icon_fill(food, i)).collect::<Vec<_>>();
-        assert_eq!(fills(MAX_FOOD), vec![2, 2, 2, 2, 2]);
-        assert_eq!(fills(7), vec![2, 2, 2, 1, 0]);
-        assert_eq!(fills(1), vec![1, 0, 0, 0, 0]);
-        assert_eq!(fills(0), vec![0, 0, 0, 0, 0]);
     }
 }

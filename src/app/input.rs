@@ -67,7 +67,7 @@ impl App {
         }
         if playing && !map_open && !admin_open && !self.game.health.dead && !self.chat.open && (is_key_pressed(KeyCode::Tab) || close_with_e) {
             self.game.inventory_open = !self.game.inventory_open;
-            self.game.close_containers(self.net.session.as_mut());
+            self.game.close_containers();
             if !self.game.inventory_open {
                 self.game.return_cursor_item(self.net.session.as_mut());
             }
@@ -412,7 +412,7 @@ impl App {
                     self.set_map_open(false);
                 } else if self.game.inventory_open {
                     self.game.inventory_open = false;
-                    self.game.close_containers(self.net.session.as_mut());
+                    self.game.close_containers();
                     self.game.return_cursor_item(self.net.session.as_mut());
                     grab_cursor(true);
                     show_mouse(false);

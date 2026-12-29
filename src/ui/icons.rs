@@ -1,4 +1,4 @@
-//! Esya / blok simgeleri, kalp ve kucuk dunya simgesi (HUD ve envanter ortak).
+//! Esya / blok simgeleri ve sesli sohbet isaretleri (HUD ve envanter ortak).
 use crate::survival::Stack;
 use crate::theme;
 use crate::world::face_color;
@@ -9,26 +9,6 @@ use crate::{
 use crate::render::BlockAtlas;
 use macroquad::models::{draw_mesh, Mesh, Vertex};
 use macroquad::prelude::*;
-
-/// Kucuk piksel dunya simgesi
-pub fn draw_globe_icon(x: f32, y: f32, s: f32) {
-    let c = vec2(x + s / 2.0, y + s / 2.0);
-    let r = s / 2.0;
-    draw_circle(c.x, c.y, r + 1.5, theme::MAROON);
-    draw_circle(c.x, c.y, r, Color::new(0.20, 0.50, 0.90, 1.0));
-    let land = Color::new(0.30, 0.68, 0.30, 1.0);
-    draw_rectangle(c.x - r * 0.55, c.y - r * 0.55, r * 0.55, r * 0.45, land);
-    draw_rectangle(c.x - r * 0.75, c.y - r * 0.15, r * 0.6, r * 0.55, land);
-    draw_rectangle(c.x + r * 0.15, c.y - r * 0.05, r * 0.5, r * 0.65, land);
-    draw_rectangle(c.x + r * 0.05, c.y - r * 0.7, r * 0.35, r * 0.25, land);
-    // Parlama
-    draw_circle(
-        c.x - r * 0.35,
-        c.y - r * 0.4,
-        r * 0.18,
-        Color::new(1.0, 1.0, 1.0, 0.35),
-    );
-}
 
 /// Mikrofon simgesi (`s` x `s` kutu): kapsul, tutucu yay ve ayak
 pub fn draw_mic_icon(x: f32, y: f32, s: f32, color: Color) {
@@ -140,55 +120,39 @@ pub fn item_icon_name(id: u8) -> Option<String> {
         .map(|k| k.replace(':', "__").to_ascii_lowercase())
 }
 
-/// Simgenin kutu kenarina biraktigi pay (boyun orani)
-pub const GLYPH_PAD: f32 = 0.18;
-
-/// Esya / blok simgesi (sayi olmadan). Paket items/<ad>.png veriyorsa o
-/// cizilir; yoksa (ya da mod esyasinin dokusu yoksa) kodla cizilen glif.
-pub fn draw_item_glyph(id: u8, x: f32, y: f32, size: f32) {
-    let pad = size * GLYPH_PAD;
-    let (bx, by, bs) = (x + pad, y + pad, size - pad * 2.0);
+/// Esya / blok simgesi. Paket items/<ad>.png veriyorsa o cizilir, mod
+/// esyasinin kendi dokusu; yoksa kodla cizilen simge (glyph_cells).
+pub fn draw_item_icon(id: u8, x: f32, y: f32, size: f32, alpha: f32) {
+    let tint = Color::new(1.0, 1.0, 1.0, alpha);
     if let Some(p) = item_icon_name(id).and_then(|n| theme::skin_item(&n)) {
-        theme::draw_part(&p, bx, by, bs, bs, WHITE);
+        theme::draw_part(&p, x, y, size, size, tint);
         return;
     }
-    let px = bs / 8.0; // simge 8x8 "piksel" izgarasi
-    let cell = |cx: f32, cy: f32, w: f32, h: f32, c: Color| {
-        draw_rectangle(bx + cx * px, by + cy * px, w * px, h * px, c);
-    };
-    let is_mod_block = crate::mods::is_mod_block(id);
-    if is_mod_block || crate::mods::is_mod_item(id) {
-        match mod_icon(id) {
-            Some(t) => draw_texture_ex(
-                &t,
-                bx,
-                by,
-                WHITE,
-                DrawTextureParams {
-                    dest_size: Some(vec2(bs, bs)),
-                    ..Default::default()
-                },
-            ),
-            None if is_mod_block => draw_rectangle(bx, by, bs, bs, face_color(id, 1, 1.0, 1.0)),
-            None => {
-                // Dokusuz mod esyasi: renkli kristal
-                let c = face_color(id, 1, 1.0, 1.0);
-                let light = face_color(id, 1, 1.35, 1.0);
-                cell(3.0, 0.0, 2.0, 8.0, c);
-                cell(1.0, 2.0, 6.0, 4.0, c);
-                cell(2.0, 1.0, 4.0, 6.0, c);
-                cell(3.0, 1.0, 1.0, 2.0, light);
-            }
-        }
-        if is_mod_block {
-            draw_rectangle(bx, by + bs * 0.65, bs, bs * 0.35, Color::new(0.0, 0.0, 0.0, 0.22));
-        }
-        return;
+    let is_mod = crate::mods::is_mod_block(id) || crate::mods::is_mod_item(id);
+    match is_mod.then(|| mod_icon(id)).flatten() {
+        Some(t) => draw_texture_ex(&t, x, y, tint, DrawTextureParams { dest_size: Some(vec2(size, size)), ..Default::default() }),
+        None => super::pixel_art::item(id, x, y, size, tint),
+    }
+}
+
+/// Kodla cizilen simge, 8x8 izgarada: (x, y, w, h, renk), alttan uste
+pub(super) fn glyph_cells(id: u8) -> Vec<(f32, f32, f32, f32, Color)> {
+    let mut cells = Vec::new();
+    let mut cell = |x: f32, y: f32, w: f32, h: f32, c: Color| cells.push((x, y, w, h, c));
+    if crate::mods::is_mod_item(id) {
+        // Dokusuz mod esyasi: renkli kristal
+        let c = face_color(id, 1, 1.0, 1.0);
+        cell(3.0, 0.0, 2.0, 8.0, c);
+        cell(1.0, 2.0, 6.0, 4.0, c);
+        cell(2.0, 1.0, 4.0, 6.0, c);
+        cell(3.0, 1.0, 1.0, 2.0, face_color(id, 1, 1.35, 1.0));
+        return cells;
     }
     match id {
         COAL => {
-            let dark = Color::new(0.10, 0.10, 0.11, 1.0);
-            let mid = Color::new(0.22, 0.22, 0.24, 1.0);
+            // Koyu yuvada secilsin diye gercek komurden acik
+            let dark = Color::new(0.26, 0.26, 0.30, 1.0);
+            let mid = Color::new(0.50, 0.51, 0.56, 1.0);
             cell(2.0, 1.0, 4.0, 6.0, dark);
             cell(1.0, 2.0, 6.0, 4.0, dark);
             cell(2.0, 2.0, 2.0, 1.0, mid);
@@ -196,10 +160,11 @@ pub fn draw_item_glyph(id: u8, x: f32, y: f32, size: f32) {
             cell(3.0, 5.0, 1.0, 1.0, mid);
         }
         _ if crate::survival::is_tool(id) => {
-            let stick = Color::new(0.45, 0.30, 0.14, 1.0);
+            let (stick, shade) = (Color::new(0.50, 0.34, 0.17, 1.0), Color::new(0.38, 0.25, 0.12, 1.0));
             let (head, edge) = tool_head_colors(id);
             // Sap: sol alttan sag uste capraz
             for i in 0..6 {
+                cell(1.0 + i as f32, 7.0 - i as f32, 1.0, 1.0, shade);
                 cell(1.0 + i as f32, 6.0 - i as f32, 1.0, 1.0, stick);
             }
             match crate::survival::tool_info(id).map(|(k, _)| k) {
@@ -245,7 +210,7 @@ pub fn draw_item_glyph(id: u8, x: f32, y: f32, size: f32) {
             );
             // Sap sol alttan, basak sag ustte
             for i in 0..4 {
-                cell(1.0 + i as f32, 6.5 - i as f32, 1.0, 1.0, stem);
+                cell(1.0 + i as f32, 6.5 - i as f32, 2.0, 1.0, stem);
             }
             for (cx, cy) in [(4.0, 2.0), (5.0, 3.0), (5.0, 1.0), (6.0, 2.0), (6.0, 0.0)] {
                 cell(cx, cy, 1.0, 1.0, grain);
@@ -253,9 +218,10 @@ pub fn draw_item_glyph(id: u8, x: f32, y: f32, size: f32) {
             }
         }
         STICK => {
-            let stick = Color::new(0.50, 0.34, 0.16, 1.0);
+            let (light, dark) = (Color::new(0.62, 0.44, 0.23, 1.0), Color::new(0.50, 0.34, 0.16, 1.0));
             for i in 0..7 {
-                cell(0.5 + i as f32, 6.5 - i as f32, 1.0, 1.0, stick);
+                cell(i as f32, 6.0 - i as f32, 1.0, 1.0, light);
+                cell(1.0 + i as f32, 6.0 - i as f32, 1.0, 1.0, dark);
             }
         }
         IRON_INGOT => {
@@ -286,7 +252,7 @@ pub fn draw_item_glyph(id: u8, x: f32, y: f32, size: f32) {
             }
         }
         _ => {
-            draw_rectangle(bx, by, bs, bs, face_color(id, 1, 1.0, 1.0));
+            cell(0.0, 0.0, 8.0, 8.0, face_color(id, 1, 1.0, 1.0));
             match id {
                 COAL_ORE => {
                     let c = Color::new(0.08, 0.08, 0.09, 1.0);
@@ -344,15 +310,10 @@ pub fn draw_item_glyph(id: u8, x: f32, y: f32, size: f32) {
                 _ => {}
             }
             // Ust yuz golgesi: blok gibi gorunsun
-            draw_rectangle(
-                bx,
-                by + bs - bs * 0.35,
-                bs,
-                bs * 0.35,
-                Color::new(0.0, 0.0, 0.0, 0.22),
-            );
+            cell(0.0, 5.0, 8.0, 3.0, Color::new(0.0, 0.0, 0.0, 0.22));
         }
     }
+    cells
 }
 
 /// Aletin bas renkleri seviyesine gore: (bas, kenar)
@@ -386,46 +347,6 @@ pub fn meat_cells(meat: Color, light: Color, bone: Color) -> [(f32, f32, f32, f3
     ]
 }
 
-/// Tokluk simgesi (pismis et), `size` x `size` kutuya, koyu cerceveyle.
-/// `fill`: 0 bos, 1 yarim (sol yari dolu), 2 dolu.
-pub fn draw_hunger_icon(x: f32, y: f32, size: f32, fill: u8) {
-    let k = size / 8.0;
-    let rect = |cx: f32, cy: f32, w: f32, h: f32, c: Color| {
-        if w > 0.0 {
-            draw_rectangle(x + cx * k, y + cy * k, w * k, h * k, c);
-        }
-    };
-    let outline = Color::new(0.08, 0.03, 0.02, 1.0);
-    let o = 0.6; // cerceve kalinligi (izgara hucresi)
-    let dark = Color::new(0.20, 0.10, 0.07, 1.0);
-    let shape = meat_cells(dark, dark, Color::new(0.30, 0.27, 0.24, 1.0));
-    for &(cx, cy, w, h, _) in &shape {
-        rect(cx - o, cy - o, w + 2.0 * o, h + 2.0 * o, outline);
-    }
-    for &(cx, cy, w, h, c) in &shape {
-        rect(cx, cy, w, h, c);
-    }
-    if fill == 0 {
-        return;
-    }
-    let (meat, light) = meat_colors(COOKED_BEEF);
-    let full = meat_cells(meat, light, Color::new(0.93, 0.90, 0.82, 1.0));
-    // Yarim: sadece izgaranin sol yarisi (x < 4)
-    let max_x = if fill >= 2 { 8.0 } else { 4.0 };
-    for (cx, cy, w, h, c) in full {
-        rect(cx, cy, w.min(max_x - cx), h, c);
-    }
-}
-
-/// Yuvadaki blok simgesi ve adedi
-pub fn draw_stack_icon(stack: Option<Stack>, x: f32, y: f32, size: f32) {
-    let Some(s) = stack else {
-        return;
-    };
-    draw_item_glyph(s.id, x, y, size);
-    draw_stack_count(stack, x, y, size);
-}
-
 /// Asinmis aletin dayaniklilik cubugu (yesilden kirmiziya)
 pub fn draw_durability(s: Stack, x: f32, y: f32, w: f32, h: f32) {
     if let Some(left) = s.durability_left() {
@@ -443,11 +364,11 @@ pub fn is_cube_icon(id: u8) -> bool {
 }
 
 /// Blok simgeleri: ust ve iki yan yuzu gorunen kupler, hepsi tek cizimde.
-/// (blok, sol ust kose), `size`: kutunun boyu
-pub fn draw_cube_icons(atlas: &BlockAtlas, size: f32, blocks: impl Iterator<Item = (u8, f32, f32)>) {
+/// (blok, kutu, saydamlik)
+pub fn draw_cube_icons(atlas: &BlockAtlas, blocks: impl Iterator<Item = (u8, Rect, f32)>) {
     let mut mesh = Mesh { vertices: Vec::new(), indices: Vec::new(), texture: Some(atlas.texture.clone()) };
-    for (id, x, y) in blocks {
-        let at = |u: f32, v: f32| vec3(x + size * u, y + size * v, 0.0);
+    for (id, b, alpha) in blocks {
+        let at = |u: f32, v: f32| vec3(b.x + b.w * u, b.y + b.h * v, 0.0);
         // Yuz, isik, koseler: sol ust, sag ust, sag alt, sol alt
         let faces = [
             (0, 1.0, [at(0.5, 0.02), at(0.96, 0.25), at(0.5, 0.48), at(0.04, 0.25)]),
@@ -459,28 +380,12 @@ pub fn draw_cube_icons(atlas: &BlockAtlas, size: f32, blocks: impl Iterator<Item
             let uv = [(r.x, r.y), (r.x + r.w, r.y), (r.x + r.w, r.y + r.h), (r.x, r.y + r.h)];
             let base = mesh.vertices.len() as u16;
             for (p, (u, v)) in corners.into_iter().zip(uv) {
-                mesh.vertices.push(Vertex::new2(p, vec2(u, v), Color::new(light, light, light, 1.0)));
+                mesh.vertices.push(Vertex::new2(p, vec2(u, v), Color::new(light, light, light, alpha)));
             }
             mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
         }
     }
     if !mesh.indices.is_empty() {
         draw_mesh(&mesh);
-    }
-}
-
-/// Yuvadaki yiginin adedi (1'den fazlaysa; simgenin sag altinda)
-pub fn draw_stack_count(stack: Option<Stack>, x: f32, y: f32, size: f32) {
-    let Some(s) = stack else {
-        return;
-    };
-    draw_durability(s, x + size * 0.16, y + size - size * 0.16, size * 0.68, (size * 0.07).max(2.0));
-    if s.count > 1 {
-        let count = s.count.to_string();
-        let fs = (size * 0.42).max(14.0);
-        let tx = x + size - theme::text_width(&count, fs) - 3.0;
-        let ty = y + size - 4.0;
-        theme::text(&count, tx + 1.5, ty + 1.5, fs, BLACK);
-        theme::text(&count, tx, ty, fs, WHITE);
     }
 }

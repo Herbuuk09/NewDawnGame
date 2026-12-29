@@ -175,7 +175,10 @@ pub struct Game {
     /// Acik calisma masasi (3x3 izgara)
     pub open_table: Option<Cell>,
     /// Uretim izgarasi (envanterde 2x2, masada 3x3); kapaninca bosalir
-    pub craft_grid: CraftGrid,
+    /// Uretim kartinda secili tarif ve adet
+    pub craft: CraftPick,
+    /// Cantanin son duzenlenme bicimi
+    pub sort_mode: Option<SortMode>,
     /// Bu karede E ile pencere kapandi: E bakilan blogu acmasin
     pub interact_lock: bool,
     pub dropped: DroppedItems,
@@ -241,7 +244,8 @@ impl Game {
             open_chest: None,
             open_corpse: None,
             open_table: None,
-            craft_grid: CraftGrid::new(2),
+            craft: CraftPick::default(),
+            sort_mode: None,
             interact_lock: false,
             dropped: DroppedItems::new(),
             wake_timer: 0.0,
@@ -317,7 +321,8 @@ impl Game {
                 let at = self.player.pos + vec3(0.0, 1.0, 0.0);
                 let mut session = session;
                 for s in overflow {
-                    spawn_drop(&mut self.dropped, session.as_deref_mut(), at, s.id, s.count, 2.0, 1.0);
+                    let vel = self.dropped.roll_velocity(2.0);
+                    items::spawn_stack_with_velocity(&mut self.dropped, session.as_deref_mut(), at, vel, s, 1.0);
                 }
             }
             None => {
@@ -359,20 +364,12 @@ impl Game {
         spilled
     }
 
-    /// Acik ekran (firin, sandik, masa) kapanir: uretim izgarasindakiler ve
-    /// eldeki yigin envantere doner, sigmayan yere duser.
-    pub fn close_containers(&mut self, mut session: Option<&mut MultiplayerSession>) {
+    /// Acik ekran (firin, sandik, masa) kapanir
+    pub fn close_containers(&mut self) {
         self.open_furnace = None;
         self.open_chest = None;
         self.open_corpse = None;
         self.open_table = None;
-        let at = self.player.pos + vec3(0.0, 1.2, 0.0);
-        for s in self.craft_grid.drain() {
-            if let Some(rest) = self.inventory.add_stack(s) {
-                spawn_drop(&mut self.dropped, session.as_deref_mut(), at, rest.id, rest.count, 3.0, 1.5);
-            }
-        }
-        self.craft_grid = CraftGrid::new(2);
     }
 
     /// Elde tutulan yigin envantere doner, sigmazsa yere duser
@@ -791,7 +788,8 @@ impl App {
         g.open_chest = None;
         g.open_corpse = None;
         g.open_table = None;
-        g.craft_grid = CraftGrid::new(2);
+        g.craft = CraftPick::default();
+        g.sort_mode = None;
         g.breaking = None;
         g.dropped.clear();
         g.particles.clear();

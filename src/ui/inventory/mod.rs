@@ -1,150 +1,72 @@
-//! Envanter ekrani: karakter, tecrube, can / zirh, yetenek agaci, uretim
-//! (ya da firin / yaratici palet), canta ve hizli erisim seridi.
-use super::hud::{draw_health_box, draw_slot_group, draw_slot_hover, draw_slots_layered};
-use super::icons::{draw_globe_icon, draw_item_glyph, draw_stack_count, draw_stack_icon};
-use super::widgets::UI_MUTED;
-use crate::survival::{
-    slot_accepts, xp_level, Chest, Corpse, CraftGrid, Furnace, Inventory, Recipe, Stack, HOTBAR_SLOTS, INVENTORY_SLOTS,
-    MAX_HEALTH, recipes, SMELT_TIME,
-};
+//! Envanter ekrani: karakter, can / enerji, dugmeler, uretim karti (ya da
+//! firin / sandik / ceset / yaratici palet), canta ve hizli erisim seridi.
+use super::hud::{draw_stat_bar, KEY_LABELS};
+use super::pixel_art::{BarKind, Pen, Sprite, Style};
 use super::portrait::{draw_portrait, PortraitCamera};
+use super::serif::{self, Weight};
+use super::slots::{draw_slots, draw_stacks, SlotView};
 use crate::character::{head_yaw_for, Pose};
-use crate::theme;
+use crate::render::BlockAtlas;
+use crate::survival::{
+    recipes, slot_accepts, xp_level, Chest, Corpse, CraftPick, Furnace, Inventory, SortMode, Stack, HOTBAR_SLOTS,
+    INVENTORY_SLOTS, MAX_FOOD, MAX_HEALTH, SMELT_TIME,
+};
 use crate::world::block_name;
-use crate::{PLANKS, WOODEN_PICKAXE};
 use macroquad::prelude::*;
 use std::collections::HashMap;
 
 mod layout;
 
 use layout::{
-    book_button_rect, chest_slot_pos, corpse_slot_pos, CORPSE_SLOT, grid_output_pos, grid_slot_pos, CHEST_BOX,
-    box_origin, furnace_slot_pos, inventory_hotbar_x, inventory_origin, inventory_slot_pos,
-    palette, palette_slot_pos, recipe_pos, scroll_panel, sort_button_rect, visible, BAG_BOX,
-    CRAFT_BOX, INV_H, INV_LEFT_W, INV_SLOT, INV_STRIP_H, INV_W, PALETTE_COLS, PALETTE_ROWS,
-    RECIPE_COLS, RECIPE_H, RECIPE_ROWS, RECIPE_W,
+    palette, scroll_list, visible, Layout, BAG, BUTTONS, CARD, CHARACTER, CORPSE_SLOT, EQUIP_SLOT, LIST_ROWS,
+    PALETTE_COLS, PORTRAIT, RECIPE_COLS, SLOT, STRIP, TOP,
 };
-#[allow(unused_imports)]
-pub use layout::{book_open, inventory_target_at, inventory_window_contains, set_book_open, InventoryPanel, InventoryTarget};
-/// Cerceveli ic kutu (cizimdeki siyah cerceveli alanlar)
-fn draw_inner_box(x: f32, y: f32, w: f32, h: f32) {
-    if theme::draw_skin("inner_box", x, y, w, h) {
-        return;
-    }
-    draw_rectangle(x, y, w, h, theme::MAROON);
-    draw_rectangle(
-        x + 3.0,
-        y + 3.0,
-        w - 6.0,
-        h - 6.0,
-        Color::new(0.11, 0.07, 0.08, 0.92),
-    );
-}
+pub use layout::{inventory_target_at, InventoryPanel, InventoryTarget};
 
-/// Canta / palet / firin yuvasi (2 px cerceve yuvanin disinda)
-fn draw_slot_box(sx: f32, sy: f32, hovered: bool) {
-    draw_slot_box_sized(sx, sy, INV_SLOT, hovered);
-}
+const MUTED: Color = Color::new(0.77, 0.78, 0.80, 1.0);
+const ENOUGH: Color = Color::new(0.67, 0.91, 0.63, 1.0);
+const MISSING: Color = Color::new(0.96, 0.50, 0.46, 1.0);
 
-fn draw_slot_box_sized(sx: f32, sy: f32, size: f32, hovered: bool) {
-    if !theme::draw_skin("slot", sx - 2.0, sy - 2.0, size + 4.0, size + 4.0) {
-        draw_rectangle(
-            sx - 2.0,
-            sy - 2.0,
-            size + 4.0,
-            size + 4.0,
-            theme::MAROON,
-        );
-        draw_rectangle(
-            sx,
-            sy,
-            size,
-            size,
-            Color::new(0.30, 0.20, 0.18, 0.9),
-        );
-        draw_rectangle_lines(
-            sx,
-            sy,
-            size,
-            size,
-            1.0,
-            Color::new(0.75, 0.50, 0.32, 0.6),
-        );
-    }
-    if hovered {
-        draw_slot_hover(sx, sy, size);
-    }
-}
-
-/// Kucuk koyu kutulu yazi (esya adi / yetenek ipucu)
-fn draw_small_tooltip(text: &str, mouse: Vec2, size: f32, text_dy: f32) {
-    let w = theme::text_width(text, size);
-    let (x, y) = (mouse.x + 10.0, mouse.y - 28.0);
-    if !theme::draw_skin("tooltip_small", x, y, w + 18.0, 30.0) {
-        draw_rectangle(x, y, w + 18.0, 30.0, theme::MAROON);
-        draw_rectangle(
-            x + 2.0,
-            y + 2.0,
-            w + 14.0,
-            26.0,
-            Color::new(0.17, 0.11, 0.12, 0.97),
-        );
-    }
-    theme::shadow_text(text, mouse.x + 19.0, mouse.y + text_dy, size, WHITE);
-}
-
-/// Envanter ekraninin sol sutununda gosterilen oyuncu bilgileri
+/// Envanter ekraninda gosterilen oyuncu bilgileri
 #[derive(Clone, Copy)]
 pub struct PlayerStats {
     pub hp: i32,
+    pub food: i32,
     /// Toplam tecrube puani
     pub xp: u32,
-    pub armor: i32,
-    /// Hayatta kalma modunda mi (yaratici modda can gosterilmez)
+    /// Hayatta kalma modunda mi (yaratici modda can ve enerji bitmez)
     pub survival: bool,
 }
 
-/// Yetenek agaci: simdilik kilitli altigen dugumler
-const SKILLS: [&str; 3] = ["Madencilik", "İnşaat", "Keşif"];
-
-/// Zirh simgesi (16x18): paket dokusu, yoksa kodla kalkan
-fn draw_armor_icon(x: f32, y: f32, full: bool) {
-    let key = if full { "armor_full" } else { "armor_empty" };
-    if theme::draw_skin(key, x, y, 16.0, 18.0) {
-        return;
-    }
-    let color = if full {
-        Color::new(0.80, 0.82, 0.86, 1.0)
-    } else {
-        Color::new(0.20, 0.17, 0.18, 1.0)
-    };
-    draw_shield(x, y, color, Color::new(0.05, 0.03, 0.03, 1.0));
+/// Uretim kartinin durumu
+#[derive(Clone, Copy)]
+pub struct CraftView {
+    pub pick: CraftPick,
+    /// Calisma masasi acik: buyuk tarifler de yapilir
+    pub table: bool,
 }
 
-fn draw_shield(x: f32, y: f32, color: Color, outline: Color) {
-    let pts = |dx: f32| {
-        [
-            vec2(x + dx, y + dx),
-            vec2(x + 16.0 - dx, y + dx),
-            vec2(x + 16.0 - dx, y + 9.0),
-            vec2(x + 8.0, y + 18.0 - dx * 1.4),
-            vec2(x + dx, y + 9.0),
-        ]
-    };
-    for (d, c) in [(0.0f32, outline), (2.0, color)] {
-        let p = pts(d);
-        draw_rectangle(p[0].x, p[0].y, p[1].x - p[0].x, p[2].y - p[0].y, c);
-        draw_triangle(p[4], p[2], p[3], c);
-    }
-}
+/// Karakterin iki yanindaki yuvalar. Zirh ve takilar henuz yok: yerleri hazir.
+const EQUIP: [(Sprite, &str); 8] = [
+    (Sprite::Helmet, "Miğfer"),
+    (Sprite::Chestplate, "Göğüslük"),
+    (Sprite::Leggings, "Pantolon"),
+    (Sprite::Boots, "Bot"),
+    (Sprite::Necklace, "Kolye"),
+    (Sprite::Ring, "Yüzük"),
+    (Sprite::Bracelet, "Bileklik"),
+    (Sprite::Cape, "Pelerin"),
+];
+
+/// Altigen dugmeler; ekranlari henuz yok
+const PAGES: [(Sprite, &str); 3] =
+    [(Sprite::Skills, "Yetenek ağacı"), (Sprite::Journal, "Günlük"), (Sprite::Character, "Karakter özelleştirme")];
 
 // ---- Karakter onizlemesi (3B model, kendi render hedefine cizilir) ----
-/// Onizleme alaninin yuksekligi (altinda oyuncu adi icin yer kalir)
-const PREVIEW_H: f32 = 190.0;
-/// Kamera: modelin onunde, yuz hizasinin biraz altinda, karsidan bakar
+/// Kamera: modelin onunde, gogus hizasinda, karsidan bakar
 const PREVIEW_CAM_DIST: f32 = 5.0;
-const PREVIEW_CAM_Y: f32 = 0.95;
-const PREVIEW_FOV_DEG: f32 = 23.5;
+const PREVIEW_CAM_Y: f32 = 0.98;
+const PREVIEW_FOV_DEG: f32 = 26.5;
 /// Kafanin ekrandaki merkezi icin model yuksekligi (boyun 1.38 + kafa / 2)
 const PREVIEW_HEAD_Y: f32 = 1.6;
 /// Fare uzakligini (piksel) aciya ceviren olcek: atan(d / olcek)
@@ -170,587 +92,329 @@ fn preview_look(dx: f32, dy: f32) -> (f32, f32, f32) {
     (body_yaw, head_yaw, pitch)
 }
 
-/// Olcum ekran goruntusu icin sahte fare: karakter onizlemesinin sag ust
-/// kosesinin biraz disi (model saga ve yukari bakar)
+/// Olcum ekran goruntusu icin sahte fare: karakterin sag ustu (model saga ve
+/// yukari bakar)
 pub fn bench_preview_mouse() -> Vec2 {
-    let (x, y) = inventory_origin();
-    vec2(x + INV_LEFT_W - 20.0, y + 30.0)
+    Layout::screen().at(PORTRAIT.right() + 6.0, 30.0)
 }
 
 /// Oyundaki 3B oyuncu modelini (eldeki esyayla) `area` alanina cizer.
-fn draw_character_preview(area: Rect, held: Option<u8>, textures: &HashMap<(u8, u8), Texture2D>, mouse: Vec2) {
-    let view = PortraitCamera {
-        distance: PREVIEW_CAM_DIST,
-        center_y: PREVIEW_CAM_Y,
-        fov_deg: PREVIEW_FOV_DEG,
-    };
+fn draw_character_preview(pen: Pen, area: Rect, held: Option<u8>, textures: &HashMap<(u8, u8), Texture2D>, mouse: Vec2) {
+    let view = PortraitCamera { distance: PREVIEW_CAM_DIST, center_y: PREVIEW_CAM_Y, fov_deg: PREVIEW_FOV_DEG };
+    // Ayaklarin altinda basamakli golge
+    let feet = view.project(area, 0.0);
+    for (row, half) in [0.24f32, 0.32, 0.36, 0.36, 0.32, 0.24].into_iter().enumerate() {
+        let (w, h) = (pen.snap(area.w * half), 2.0 * pen.p);
+        pen.fill((feet.x - w).round(), (feet.y - 3.0 * h).round() + row as f32 * h, w * 2.0, h, Color::new(0.03, 0.03, 0.04, 0.8));
+    }
     // Kafanin ekrandaki yeri: fare ona gore yorumlanir
     let head = view.project(area, PREVIEW_HEAD_Y);
     let (body_yaw, head_yaw, head_pitch) = preview_look(mouse.x - head.x, mouse.y - head.y);
-    let pose = Pose {
-        body_yaw,
-        head_yaw,
-        head_pitch,
-        time: get_time() as f32,
-        held,
-        ..Default::default()
-    };
+    let pose = Pose { body_yaw, head_yaw, head_pitch, time: get_time() as f32, held, ..Default::default() };
     draw_portrait(area, view, &pose, textures);
 }
 
-fn draw_left_column(
-    x: f32,
-    y: f32,
-    player_name: &str,
-    held: Option<u8>,
-    textures: &HashMap<(u8, u8), Texture2D>,
-    stats: PlayerStats,
-    mouse: Vec2,
-) {
-    let lx = x + 20.0;
-    let lw = INV_LEFT_W - 40.0;
+/// Pencerenin icindeki yazi; `x`, `cy` ve `px` tasarim olcusunde
+fn label(l: &Layout, s: &str, x: f32, cy: f32, px: f32, color: Color) {
+    let at = l.at(x, cy);
+    serif::draw(s, at.x, at.y, (px * l.k).max(11.0), Weight::Regular, color, 0.9);
+}
 
-    // ---- Karakter: oyundaki 3B model (eldeki esyayla), fareye bakar ----
-    draw_inner_box(lx, y + 20.0, lw, 222.0);
-    let cx = lx + lw / 2.0;
-    draw_character_preview(
-        Rect::new(lx + 3.0, y + 23.0, lw - 6.0, PREVIEW_H),
-        held,
-        textures,
-        mouse,
-    );
-    let nw = theme::text_width(player_name, 18.0);
-    theme::shadow_text(player_name, cx - nw / 2.0, y + 232.0, 18.0, UI_MUTED);
+/// Kutunun ortasina yazi
+fn centered(s: &str, r: Rect, px: f32) {
+    let x = r.x + (r.w - serif::width(s, px, Weight::Regular)) / 2.0;
+    serif::draw(s, x, r.y + r.h / 2.0 - 1.0, px, Weight::Regular, WHITE, 0.9);
+}
 
-    // ---- Tecrube ----
-    let (level, progress) = xp_level(stats.xp);
-    let bar_y = y + 252.0;
-    if !theme::draw_skin("xp_bar", lx, bar_y, lw, 24.0) {
-        draw_rectangle(lx, bar_y, lw, 24.0, theme::MAROON);
-        draw_rectangle(
-            lx + 3.0,
-            bar_y + 3.0,
-            lw - 6.0,
-            18.0,
-            Color::new(0.08, 0.10, 0.05, 1.0),
-        );
-    }
-    let fill_w = (lw - 6.0) * progress;
-    if fill_w > 0.0 && !theme::draw_skin("xp_fill", lx + 3.0, bar_y + 3.0, fill_w, 18.0) {
-        draw_rectangle(
-            lx + 3.0,
-            bar_y + 3.0,
-            fill_w,
-            18.0,
-            Color::new(0.45, 0.85, 0.25, 1.0),
-        );
-        draw_rectangle(
-            lx + 3.0,
-            bar_y + 3.0,
-            fill_w,
-            6.0,
-            Color::new(0.75, 1.0, 0.5, 0.5),
-        );
-    }
-    let label = format!("Tecrübe - Seviye {}", level);
-    let lw2 = theme::text_width(&label, 16.0);
-    theme::shadow_text(&label, lx + (lw - lw2) / 2.0, bar_y + 17.0, 16.0, WHITE);
+/// Imlecin yaninda kucuk aciklama kutusu; ekrandan tasmaz
+fn draw_tip(l: &Layout, text: &str, mouse: Vec2) {
+    let px = (20.0 * l.k).max(13.0);
+    let (w, h) = (l.pen.snap(serif::width(text, px, Weight::Regular) + 26.0 * l.k), l.pen.snap(38.0 * l.k));
+    let x = (mouse.x + 14.0).min(screen_width() - w - 4.0).max(4.0);
+    let y = (mouse.y - h - 6.0).max(4.0);
+    let r = Rect::new(x.round(), y.round(), w, h);
+    l.pen.draw_box(Style::Tip, r);
+    centered(text, r, px);
+}
 
-    // ---- Can ve zirh ----
-    let hy = y + 288.0;
-    draw_inner_box(lx, hy, lw, 76.0);
-    let (hp, text) = if stats.survival { (stats.hp, None) } else { (MAX_HEALTH, Some("Sonsuz")) };
-    draw_health_box(lx + 10.0, hy + 10.0, lw - 20.0, 24.0, hp, false, text);
-    for i in 0..5 {
-        let full = stats.armor >= (i + 1) * 2;
-        draw_armor_icon(lx + 13.0 + i as f32 * 21.0, hy + 44.0, full);
-    }
-    theme::shadow_text(
-        &format!("Zırh {}", stats.armor),
-        lx + 124.0,
-        hy + 59.0,
-        18.0,
-        WHITE,
-    );
-
-    // ---- Yetenek agaci: birbirinden ayri 3 altigen ----
-    let sy = y + 376.0;
-    draw_inner_box(lx, sy, lw, 104.0);
-    for (i, name) in SKILLS.iter().enumerate() {
-        let hx = lx + lw * (1.0 + 2.0 * i as f32) / 6.0;
-        let hcy = sy + 40.0;
-        let rad = 26.0;
-        let hovered = mouse.distance(vec2(hx, hcy)) < rad;
-        draw_poly(hx, hcy, 6, rad + 3.0, 30.0, theme::MAROON);
-        draw_poly(
-            hx,
-            hcy,
-            6,
-            rad,
-            30.0,
-            if hovered {
-                Color::new(0.45, 0.28, 0.18, 1.0)
-            } else {
-                Color::new(0.28, 0.18, 0.15, 1.0)
-            },
-        );
-        draw_poly_lines(
-            hx,
-            hcy,
-            6,
-            rad - 4.0,
-            30.0,
-            1.0,
-            Color::new(0.85, 0.60, 0.36, 0.5),
-        );
-        match i {
-            0 => draw_item_glyph(WOODEN_PICKAXE, hx - 18.0, hcy - 18.0, 36.0),
-            1 => draw_item_glyph(PLANKS, hx - 16.0, hcy - 16.0, 32.0),
-            _ => draw_globe_icon(hx - 11.0, hcy - 11.0, 22.0),
-        }
-        // Kilitli: soluk
-        draw_poly(hx, hcy, 6, rad, 30.0, Color::new(0.0, 0.0, 0.0, 0.35));
-        let nw = theme::text_width(name, 15.0);
-        theme::shadow_text(name, hx - nw / 2.0, sy + 90.0, 15.0, UI_MUTED);
+/// Karakter paneli. Fare bir seyin ustundeyse aciklamasini dondurur.
+fn draw_left_panel(l: &Layout, held: Option<u8>, textures: &HashMap<(u8, u8), Texture2D>, stats: PlayerStats, mouse: Vec2) -> Option<String> {
+    let mut tip = None;
+    l.pen.draw_box(Style::Panel, l.rect(CHARACTER));
+    let area = l.rect(PORTRAIT);
+    l.pen.draw_box(Style::Well, area);
+    l.pen.draw_box(Style::Well, l.rect(BUTTONS));
+    let size = l.size(EQUIP_SLOT);
+    for (i, (sprite, name)) in EQUIP.into_iter().enumerate() {
+        let at = l.equip(i);
+        let r = Rect::new(at.x, at.y, size, size);
+        let hovered = r.contains(mouse);
+        l.pen.draw_box(if hovered { Style::SlotHover } else { Style::Slot }, r);
+        l.pen.sprite(sprite, r.center().x, r.center().y, WHITE);
         if hovered {
-            draw_small_tooltip("Yetenek ağacı: yakında", mouse, 18.0, -8.0);
+            tip = Some(name.to_string());
         }
     }
+    let width = 108.0 * l.k;
+    for (i, (sprite, name)) in PAGES.into_iter().enumerate() {
+        let c = l.hexagon(i);
+        let hovered = c.distance(mouse) < width / 2.0;
+        l.pen.hexagon(c.x, c.y, width, hovered);
+        l.pen.sprite(sprite, c.x, c.y, WHITE);
+        if hovered {
+            // Tecrube yetenek agacinin parcasi olacak: seviye burada gorunur
+            let level = if i == 0 { format!("  (Seviye {})", xp_level(stats.xp).0) } else { String::new() };
+            tip = Some(format!("{name}{level}: yakında"));
+        }
+    }
+    let endless = (!stats.survival).then_some("Sonsuz");
+    let (hp, food) = if stats.survival { (stats.hp, stats.food) } else { (MAX_HEALTH, MAX_FOOD) };
+    let (heart, bolt) = (l.at(38.0, 510.0), l.at(402.0, 510.0));
+    l.pen.sprite(Sprite::Heart, heart.x, heart.y, WHITE);
+    l.pen.sprite(Sprite::Bolt, bolt.x, bolt.y, WHITE);
+    draw_stat_bar(l.pen, BarKind::Health, l.rect(Rect::new(62.0, 496.0, 150.0, 28.0)), hp, MAX_HEALTH, endless, 0.0, false);
+    draw_stat_bar(l.pen, BarKind::Energy, l.rect(Rect::new(228.0, 496.0, 150.0, 28.0)), food, MAX_FOOD, endless, 0.0, false);
+    // Kendi render hedefine cizilir: 2B cizimler bir kez bosaltilir, en sonda
+    let inset = 2.0 * l.pen.p;
+    draw_character_preview(l.pen, Rect::new(area.x + inset, area.y + inset, area.w - 2.0 * inset, area.h - 2.0 * inset), held, textures, mouse);
+    tip
 }
 
-/// Uretim izgarasi, ok ve sonuc yuvasi
-fn draw_craft_grid(grid: Option<&CraftGrid>, size: usize, hover: Option<InventoryTarget>) {
-    let mut slots: Vec<(f32, f32, Option<Stack>)> = (0..9)
-        .filter(|i| i % 3 < size && i / 3 < size)
-        .map(|i| {
-            let (sx, sy) = grid_slot_pos(i, size);
-            (sx, sy, grid.and_then(|g| g.cells[i]))
+/// Listenin sagindaki ince kaydirma cubugu
+fn draw_scroll_bar(l: &Layout, x: f32, scroll: Option<(usize, usize, usize)>) {
+    let Some((first, shown, total)) = scroll else { return };
+    let (top, height) = (62.0, LIST_ROWS as f32 * 88.0 - 8.0);
+    let part = height / total as f32;
+    let (a, b) = (l.at(TOP.x + x, TOP.y + top), l.at(TOP.x + x, TOP.y + top + part * first as f32));
+    let w = 2.0 * l.pen.p;
+    l.pen.fill(a.x, a.y, w, (height * l.k).round(), Color::new(0.05, 0.05, 0.06, 0.8));
+    l.pen.fill(b.x, b.y, w, (part * shown as f32 * l.k).round(), Color::new(0.62, 0.63, 0.67, 1.0));
+}
+
+/// Tarifler ve secili tarifin karti
+fn draw_crafting(l: &Layout, inventory: &Inventory, craft: CraftView, hover: Option<InventoryTarget>, atlas: &BlockAtlas, mouse: Vec2) {
+    label(l, if craft.table { "Çalışma Masası" } else { "Üretim" }, TOP.x + 28.0, TOP.y + 34.0, 23.0, WHITE);
+    let scroll = scroll_list(l, mouse, recipes().len(), RECIPE_COLS);
+    let pick = craft.pick.clamped(inventory, recipes());
+    let slots: Vec<SlotView> = visible(recipes(), RECIPE_COLS)
+        .enumerate()
+        .map(|(at, (i, r))| SlotView {
+            style: match hover {
+                _ if i == pick.recipe => Style::SlotSelected,
+                Some(InventoryTarget::Recipe(h)) if h == i => Style::SlotHover,
+                _ => Style::Slot,
+            },
+            dim: !r.can_make(inventory, craft.table),
+            ..SlotView::new(l.recipe(at), Some(Stack::new(r.output.0, 1)))
         })
         .collect();
-    let (ox, oy) = grid_output_pos();
-    slots.push((ox, oy, grid.and_then(|g| g.output(recipes()))));
-    let cells: Vec<usize> = (0..9).filter(|i| i % 3 < size && i / 3 < size).collect();
-    draw_slots_layered(
-        &slots,
-        INV_SLOT,
-        |k, sx, sy| {
-            let hovered = match hover {
-                Some(InventoryTarget::Grid(h)) => cells.get(k) == Some(&(h as usize)),
-                Some(InventoryTarget::GridOutput) => k == cells.len(),
-                _ => false,
-            };
-            draw_slot_box(sx, sy, hovered)
-        },
-        |_, _, _| {},
-    );
-    // Ok: izgaradan sonuca
-    let (lx, _) = grid_slot_pos(size - 1, size);
-    let ax = lx + INV_SLOT + 14.0;
-    let ay = oy + INV_SLOT / 2.0 - 6.0;
-    let aw = ox - ax - 26.0;
-    draw_rectangle(ax, ay, aw, 12.0, Color::new(0.85, 0.80, 0.70, 0.9));
-    draw_triangle(
-        vec2(ax + aw, ay - 9.0),
-        vec2(ax + aw, ay + 21.0),
-        vec2(ax + aw + 18.0, ay + 6.0),
-        Color::new(0.85, 0.80, 0.70, 0.9),
-    );
-}
+    draw_slots(l.pen, atlas, l.size(SLOT), &slots);
+    draw_scroll_bar(l, 383.0, scroll);
 
-/// Tarif kitabi: tiklanan tarifin malzemeleri izgaraya dizilir. Malzemesi
-/// yetmeyen ya da calisma masasi isteyen (envanterde) tarif soluk.
-fn draw_recipe_book(
-    inventory: &Inventory,
-    grid: Option<&CraftGrid>,
-    size: usize,
-    hover: Option<InventoryTarget>,
-    mouse: Vec2,
-) {
-    scroll_panel(mouse, recipes().len(), RECIPE_COLS, RECIPE_ROWS);
-    let empty = CraftGrid::new(size);
-    let g = grid.unwrap_or(&empty);
-    // Katman katman (zeminler, simgeler, yazilar, soluk ortu): cizim cagrisi
-    // tarif basina degil katman basina (bkz. draw_slots_layered)
-    let shown: Vec<(f32, f32, bool, bool, &Recipe)> = visible(recipes(), RECIPE_COLS, RECIPE_ROWS)
-        .map(|(i, r)| {
-            let (rx, ry) = recipe_pos(i);
-            let hovered = matches!(hover, Some(InventoryTarget::Recipe(h)) if h == i);
-            (rx, ry, g.can_make(inventory, r), hovered, r)
+    l.pen.draw_box(Style::Well, l.rect(CARD));
+    let Some(r) = recipes().get(pick.recipe) else { return };
+    let ready = r.can_make(inventory, craft.table);
+    let output = SlotView::new(l.at(CARD.x + 24.0, CARD.y + 22.0), Some(Stack::new(r.output.0, r.output.1)));
+    draw_slots(l.pen, atlas, l.size(104.0), &[output]);
+    let name = block_name(r.output.0);
+    // Uzun ad karta sigacak kadar kuculur
+    let wide = serif::width(name, 32.0 * l.k, Weight::Regular) / l.k;
+    label(l, name, CARD.x + 150.0, CARD.y + 74.0, 32.0 * (258.0 / wide.max(1.0)).min(1.0), WHITE);
+
+    // Malzemeler; masa isteyen tarifte sonda calisma masasi
+    let mut needs: Vec<(u8, Option<u32>)> = r.ingredients().into_iter().map(|(id, n)| (id, Some(n * pick.times))).collect();
+    if r.needs_table() {
+        needs.push((crate::CRAFTING_TABLE, None));
+    }
+    let place = |i: usize| (CARD.x + 24.0 + i as f32 * 134.0, CARD.y + 148.0);
+    let slots: Vec<SlotView> = needs
+        .iter()
+        .enumerate()
+        .map(|(i, &(id, n))| {
+            let (x, y) = place(i);
+            let enough = n.map_or(craft.table, |n| inventory.count_of(id) >= n);
+            SlotView { dim: !enough, ..SlotView::new(l.at(x, y), Some(Stack::new(id, 1))) }
         })
         .collect();
-    let icon = RECIPE_H;
-    for &(rx, ry, ok, hovered, _) in &shown {
-        let key = match (ok, hovered) {
-            (false, _) => "recipe_disabled",
-            (true, true) => "recipe_hover",
-            (true, false) => "recipe",
-        };
-        if !theme::draw_skin(key, rx, ry, RECIPE_W, RECIPE_H) {
-            let bg = if hovered && ok { Color::new(0.55, 0.32, 0.18, 1.0) } else { Color::new(0.30, 0.20, 0.18, 0.9) };
-            draw_rectangle(rx, ry, RECIPE_W, RECIPE_H, bg);
-            draw_rectangle_lines(
-                rx,
-                ry,
-                RECIPE_W,
-                RECIPE_H,
-                if hovered { 2.0 } else { 1.0 },
-                if ok { theme::GOLD } else { theme::MAROON },
-            );
+    draw_slots(l.pen, atlas, l.size(EQUIP_SLOT), &slots);
+    for (i, &(id, n)) in needs.iter().enumerate() {
+        let Some(n) = n else { continue };
+        let ((x, y), have) = (place(i), inventory.count_of(id));
+        label(l, &format!("{have}/{n}"), x + 71.0, y + 32.0, 20.0, if have >= n { ENOUGH } else { MISSING });
+    }
+
+    let [less, more, make] = l.craft_buttons();
+    let style = |target| if hover == Some(target) { Style::ButtonHover } else { Style::Button };
+    l.pen.draw_box(style(InventoryTarget::CraftLess), less);
+    l.pen.draw_box(style(InventoryTarget::CraftMore), more);
+    let (long, thin) = (5.0 * l.pen.p, l.pen.p);
+    for (r, plus) in [(less, false), (more, true)] {
+        let c = r.center().round();
+        l.pen.fill(c.x - long, c.y - thin, long * 2.0, thin * 2.0, WHITE);
+        if plus {
+            l.pen.fill(c.x - thin, c.y - long, thin * 2.0, long * 2.0, WHITE);
         }
     }
-    for &(rx, ry, ok, _, r) in &shown {
-        let ing = r.ingredients();
-        // Ilk malzeme buyuk, ikincisi (varsa) sag ustte kucuk
-        if let Some(&(id, n)) = ing.first() {
-            draw_item_glyph(id, rx + 4.0, ry, icon);
-            draw_stack_count(Some(Stack::new(id, n)), rx + 4.0, ry, icon);
-        }
-        if let Some(&(id, n)) = ing.get(1) {
-            draw_item_glyph(id, rx + 44.0, ry - 2.0, 26.0);
-            let t = format!("{n}");
-            theme::text(&t, rx + 62.0, ry + 20.0, 14.0, WHITE);
-        }
-        theme::text("->", rx + 72.0, ry + 30.0, 24.0, if ok { WHITE } else { GRAY });
-        let (ox, oy) = (rx + RECIPE_W - icon - 30.0, ry);
-        draw_item_glyph(r.output.0, ox, oy, icon);
-        draw_stack_count(Some(Stack::new(r.output.0, r.output.1)), ox, oy, icon);
-        if r.needs_table() {
-            // Calisma masasi gerekir: kucuk masa simgesi
-            draw_item_glyph(crate::CRAFTING_TABLE, rx + RECIPE_W - 30.0, ry + 2.0, 26.0);
-        }
-    }
-    for &(rx, ry, ok, _, _) in &shown {
-        if !ok {
-            draw_rectangle(rx, ry, RECIPE_W, RECIPE_H, Color::new(0.0, 0.0, 0.0, 0.45));
-        }
-    }
+    let between = Rect::new(less.right(), less.y, more.x - less.right(), less.h);
+    centered(&(r.output.1 * pick.times).to_string(), between, 24.0 * l.k);
+    let make_style = match (ready, hover == Some(InventoryTarget::Craft)) {
+        (false, _) => Style::Button,
+        (true, false) => Style::ButtonOn,
+        (true, true) => Style::ButtonOnHover,
+    };
+    l.pen.draw_box(make_style, make);
+    let px = 25.0 * l.k;
+    let x = make.x + (make.w - serif::width("Üret", px, Weight::Regular)) / 2.0;
+    serif::draw("Üret", x, make.y + make.h / 2.0 - 1.0, px, Weight::Regular, if ready { WHITE } else { Color::new(1.0, 1.0, 1.0, 0.45) }, 0.9);
 }
 
+/// Firin: pisecek, yakit, ates, ilerleme oku ve cikti
+fn draw_furnace(l: &Layout, furnace: Option<&Furnace>, hover: Option<InventoryTarget>, atlas: &BlockAtlas) {
+    label(l, "Fırın", TOP.x + 28.0, TOP.y + 34.0, 23.0, WHITE);
+    let f = furnace.cloned().unwrap_or_default();
+    let slots: Vec<SlotView> = [f.input, f.fuel, f.output]
+        .into_iter()
+        .enumerate()
+        .map(|(k, stack)| hovered_slot(l.furnace(k as u8), stack, hover == Some(InventoryTarget::Furnace(k as u8))))
+        .collect();
+    draw_slots(l.pen, atlas, l.size(SLOT), &slots);
+    label(l, "Pişecek", TOP.x + 180.0, TOP.y + 102.0, 21.0, MUTED);
+    label(l, "Yakıt", TOP.x + 180.0, TOP.y + 278.0, 21.0, MUTED);
+    let empty = Color::new(0.16, 0.16, 0.18, 1.0);
+    // Ates kalan yanma suresi kadar alttan yukari dolu
+    let burn = if f.burn_max > 0.0 { (f.burn / f.burn_max).clamp(0.0, 1.0) } else { 0.0 };
+    let c = l.at(TOP.x + 310.0, TOP.y + 190.0);
+    l.pen.sprite(Sprite::Flame, c.x, c.y, empty);
+    l.pen.sprite_part(Sprite::Flame, c.x, c.y, Rect::new(0.0, 1.0 - burn, 1.0, burn), WHITE);
+    // Ok pisme kadar soldan dolu
+    let cook = (f.progress / SMELT_TIME).clamp(0.0, 1.0);
+    let c = l.at(TOP.x + 445.0, TOP.y + 190.0);
+    l.pen.sprite(Sprite::Arrow, c.x, c.y, empty);
+    l.pen.sprite_part(Sprite::Arrow, c.x, c.y, Rect::new(0.0, 0.0, cook, 1.0), WHITE);
+}
+
+fn hovered_slot(at: Vec2, stack: Option<Stack>, hovered: bool) -> SlotView {
+    SlotView { style: if hovered { Style::SlotHover } else { Style::Slot }, ..SlotView::new(at, stack) }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn draw_inventory(
     inventory: &Inventory,
     selected: usize,
-    player_name: &str,
     mouse: Vec2,
     panel: InventoryPanel,
     furnace: Option<&Furnace>,
-    grid: Option<&CraftGrid>,
+    craft: CraftView,
+    sort_mode: Option<SortMode>,
     chest: Option<&Chest>,
     corpse: Option<&Corpse>,
     stats: PlayerStats,
     dragging: &[usize],
     textures: &HashMap<(u8, u8), Texture2D>,
+    atlas: &BlockAtlas,
 ) {
-    let (x, y) = inventory_origin();
-    draw_rectangle(
-        0.0,
-        0.0,
-        screen_width(),
-        screen_height(),
-        Color::new(0.0, 0.0, 0.0, 0.45),
-    );
-    theme::draw_panel_keyed("inventory_window", x, y, INV_W, INV_H);
-    // Sol sutunla sag tarafi ayiran cizgi
-    if !theme::draw_skin("inventory_divider", x + INV_LEFT_W, y + 8.0, 3.0, INV_H - 16.0) {
-        draw_rectangle(x + INV_LEFT_W, y + 8.0, 3.0, INV_H - 16.0, theme::MAROON);
+    let l = Layout::screen();
+    draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.0, 0.0, 0.0, 0.40));
+    let mut tip = draw_left_panel(&l, inventory.selected_block(selected), textures, stats, mouse);
+    for r in [TOP, BAG, STRIP] {
+        l.pen.draw_box(Style::Panel, l.rect(r));
     }
-    // Hizli erisim seridi (cercevenin altinda)
-    theme::draw_panel_keyed("inventory_strip", x, y + INV_H + 6.0, INV_W, INV_STRIP_H - 6.0);
-
-    draw_left_column(
-        x,
-        y,
-        player_name,
-        inventory.selected_block(selected),
-        textures,
-        stats,
-        mouse,
-    );
-
-    let chest = chest.or(corpse.map(|c| &c.chest));
-    if matches!(panel, InventoryPanel::Chest | InventoryPanel::Corpse) {
-        // Sandik / ceset: uretim kutusu ve baslik yerine genis kutu
-        let (cbx, cby) = box_origin(CHEST_BOX);
-        draw_inner_box(cbx, cby, CHEST_BOX.2, CHEST_BOX.3);
-    } else {
-        // Sag ust bos alan (uretim kutusunun sagi): baslik + oyuncu adi, dikeyde
-        // uretim kutusuna gore ortali
-        let title_x = x + CRAFT_BOX.0 + CRAFT_BOX.2 + 24.0;
-        let mid_y = y + CRAFT_BOX.1 + CRAFT_BOX.3 / 2.0;
-        theme::shadow_text("ENVANTER", title_x, mid_y - 2.0, 30.0, theme::GOLD);
-        theme::shadow_text(player_name, title_x, mid_y + 26.0, 20.0, UI_MUTED);
-        // Uretim kutusu (firin / yaratici palet de burada)
-        let (cbx, cby) = box_origin(CRAFT_BOX);
-        draw_inner_box(cbx, cby, CRAFT_BOX.2, CRAFT_BOX.3);
-    }
-    // Canta kutusu
-    let (bbx, bby) = box_origin(BAG_BOX);
-    draw_inner_box(bbx, bby, BAG_BOX.2, BAG_BOX.3);
-
     let hover = inventory_target_at(mouse, panel);
-    let (px, py) = palette_slot_pos(0);
+    let title = |s: &str| label(&l, s, TOP.x + 36.0, TOP.y + 34.0, 23.0, WHITE);
+    let chest = chest.or(corpse.map(|c| &c.chest));
+    let in_chest = |i: usize| chest.and_then(|c| c.slots.get(i).copied().flatten());
+    let on_chest = |i: usize| hover == Some(InventoryTarget::Chest(i as u8));
 
     match panel {
         InventoryPanel::Creative => {
-            theme::shadow_text("Yaratıcı bloklar", px, py - 10.0, 20.0, theme::GOLD);
-            scroll_panel(mouse, palette().len(), PALETTE_COLS, PALETTE_ROWS);
-            let slots: Vec<(f32, f32, Option<Stack>)> = visible(palette(), PALETTE_COLS, PALETTE_ROWS)
-                .map(|(i, id)| {
-                    let (sx, sy) = palette_slot_pos(i);
-                    (sx, sy, Some(Stack::new(*id, 1)))
-                })
+            title("Yaratıcı bloklar");
+            let scroll = scroll_list(&l, mouse, palette().len(), PALETTE_COLS);
+            let slots: Vec<SlotView> = visible(palette(), PALETTE_COLS)
+                .enumerate()
+                .map(|(at, (_, &id))| hovered_slot(l.wide(at), Some(Stack::new(id, 1)), hover == Some(InventoryTarget::Palette(id))))
                 .collect();
-            draw_slots_layered(
-                &slots,
-                INV_SLOT,
-                |_, sx, sy| draw_slot_box(sx, sy, false),
-                |k, sx, sy| {
-                    let id = slots[k].2.map(|s| s.id);
-                    if matches!(hover, Some(InventoryTarget::Palette(h)) if Some(h) == id) {
-                        draw_slot_hover(sx, sy, INV_SLOT);
-                    }
-                },
-            );
+            draw_slots(l.pen, atlas, l.size(SLOT), &slots);
+            draw_scroll_bar(&l, 834.0, scroll);
         }
-        InventoryPanel::Crafting | InventoryPanel::Table => {
-            let title = if panel == InventoryPanel::Table { "Çalışma Masası" } else { "Üretim" };
-            theme::shadow_text(title, px, py - 10.0, 20.0, theme::GOLD);
-            // Tarif kitabi / izgara gecisi
-            let (bx2, by2, bw, bh) = book_button_rect();
-            let book_hover = matches!(hover, Some(InventoryTarget::Book));
-            let key = if book_hover { "button_small_hover" } else { "button_small" };
-            if !theme::draw_skin(key, bx2, by2, bw, bh) {
-                draw_rectangle(bx2, by2, bw, bh, theme::MAROON);
-                draw_rectangle(
-                    bx2 + 2.0,
-                    by2 + 2.0,
-                    bw - 4.0,
-                    bh - 4.0,
-                    if book_hover { theme::ORANGE_HOVER } else { theme::ORANGE },
-                );
-            }
-            let label = if book_open() { "Izgara" } else { "Tarifler" };
-            theme::centered_shadow_text(label, bx2 + bw / 2.0, by2 + 19.0, 18.0, WHITE);
-            let size = panel.grid_size().unwrap_or(2);
-            if book_open() {
-                draw_recipe_book(inventory, grid, size, hover, mouse);
-            } else {
-                draw_craft_grid(grid, size, hover);
-            }
-        }
+        InventoryPanel::Crafting => draw_crafting(&l, inventory, craft, hover, atlas, mouse),
         InventoryPanel::Chest => {
-            let (cx, cy) = box_origin(CHEST_BOX);
-            theme::shadow_text("Sandık", cx + 14.0, cy + 30.0, 22.0, theme::GOLD);
-            let slots: Vec<(f32, f32, Option<Stack>)> = (0..crate::survival::CHEST_SLOTS)
-                .map(|i| {
-                    let (sx, sy) = chest_slot_pos(i);
-                    (sx, sy, chest.and_then(|c| c.slots.get(i).copied().flatten()))
-                })
-                .collect();
-            draw_slots_layered(
-                &slots,
-                INV_SLOT,
-                |k, sx, sy| draw_slot_box(sx, sy, matches!(hover, Some(InventoryTarget::Chest(h)) if h as usize == k)),
-                |_, _, _| {},
-            );
+            title("Sandık");
+            let slots: Vec<SlotView> =
+                (0..crate::survival::CHEST_SLOTS).map(|i| hovered_slot(l.wide(i), in_chest(i), on_chest(i))).collect();
+            draw_slots(l.pen, atlas, l.size(SLOT), &slots);
         }
         InventoryPanel::Corpse => {
-            let (cx, cy) = box_origin(CHEST_BOX);
-            let title = if corpse.is_some_and(|c| c.is_skeleton()) { "İskelet" } else { "Ceset" };
-            theme::shadow_text(title, cx + 14.0, cy + 29.0, 22.0, theme::GOLD);
-            if let Some(c) = corpse {
-                theme::shadow_text(&c.name, cx + 26.0 + theme::text_width(title, 22.0), cy + 29.0, 18.0, UI_MUTED);
-            }
-            let slots: Vec<(f32, f32, Option<Stack>)> = (0..crate::protocol::CORPSE_SLOT_COUNT)
-                .map(|i| {
-                    let (sx, sy) = corpse_slot_pos(i);
-                    (sx, sy, chest.and_then(|c| c.slots.get(i).copied().flatten()))
-                })
-                .collect();
-            draw_slots_layered(
-                &slots,
-                CORPSE_SLOT,
-                |k, sx, sy| {
-                    let hovered = matches!(hover, Some(InventoryTarget::Chest(h)) if h as usize == k);
-                    draw_slot_box_sized(sx, sy, CORPSE_SLOT, hovered)
-                },
-                |_, _, _| {},
-            );
+            let kind = if corpse.is_some_and(|c| c.is_skeleton()) { "İskelet" } else { "Ceset" };
+            title(&corpse.map_or(kind.to_string(), |c| format!("{kind}: {}", c.name)));
+            let slots: Vec<SlotView> =
+                (0..crate::protocol::CORPSE_SLOT_COUNT).map(|i| hovered_slot(l.corpse(i), in_chest(i), on_chest(i))).collect();
+            draw_slots(l.pen, atlas, l.size(CORPSE_SLOT), &slots);
         }
-        InventoryPanel::Furnace => {
-            theme::shadow_text("Fırın", px, py - 10.0, 22.0, theme::GOLD);
-            let f = furnace.cloned().unwrap_or_default();
-            let slots: Vec<(f32, f32, Option<Stack>)> = [f.input, f.fuel, f.output]
-                .into_iter()
-                .enumerate()
-                .map(|(k, stack)| {
-                    let (sx, sy) = furnace_slot_pos(k as u8);
-                    (sx, sy, stack)
-                })
-                .collect();
-            draw_slots_layered(
-                &slots,
-                INV_SLOT,
-                |_, sx, sy| draw_slot_box(sx, sy, false),
-                |k, sx, sy| {
-                    if matches!(hover, Some(InventoryTarget::Furnace(h)) if h as usize == k) {
-                        draw_slot_hover(sx, sy, INV_SLOT);
-                    }
-                },
-            );
-            let (ix, iy) = furnace_slot_pos(0);
-            theme::shadow_text("Pişecek", ix - 80.0, iy + 32.0, 18.0, UI_MUTED);
-            let (fx, fy) = furnace_slot_pos(1);
-            theme::shadow_text("Yakıt", fx - 62.0, fy + 32.0, 18.0, UI_MUTED);
-            // Ates: kalan yanma suresi kadar dolu
-            let fire_x = ix + 14.0;
-            let fire_y = iy + INV_SLOT + 12.0;
-            let fire_h = 40.0;
-            let burn = if f.burn_max > 0.0 && f.burn > 0.0 {
-                (f.burn / f.burn_max).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let skinned = theme::draw_skin("furnace_fire_empty", fire_x, fire_y, 24.0, fire_h);
-            if skinned {
-                // Dolu ates alttan yukari kirpilir
-                theme::draw_skin_cropped("furnace_fire_full", fire_x, fire_y, 24.0, fire_h, 0.0, 1.0 - burn, 1.0, 1.0);
-            } else {
-                draw_rectangle(
-                    fire_x,
-                    fire_y,
-                    24.0,
-                    fire_h,
-                    Color::new(0.10, 0.08, 0.06, 1.0),
-                );
-            }
-            if !skinned && burn > 0.0 {
-                let t = burn;
-                let h = fire_h * t;
-                draw_rectangle(
-                    fire_x,
-                    fire_y + fire_h - h,
-                    24.0,
-                    h,
-                    Color::new(0.95, 0.45, 0.10, 1.0),
-                );
-                draw_rectangle(
-                    fire_x + 6.0,
-                    fire_y + fire_h - h * 0.6,
-                    12.0,
-                    h * 0.6,
-                    Color::new(1.0, 0.82, 0.25, 1.0),
-                );
-            }
-            // Ok: pisme ilerlemesi
-            let (ox, oy) = furnace_slot_pos(2);
-            let ax = ix + INV_SLOT + 24.0;
-            let aw = ox - ax - 20.0;
-            let ay = oy + INV_SLOT / 2.0 - 7.0;
-            let cook = (f.progress / SMELT_TIME).clamp(0.0, 1.0);
-            // Ok dokusu: govde + uc (ay - 8 .. ay + 22), dolu hali soldan kirpilir
-            if theme::draw_skin("furnace_arrow_empty", ax, ay - 8.0, aw + 16.0, 30.0) {
-                theme::draw_skin_cropped("furnace_arrow_full", ax, ay - 8.0, aw + 16.0, 30.0, 0.0, 0.0, cook, 1.0);
-            } else {
-                draw_rectangle(ax, ay, aw, 14.0, Color::new(0.10, 0.10, 0.12, 1.0));
-                draw_rectangle(ax, ay, aw * cook, 14.0, WHITE);
-                draw_triangle(
-                    vec2(ax + aw, ay - 8.0),
-                    vec2(ax + aw, ay + 22.0),
-                    vec2(ax + aw + 16.0, ay + 7.0),
-                    if f.progress > 0.0 {
-                        WHITE
-                    } else {
-                        Color::new(0.10, 0.10, 0.12, 1.0)
-                    },
-                );
-            }
-        }
+        InventoryPanel::Furnace => draw_furnace(&l, furnace, hover, atlas),
     }
 
-    theme::shadow_text("Çanta", bbx + 14.0, bby + 26.0, 20.0, theme::GOLD);
-    // Duzenle: cantayi birlestir ve sirala
-    let (sx, sy, sw, sh) = sort_button_rect();
-    let sort_hover = matches!(hover, Some(InventoryTarget::Sort));
-    let sort_key = if sort_hover { "button_small_hover" } else { "button_small" };
-    if !theme::draw_skin(sort_key, sx, sy, sw, sh) {
-        draw_rectangle(sx, sy, sw, sh, theme::MAROON);
-        draw_rectangle(
-            sx + 2.0,
-            sy + 2.0,
-            sw - 4.0,
-            sh - 4.0,
-            if sort_hover { theme::ORANGE_HOVER } else { theme::ORANGE },
+    for (mode, r) in l.sort_buttons() {
+        let hovered = hover == Some(InventoryTarget::Sort(mode));
+        l.pen.draw_box(
+            match (sort_mode == Some(mode), hovered) {
+                (true, false) => Style::ButtonOn,
+                (true, true) => Style::ButtonOnHover,
+                (false, true) => Style::ButtonHover,
+                (false, false) => Style::Button,
+            },
+            r,
         );
-    }
-    theme::centered_shadow_text("Düzenle", sx + sw / 2.0, sy + 19.0, 18.0, WHITE);
-    let hovered_slot = match hover {
-        Some(InventoryTarget::Slot(h)) => Some(h),
-        _ => None,
-    };
-    let bag: Vec<(f32, f32, Option<Stack>)> = (HOTBAR_SLOTS..INVENTORY_SLOTS)
-        .map(|slot| {
-            let (sx, sy) = inventory_slot_pos(slot);
-            (sx, sy, inventory.slots[slot])
-        })
-        .collect();
-    draw_slots_layered(
-        &bag,
-        INV_SLOT,
-        |k, sx, sy| draw_slot_box(sx, sy, hovered_slot == Some(HOTBAR_SLOTS + k)),
-        |_, _, _| {},
-    );
-    // Hizli erisim cubugu: oyundaki gibi alet / blok / diger gruplari
-    let (_, hy) = inventory_slot_pos(0);
-    draw_slot_group(
-        inventory,
-        Some(selected),
-        inventory_hotbar_x,
-        hy,
-        INV_SLOT,
-        hovered_slot,
-    );
-    // Elde esya varken konamayacagi cubuk yuvalari soluk gorunur
-    if let Some(c) = inventory.cursor {
-        for slot in 0..HOTBAR_SLOTS {
-            if !slot_accepts(slot, c.id) {
-                let (sx, sy) = inventory_slot_pos(slot);
-                draw_rectangle(sx, sy, INV_SLOT, INV_SLOT, Color::new(0.0, 0.0, 0.0, 0.55));
-            }
+        let (sprite, name) = match mode {
+            SortMode::Rows => (Sprite::SortRows, "Yatay düzenle"),
+            SortMode::Columns => (Sprite::SortColumns, "Dikey düzenle"),
+            SortMode::Groups => (Sprite::SortGroups, "Kategorik düzenle"),
+        };
+        l.pen.sprite(sprite, r.center().x, r.center().y, WHITE);
+        if hovered {
+            tip = Some(name.to_string());
         }
     }
 
-    // Surukleyerek dagitilacak yuvalar
-    for &slot in dragging {
-        let (sx, sy) = inventory_slot_pos(slot);
-        draw_rectangle(sx, sy, INV_SLOT, INV_SLOT, Color::new(1.0, 0.84, 0.45, 0.30));
+    // Canta, sonra oyundaki gibi alet / blok / diger gruplu hizli erisim seridi
+    for range in [HOTBAR_SLOTS..INVENTORY_SLOTS, 0..HOTBAR_SLOTS] {
+        let slots: Vec<SlotView> = range
+            .clone()
+            .map(|i| SlotView {
+                style: if dragging.contains(&i) {
+                    Style::SlotMark
+                } else if i == selected {
+                    Style::SlotSelected
+                } else if hover == Some(InventoryTarget::Slot(i)) {
+                    Style::SlotHover
+                } else {
+                    Style::Slot
+                },
+                // Elde esya varken konamayacagi yuvalar soluk
+                dim: inventory.cursor.is_some_and(|c| !slot_accepts(i, c.id)),
+                key: KEY_LABELS.get(i).copied(),
+                ..SlotView::new(l.slot(i).0, inventory.slots[i])
+            })
+            .collect();
+        draw_slots(l.pen, atlas, l.slot(range.start).1, &slots);
     }
 
-    // Uzerine gelinen blogun adi
+    // Uzerine gelinen esyanin adi
     let hovered_id = match hover {
         Some(InventoryTarget::Slot(i)) => inventory.selected_block(i),
         Some(InventoryTarget::Palette(id)) => Some(id),
         Some(InventoryTarget::Recipe(i)) => recipes().get(i).map(|r| r.output.0),
-        Some(InventoryTarget::Grid(i)) => grid.and_then(|g| g.cells.get(i as usize).copied().flatten()).map(|s| s.id),
-        Some(InventoryTarget::GridOutput) => grid.and_then(|g| g.output(recipes())).map(|s| s.id),
-        Some(InventoryTarget::Chest(i)) => chest.and_then(|c| c.slots.get(i as usize).copied().flatten()).map(|s| s.id),
-        Some(InventoryTarget::Book) => None,
-        Some(InventoryTarget::Furnace(k)) => furnace.and_then(|f| match k {
-            0 => f.input.map(|s| s.id),
-            1 => f.fuel.map(|s| s.id),
-            _ => f.output.map(|s| s.id),
-        }),
-        Some(InventoryTarget::Sort) | None => None,
+        Some(InventoryTarget::Chest(i)) => in_chest(i as usize).map(|s| s.id),
+        Some(InventoryTarget::Furnace(k)) => {
+            furnace.and_then(|f| [f.input, f.fuel, f.output][k.min(2) as usize]).map(|s| s.id)
+        }
+        _ => None,
     };
-    // Farenin tuttugu yigin
     if let Some(c) = inventory.cursor {
-        draw_stack_icon(
-            Some(c),
-            mouse.x - INV_SLOT / 2.0,
-            mouse.y - INV_SLOT / 2.0,
-            INV_SLOT,
-        );
-    } else if let Some(id) = hovered_id {
-        draw_small_tooltip(block_name(id), mouse, 20.0, -7.0);
+        // Farenin tuttugu yigin
+        let size = l.size(SLOT);
+        draw_stacks(atlas, size, &[SlotView::new((mouse - Vec2::splat(size / 2.0)).round(), Some(c))]);
+    } else if let Some(text) = tip.or(hovered_id.map(|id| block_name(id).to_string())) {
+        draw_tip(&l, &text, mouse);
     }
 }
 

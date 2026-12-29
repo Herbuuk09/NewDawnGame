@@ -218,7 +218,7 @@ impl App {
         if g.health.dead {
             draw_hotbar(&g.inventory, &self.gfx.textures.atlas, g.selected, 0.0);
             draw_health_bar(0, 0.0);
-            draw_hunger_bar(g.hunger.food, None);
+            draw_energy_bar(g.hunger.food, None);
             if draw_death_screen(f.mouse, f.clicked) {
                 // Yeniden dog: dogus noktasinda, tam can ve toklukla, bos envanterle
                 g.health.reset();
@@ -248,7 +248,7 @@ impl App {
             draw_hotbar(&g.inventory, &self.gfx.textures.atlas, g.selected, g.name_timer);
             if !g.god_mode {
                 draw_health_bar(g.health.hp, g.health.hurt_flash);
-                draw_hunger_bar(g.hunger.food, g.hunger.eat_progress());
+                draw_energy_bar(g.hunger.food, g.hunger.eat_progress());
                 if g.breath.visible() {
                     draw_air_bar(g.breath.bubbles());
                 }
@@ -271,21 +271,22 @@ impl App {
             draw_inventory(
                 preview.as_ref().unwrap_or(&g.inventory),
                 g.selected,
-                &self.settings.player_name,
                 mouse,
                 f.inventory_panel,
                 g.open_furnace.and_then(|c| g.world.furnaces.get(&c)),
-                Some(&g.craft_grid),
+                CraftView { pick: g.craft, table: g.open_table.is_some() },
+                g.sort_mode,
                 g.open_chest.and_then(|c| g.world.chests.get(&c)),
                 g.open_corpse.and_then(|id| g.world.corpses.iter().find(|c| c.id == id)),
                 PlayerStats {
                     hp: g.health.hp,
+                    food: g.hunger.food,
                     xp: g.xp,
-                    armor: 0, // zirh sistemi henuz yok
                     survival: !g.god_mode,
                 },
                 g.inv_drag.as_ref().map_or(&[][..], |(_, slots)| slots.as_slice()),
                 &self.gfx.textures.blocks,
+                &self.gfx.textures.atlas,
             );
         }
         // Sesli sohbet: mikrofon acikken simge (konusurken parlar)
@@ -385,7 +386,7 @@ impl App {
                 draw_top_hud(biome_name(pc.0, pc.2, g.world.terrain()), g.world.time_of_day, g.world.day);
                 draw_hotbar(&g.inventory, &self.gfx.textures.atlas, g.selected, g.name_timer);
                 draw_health_bar(g.health.hp, 0.0);
-                draw_hunger_bar(g.hunger.food, None);
+                draw_energy_bar(g.hunger.food, None);
                 self.chat.draw();
             }
         }
@@ -457,7 +458,7 @@ impl App {
         // Acik ekranlar kapanir; eldeki yigin envantere doner. Sigmayan kisim
         // elde kalir: kayda o da yazilir (to_saved), yuklenince geri gelir.
         let g = &mut self.game;
-        g.close_containers(self.net.session.as_mut());
+        g.close_containers();
         g.inventory.cursor = g.inventory.return_cursor();
         g.inventory_open = false;
         g.inv_drag = None;

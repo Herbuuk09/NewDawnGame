@@ -14,7 +14,7 @@ pub use breath::{Breath, AIR_BUBBLES};
 pub use corpse::{push_corpse, Corpse};
 pub use hunger::{Activity as HungerActivity, Hunger, MAX_FOOD, REGEN_EXHAUST};
 
-pub use inventory::{click_slot, take_output, Inventory, Stack};
+pub use inventory::{click_slot, take_output, Inventory, SortMode, Stack};
 pub use items::DroppedItems;
 
 /// Can puani; can barinda "10/10" yazar
@@ -25,7 +25,10 @@ pub const HEALTH_STEP: i32 = 2;
 pub const STACK_SIZE: u32 = 64;
 /// Hizli erisim cubugu: 0..3 alet, 3..8 blok, 8..11 yemek / mesale vb.
 pub const HOTBAR_SLOTS: usize = 13;
-pub const INVENTORY_SLOTS: usize = 37; // 0..13 hizli erisim, 13..37 canta (24 yuva, 8x3)
+pub const INVENTORY_SLOTS: usize = 34; // 0..13 hizli erisim, 13..34 canta (21 yuva)
+/// Cantanin sutun ve satir sayisi
+pub const BAG_COLS: usize = 7;
+pub const BAG_ROWS: usize = 3;
 /// Cubuk gruplari: (baslangic, bitis) yuva araliklari
 pub const HOTBAR_GROUPS: [(usize, usize); 3] = [(0, 3), (3, 10), (10, 13)];
 /// Kayittaki envanter yuva duzeni. 1 (eski): 0..9 cubuk, 9..36 ana envanter.
@@ -286,7 +289,7 @@ pub fn tool_damage(held: Option<u8>) -> i32 {
 }
 
 // ---------------------------------------------------------------- uretim (crafting)
-pub use crafting::{recipes, CraftGrid, Recipe};
+pub use crafting::{recipes, CraftPick, Recipe};
 
 // ---------------------------------------------------------------- firin
 /// Bir esyanin pisme suresi (sn)

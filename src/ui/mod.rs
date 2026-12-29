@@ -1,13 +1,14 @@
 //! Arayuz: genel parcalar (widgets), oyun ici gosterge (hud), envanter ekrani
 //! (inventory) ve ortak simgeler (icons).
 mod hud;
-mod hud_art;
 mod icons;
 mod inventory;
+mod pixel_art;
 mod portrait;
 mod serif;
 #[cfg(test)]
 mod skin_gen;
+mod slots;
 pub mod text_input;
 mod widgets;
 
