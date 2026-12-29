@@ -3,17 +3,41 @@
 //! basina bir cizim). Model uzayi: orijin ayak ortasi, +Z ileri.
 use super::{models, Mob, MobKind, Mobs, DEATH_TIME, HURT_TIME};
 use crate::character::CubeBatch;
+use crate::render::Frustum;
 use macroquad::prelude::*;
 use std::f32::consts::FRAC_PI_2;
 
+/// Canlilarin golgesi bu uzakliga kadar cizilir (blok)
+const SHADOW_RADIUS: f32 = 64.0;
+/// Bundan uzakta kulak ve kuyruk cizilmez (blok)
+const DETAIL_RADIUS: f32 = 48.0;
+
 impl Mobs {
-    /// Kameraya varlik mesafesinden (active_radius, yatay) yakin hayvanlari ciz
+    /// Kameraya varlik mesafesinden (active_radius, yatay) yakin ve gorus
+    /// alanindaki canlilari ciz. `origin`: `view` matrisinin koku.
     /// `tint`: konumdaki isik rengi (bkz. app/sky.rs tint_at)
-    pub fn draw(&mut self, camera: Vec3, tint: &dyn Fn(Vec3) -> Color) {
+    pub fn draw(&mut self, camera: Vec3, view: Mat4, origin: Vec3, tint: &dyn Fn(Vec3) -> Color) {
+        self.draw_seen(camera, self.active_radius, Frustum::from_matrix(view), origin, Some(tint));
+    }
+
+    /// Golge haritasina: uzaktaki canlinin golgesi secilmez, cizilmez
+    pub fn draw_shadows(&mut self, camera: Vec3, view: Mat4, origin: Vec3) {
+        self.draw_seen(camera, self.active_radius.min(SHADOW_RADIUS), Frustum::from_matrix(view), origin, None);
+    }
+
+    fn draw_seen(&mut self, camera: Vec3, radius: f32, frustum: Frustum, origin: Vec3, tint: Option<&dyn Fn(Vec3) -> Color>) {
         let mut batch = CubeBatch::new();
-        for m in visible(&self.list, camera, self.active_radius) {
-            crate::character::set_light_tint(tint(m.pos + vec3(0.0, 0.6, 0.0)));
-            draw_mob(&mut batch, m);
+        for m in visible(&self.list, camera, radius) {
+            let at = m.shown() - origin;
+            // Govde ve kafa kutudan tasar, olen yana yatar
+            let reach = vec3(2.2, 0.3, 2.2);
+            if !frustum.aabb_visible(at - reach, at + reach + vec3(0.0, m.kind.height() + 0.4, 0.0)) {
+                continue;
+            }
+            if let Some(tint) = tint {
+                crate::character::set_light_tint(tint(m.pos + vec3(0.0, 0.6, 0.0)));
+            }
+            draw_mob(&mut batch, m, tint.is_some().then_some(camera));
         }
         batch.flush();
     }
@@ -30,7 +54,7 @@ pub(super) fn visible(list: &[Mob], camera: Vec3, radius: f32) -> impl Iterator<
 
 /// Hayvanin kok donusumu: konum, yon ve olurken yana devrilme
 fn root_matrix(m: &Mob) -> Mat4 {
-    let mut root = Mat4::from_translation(m.pos) * Mat4::from_rotation_y(FRAC_PI_2 - m.yaw);
+    let mut root = Mat4::from_translation(m.shown()) * Mat4::from_rotation_y(FRAC_PI_2 - m.yaw);
     if let Some(t) = m.death_timer {
         // Yana (+X) devrilir: dis alt kenar etrafinda doner
         let k = (t / DEATH_TIME).clamp(0.0, 1.0);
@@ -114,19 +138,21 @@ fn part_pose(name: &str, p: &MobPose) -> Option<Mat4> {
 pub fn draw_posed(kind: MobKind, pos: Vec3, yaw: f32, phase: f32, amount: f32, graze: f32) {
     let mut batch = CubeBatch::new();
     let pose = MobPose { phase, amount, time: 0.6, graze, ..Default::default() };
-    draw_with(&mut batch, &Mob::new(0, kind, pos, yaw), pose);
+    draw_with(&mut batch, &Mob::new(0, kind, pos, yaw), pose, None);
 }
 
-fn draw_mob(batch: &mut CubeBatch, m: &Mob) {
+/// `eye`: kamera; None = golge (butun yuzler)
+fn draw_mob(batch: &mut CubeBatch, m: &Mob, eye: Option<Vec3>) {
     let time = (get_time() % 3600.0) as f32 + (m.id % 97) as f32 * 1.7;
-    let mut pose = MobPose { phase: m.walk_phase, amount: m.walk_amount, time, graze: 0.0, ..Default::default() };
+    let phase = m.walk_phase + vec2(m.vel.x, m.vel.z).length() * m.lag * super::ai::STRIDE;
+    let mut pose = MobPose { phase, amount: m.walk_amount, time, graze: 0.0, ..Default::default() };
     if m.alive() && m.hurt_flash <= 0.0 {
         pose.graze = graze_amount(time, m.walk_amount);
     }
-    draw_with(batch, m, pose);
+    draw_with(batch, m, pose, eye);
 }
 
-fn draw_with(batch: &mut CubeBatch, m: &Mob, mut pose: MobPose) {
+fn draw_with(batch: &mut CubeBatch, m: &Mob, mut pose: MobPose, eye: Option<Vec3>) {
     let red = (m.hurt_flash / HURT_TIME).clamp(0.0, 1.0);
     let root = root_matrix(m);
     if m.kind == MobKind::Zombie {
@@ -135,23 +161,29 @@ fn draw_with(batch: &mut CubeBatch, m: &Mob, mut pose: MobPose) {
     }
     let reg = models::registry();
     // Inek / koyun modeli (assets/models); silindiyse cizilmez
-    let found = match m.kind {
+    let index = match m.kind {
         MobKind::Cow => models::index_in(&reg, models::COW_NAME),
         MobKind::Sheep => models::index_in(&reg, models::SHEEP_NAME),
         MobKind::Zombie => models::index_in(&reg, models::ZOMBIE_NAME),
         MobKind::Custom(i) => {
             pose.bird = reg.get(i as usize).is_some_and(|d| d.part("wing_left").is_some());
-            models::add_model_posed(batch, i, &root, |n| part_pose(n, &pose), red, 1.0, None);
-            return;
+            Some(i)
         }
     };
-    // Inek / koyun: Blockbench'teki (0, 0, 0) ayak ortasi
-    let Some(index) = found else {
+    let Some((index, def)) = index.and_then(|i| Some((i, reg.get(i as usize)?))) else {
         return;
     };
-    let def = &reg[index as usize];
-    let root = root * def.anchor();
-    models::add_model_posed(batch, index, &root, |n| part_pose(n, &pose), red, 1.0, None);
+    // Inek / koyun / zombi: Blockbench'teki (0, 0, 0) ayak ortasi
+    let root = if matches!(m.kind, MobKind::Custom(_)) { root } else { root * def.anchor() };
+    let far = eye.is_some_and(|eye| eye.distance_squared(m.pos) > DETAIL_RADIUS * DETAIL_RADIUS);
+    let mats = models::pose_parts(def, &root, |n| part_pose(n, &pose));
+    let parts: Vec<Option<Mat4>> = def.parts.iter().zip(mats).map(|(p, mat)| (!far || !tiny(&p.name)).then_some(mat)).collect();
+    models::add_seen_parts(batch, index, &parts, red, 1.0, None, eye);
+}
+
+/// Uzaktan secilmeyen parcalar
+fn tiny(part: &str) -> bool {
+    part.starts_with("ear") || part == "tail"
 }
 
 #[cfg(test)]

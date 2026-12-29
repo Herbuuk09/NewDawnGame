@@ -1,5 +1,5 @@
 //! Zombi (gecici tasarim): gece dogar, gordugu oyuncuyu kovalar ve vurur,
-//! gun dogunca yigilip kalir. Kaydedilmez ve saklanmaz: uzaklasinca silinir.
+//! gun dogunca yigilip kalir. Uzaklasinca gizli haritada yasar; kaydedilmez.
 use super::store::{horizontal_d2, nearest_d2, ACTIVE_CAP};
 use super::{ai, AiState, Mob, MobKind, Mobs};
 use crate::world::{cell_of, is_solid, World};
@@ -19,7 +19,7 @@ pub const DAMAGE: u8 = 2;
 const ATTACK_INTERVAL: f32 = 1.2;
 /// Gun isigi bunun altindayken dogar, ustundeyken gece dogan olur
 const DARK: f32 = 0.2;
-const BRIGHT: f32 = 0.5;
+pub(super) const BRIGHT: f32 = 0.5;
 /// Bir oyuncunun cevresindeki en fazla zombi ve sayilan alan (yatay blok)
 const CAP: usize = 4;
 const CAP_RADIUS: f32 = 60.0;
@@ -45,7 +45,7 @@ pub struct Bite {
 }
 
 /// Zombinin gozunden oyuncunun gozune arada kati blok var mi
-fn sees(world: &World, from: Vec3, to: Vec3) -> bool {
+pub(super) fn sees(world: &World, from: Vec3, to: Vec3) -> bool {
     let (a, b) = (from + vec3(0.0, 1.5, 0.0), to + vec3(0.0, 1.4, 0.0));
     let steps = (a.distance(b) / 0.25).ceil().max(1.0) as i32;
     (0..=steps).all(|i| {
@@ -129,7 +129,8 @@ impl Mobs {
         let turn = (self.rand() * self.prey.len() as f32) as usize;
         let center = self.prey[turn.min(self.prey.len() - 1)].feet;
         let near = |m: &&Mob| m.kind == MobKind::Zombie && horizontal_d2(m.pos, center) <= CAP_RADIUS * CAP_RADIUS;
-        if self.list.iter().filter(near).count() >= CAP {
+        let mapped = self.stored_near(center, CAP_RADIUS).filter(|(kind, _)| *kind == MobKind::Zombie).count();
+        if self.list.iter().filter(near).count() + mapped >= CAP {
             return;
         }
         let (angle, dist) = (self.rand() * TAU, self.rand_range(SPAWN_MIN, SPAWN_MAX));
@@ -214,7 +215,8 @@ mod tests {
         let mut mobs = Mobs::new();
         mobs.prey = prey(0.0);
         let players = [vec3(0.0, GROUND, 0.0)];
-        let count = |m: &Mobs| m.list.iter().filter(|m| m.kind == MobKind::Zombie).count();
+        // Yuklu alanin disina yuruyen haritada sayilir
+        let count = |m: &Mobs| m.dots(&players).filter(|d| d.kind == MobKind::Zombie).count();
         world.time_of_day = crate::daytime::START_HOUR;
         run(&mut mobs, &world, 60.0, &players, true);
         assert_eq!(count(&mobs), 0, "gunduz dogmaz");

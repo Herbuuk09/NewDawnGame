@@ -96,6 +96,11 @@ pub(super) fn surface_for_height(h: i32) -> (i32, u8) {
     }
 }
 
+/// Gizli canli haritasinin zemini: yuzey blogu, `step` blokta bir orneklenir
+pub fn map_surface(x: i32, z: i32, terrain: Terrain, step: i32) -> u8 {
+    surface_for_height(sampled_height(x, z, terrain, step)).1
+}
+
 /// Oyuncunun bulundugu yerin biyom adi (arazi uretimiyle ayni kurallar)
 pub fn biome_name(x: i32, z: i32, terrain: Terrain) -> &'static str {
     let h = terrain_height(x, z, terrain);

@@ -88,7 +88,7 @@ fn draw_entity_shadows(
             draw_character(r.avatar.pos, &r.avatar.pose(), &r.look, 1.0);
         }
         draw_corpses(&g.world.corpses, camera_position, &|_| WHITE);
-        g.mobs.draw(camera_position, &|_| WHITE);
+        g.mobs.draw_shadows(camera_position, frame.cascade(cascade), rel);
         g.falling.draw(&gfx.textures.blocks, |_| WHITE);
         g.dropped.draw(&gfx.textures.blocks, get_time() as f32, &|_| WHITE);
         unsafe {
@@ -450,7 +450,11 @@ impl App {
         // Hayvanlar (inek, koyun): tek model tamponu, uzaktakiler cizilmez
         let tint = |p: Vec3| sky::tint_at(&g.world, &scene_light, p);
         draw_corpses(&g.world.corpses, camera_position, &tint);
-        g.mobs.draw(camera_position, &tint);
+        let mobs_started = Instant::now();
+        g.mobs.draw(camera_position, gfx.view_proj, Vec3::ZERO, &tint);
+        if let Some(b) = self.bench.as_mut() {
+            b.add(bench::S_MOB_DRAW, mobs_started);
+        }
         g.falling.draw(&gfx.textures.blocks, tint);
         g.dropped.draw(&gfx.textures.blocks, get_time() as f32, &tint);
         sky::draw_clouds(camera_position, g.world.time_of_day, hours);

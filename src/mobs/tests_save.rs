@@ -6,7 +6,7 @@ use super::tests::{flat_world, run, GROUND};
 use super::*;
 
 fn saved(kind: MobKind, x: f32, z: f32, hp: i32) -> SavedMob {
-    SavedMob { kind, pos: vec3(x, GROUND, z), yaw: 0.5, hp }
+    SavedMob { home: vec2(x + 3.0, z), away: 1.5, roams: true, ..SavedMob::new(kind, vec3(x, GROUND, z), 0.5, hp) }
 }
 
 #[test]
@@ -76,7 +76,7 @@ fn corrupt_or_missing_animal_file_never_crashes() {
         SavedMob { yaw: 10.0, ..good[0] },
     ];
     let mut bytes = encode(&bad);
-    bytes[9 + 18 * 2] = 7; // ucuncu kaydin turu bilinmiyor (zaten atlanir)
+    bytes[9 + 31 * 2] = 7; // ucuncu kaydin turu bilinmiyor (zaten atlanir)
     bytes[9] = 9; // ilk kaydin turu bilinmiyor
     let back = decode(&bytes);
     assert_eq!(back.len(), 2);
@@ -159,7 +159,7 @@ fn active_count_is_capped_to_nearest() {
     let d = |p: Vec3| vec2(p.x - player.x, p.z - player.z).length();
     let far_active = mobs.list.iter().map(|m| d(m.pos)).fold(0.0, f32::max);
     let near_stored = mobs.stored_iter().map(|s| d(s.pos)).fold(f32::INFINITY, f32::min);
-    assert!(far_active <= near_stored + 1e-3, "{} {}", far_active, near_stored);
-    // Etkin liste yakindan uzaga
-    assert!(mobs.list.windows(2).all(|w| d(w[0].pos) <= d(w[1].pos) + 1e-3));
+    assert!(far_active <= near_stored + 1.0, "{} {}", far_active, near_stored);
+    // Liste yakindan uzaga (belirirken blok ortasina yerlesir: 1 blok pay)
+    assert!(mobs.list.windows(2).all(|w| d(w[0].pos) <= d(w[1].pos) + 1.0));
 }

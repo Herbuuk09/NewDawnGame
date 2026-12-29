@@ -55,6 +55,8 @@ pub struct BenchArgs {
     /// `--bench-origin X Z`: olcum dunyasi bu koordinatlarda (uzak koordinat
     /// hassasiyeti kontrolu, ornegin 1000000 1000000)
     pub origin: Option<(f32, f32)>,
+    /// `--bench-mobs sayi:yaricap`: karaya dagitilan canlilar
+    pub mobs: Option<(usize, f32)>,
     /// `--bench-hour H`: oyun saati sabit (isik / gece kontrolu)
     pub hour: Option<f32>,
     /// `--bench-fx N`: isik efektleri, toplam: golge 1 (dusuk) / 2 (yuksek),
@@ -103,6 +105,8 @@ pub enum BenchShot {
     Tree(u8),
     /// `tree` sahnesi; agac 5. saniyede kesilir (`fell:7`)
     Fell(u8),
+    /// Gizli canli haritasi (F8)
+    Mobs,
     /// Akan suda kayalar, dar gecit ve yuzen esyalar
     Water,
 }
@@ -135,6 +139,7 @@ impl BenchShot {
             "corpse" => Some(BenchShot::Corpse),
             "admin" => Some(BenchShot::Admin),
             "table" => Some(BenchShot::Table),
+            "mobs" => Some(BenchShot::Mobs),
             "water" => Some(BenchShot::Water),
             _ => None,
         }
@@ -162,6 +167,7 @@ pub fn launch_args() -> &'static LaunchArgs {
             shot_at: None,
             max: false,
             origin: None,
+            mobs: None,
             hour: None,
             fx: 0,
         };
@@ -204,6 +210,12 @@ pub fn launch_args() -> &'static LaunchArgs {
                     }
                 }
                 "--bench-map" => bench.map = true,
+                "--bench-mobs" => {
+                    // sayi:yaricap
+                    let v = it.next().unwrap_or_default();
+                    let (n, r) = v.split_once(':').unwrap_or((v.as_str(), "512"));
+                    bench.mobs = n.parse().ok().zip(r.parse::<f32>().ok());
+                }
                 "--bench-origin" => {
                     let x = it.next().and_then(|v| v.parse::<f32>().ok());
                     let z = it.next().and_then(|v| v.parse::<f32>().ok());

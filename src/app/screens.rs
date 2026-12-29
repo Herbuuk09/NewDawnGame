@@ -227,6 +227,8 @@ impl App {
                 g.player.place(g.spawn);
                 self.grab_mouse();
             }
+        } else if self.menus.mob_map.open {
+            self.menus.mob_map.draw(&g.mobs, &g.mobs.players_buf, g.player.yaw, f.mouse);
         } else if g.map_open {
             self.menus.map.draw(&mut g.world.map, g.player.pos, g.player.yaw, f.mouse);
         } else if !g.inventory_open {

@@ -612,6 +612,19 @@ pub fn face_shade(n: Vec3, brightness: f32) -> f32 {
 /// Parcalari biriktiriciye ekler. `mats[i]` None ise o parca cizilmez.
 /// `texture` None ise modelin kendi dokusu.
 pub fn add_parts(batch: &mut CubeBatch, index: u8, mats: &[Option<Mat4>], red: f32, brightness: f32, texture: Option<&Texture2D>) {
+    add_seen_parts(batch, index, mats, red, brightness, texture, None);
+}
+
+/// `add_parts`, `eye`den gorunen yuzleriyle (kapali modelde sonuc aynidir)
+pub fn add_seen_parts(
+    batch: &mut CubeBatch,
+    index: u8,
+    mats: &[Option<Mat4>],
+    red: f32,
+    brightness: f32,
+    texture: Option<&Texture2D>,
+    eye: Option<Vec3>,
+) {
     let reg = registry();
     let Some(def) = reg.get(index as usize) else {
         return;
@@ -625,8 +638,11 @@ pub fn add_parts(batch: &mut CubeBatch, index: u8, mats: &[Option<Mat4>], red: f
         };
         for t in &part.tris {
             let p = t.map(|(p, _)| m.transform_point3(p));
-            let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
-            let shade = face_shade(n, brightness);
+            let n = (p[1] - p[0]).cross(p[2] - p[0]);
+            if eye.is_some_and(|eye| n.dot(eye - p[0]) < 0.0) {
+                continue;
+            }
+            let shade = face_shade(n.normalize_or_zero(), brightness);
             let c = Color::new(shade * (1.0 - red) + red, shade * (1.0 - red), shade * (1.0 - red), 1.0);
             batch.tri(texture, [0, 1, 2].map(|k| Vertex::new2(p[k], t[k].1, c)));
         }

@@ -1,6 +1,6 @@
 //! Hayvan yapay zekasi (dur / dolas / kac) ve fizik (yercekimi, blok
 //! carpismasi, 1 blokluk basamaga ziplama, suda yuzme).
-use super::{AiState, Mob, MobKind};
+use super::{routine, AiState, Mob, MobKind};
 use crate::world::{cell_of, is_solid, solid_top, World};
 use crate::WATER;
 use macroquad::prelude::*;
@@ -17,6 +17,8 @@ const HOP_SPEED: f32 = 5.4;
 const FLEE_SPEED: f32 = 3.0;
 /// Bu kadar bloktan derin dusus olan yere yurumez
 const MAX_DROP: i32 = 3;
+/// Duran canlinin zemini bu aralikla yeniden denenir (sn)
+const STILL_CHECK: f32 = 0.25;
 /// Ayagin alt orneklemesi: zemine tam degmek carpisma sayilmaz
 const FEET_EPS: f32 = 0.001;
 
@@ -111,11 +113,14 @@ fn ahead_safe(world: &World, m: &Mob, dir: Vec2) -> bool {
     false
 }
 
+/// Bir blok yururken bacagin aldigi aci (radyan)
+pub const STRIDE: f32 = 4.5;
+
 /// Yurume animasyonu: `speed` gercek yatay hiz (blok / sn)
 pub fn animate(m: &mut Mob, speed: f32, dt: f32) {
     let want = (speed / 1.2).min(1.3);
     m.walk_amount += (want - m.walk_amount) * (1.0 - (-dt * 8.0).exp());
-    m.walk_phase = (m.walk_phase + speed * dt * 4.5) % TAU;
+    m.walk_phase = (m.walk_phase + speed * dt * STRIDE) % TAU;
 }
 
 /// Durum makinesi: dur -> dolas -> dur; vurulunca kac. `r`: 0..1 rastgele.
@@ -125,8 +130,14 @@ fn think(m: &mut Mob, world: &World, dt: f32, r: [f32; 3]) {
         AiState::Idle => {
             m.speed = 0.0;
             if m.ai_timer <= 0.0 {
+                let resting = routine::resting(m.kind, world.time_of_day);
+                let reach = routine::reach(resting);
+                if resting && m.home.distance(vec2(m.pos.x, m.pos.z)) <= reach {
+                    m.ai_timer = 4.0 + 6.0 * r[2];
+                    return;
+                }
                 m.ai = AiState::Wander;
-                m.target_yaw = r[0] * TAU - PI;
+                m.target_yaw = routine::heading(m.pos, &mut m.home, reach, r[0]);
                 m.speed = 0.9 + 0.4 * r[1];
                 m.ai_timer = 2.0 + 3.0 * r[2];
             }
@@ -157,6 +168,9 @@ fn think(m: &mut Mob, world: &World, dt: f32, r: [f32; 3]) {
             m.speed = if to.x * to.x + to.z * to.z > 0.8 { super::zombie::CHASE_SPEED } else { 0.0 };
         }
     }
+    if m.yaw == m.target_yaw {
+        return;
+    }
     let rate = if matches!(m.ai, AiState::Flee | AiState::Chase(_)) { 8.0 } else { 3.0 };
     turn(m, world, turn_towards(m.yaw, m.target_yaw, rate * dt));
 }
@@ -173,6 +187,11 @@ pub fn step(m: &mut Mob, world: &World, dt: f32, r: [f32; 3]) {
         m.speed = 0.0;
     } else {
         think(m, world, dt, r);
+    }
+    if m.ai == AiState::Idle && m.on_ground && m.alive() && m.still > 0.0 && m.knock.length_squared() < 1e-3 {
+        m.still -= dt;
+        animate(m, 0.0, dt);
+        return;
     }
     let dir = vec2(m.yaw.cos(), m.yaw.sin());
     // Hedef yone donmeden yurumez
@@ -202,7 +221,9 @@ pub fn step(m: &mut Mob, world: &World, dt: f32, r: [f32; 3]) {
         m.vel.y = (m.vel.y - GRAVITY * dt).max(-MAX_FALL);
     }
     let before = m.pos;
+    let airborne = !m.on_ground;
     let blocked = physics(m, world, dt);
+    m.still = if water || airborne { 0.0 } else { STILL_CHECK };
     // Basamak: yururken onune yarim ya da 1 blok cikinca zipla (ustu bossa)
     if blocked && m.on_ground && m.alive() && walk != Vec2::ZERO {
         let free = |rise: f32| {
@@ -219,6 +240,10 @@ pub fn step(m: &mut Mob, world: &World, dt: f32, r: [f32; 3]) {
     }
     let moved = vec2(m.pos.x - before.x, m.pos.z - before.z).length() / dt.max(1e-4);
     animate(m, moved, dt);
+    if blocked {
+        // Takilan canli seyrek islenirken duvara kaymasin (bkz. Mob::shown)
+        (m.vel.x, m.vel.z) = (0.0, 0.0);
+    }
 }
 
 /// Hizla hareket ve eksen eksen carpisma. Yatayda bir yere takildiysa true.

@@ -14,19 +14,24 @@ pub mod ai;
 pub mod builtin;
 pub mod models;
 pub mod render;
+mod routine;
 mod save;
 mod spawn;
 mod store;
+mod voice;
 mod zombie;
 
 use store::REFRESH_INTERVAL;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_map;
+#[cfg(test)]
 mod tests_save;
 
 pub use save::{decode as decode_saved, SavedMob, ANIMALS_FILE};
-pub use store::StoredMob;
+pub use store::{Dot, Life, MAP_RADIUS};
+pub use voice::Voice;
 pub use zombie::{Prey, DAMAGE as ZOMBIE_DAMAGE};
 
 /// Vurulunca kizarma suresi (sn)
@@ -170,6 +175,14 @@ pub struct Mob {
     pub attack_timer: f32,
     /// Gece kendiliginden dogdu: gun dogunca olur
     pub night_born: bool,
+    /// Yuvasi (x, z): cevresinde otlar, gece doner
+    pub home: Vec2,
+    /// Serbest mi (bkz. store::can_leave)
+    pub roams: bool,
+    /// Uzaktaki canli seyrek islenir: islenmeyi bekleyen sure (sn)
+    pub lag: f32,
+    /// Duran canlinin zemini yeniden denenene kadar gecen sure (sn)
+    still: f32,
     pub on_ground: bool,
     /// Bacak sallanma acisi ve miktari (cizim)
     pub walk_phase: f32,
@@ -202,6 +215,10 @@ impl Mob {
             flee_from: pos,
             attack_timer: 0.0,
             night_born: false,
+            home: vec2(pos.x, pos.z),
+            roams: false,
+            lag: 0.0,
+            still: 0.0,
             on_ground: false,
             walk_phase: 0.0,
             walk_amount: 0.0,
@@ -210,6 +227,11 @@ impl Mob {
             net_yaw: yaw,
             seen: 0,
         }
+    }
+
+    /// Cizilecegi yer: seyrek islenen canli iki adim arasinda da akar
+    pub fn shown(&self) -> Vec3 {
+        self.pos + vec3(self.vel.x, 0.0, self.vel.z) * self.lag
     }
 
     pub fn alive(&self) -> bool {
@@ -246,12 +268,37 @@ pub struct Corpse {
     pub killed_by_local: bool,
 }
 
+/// Canli kac saniyede bir islenir: yakinda her karede, uzakta saniyede 20 ve
+/// 10 kez. Kovalayan, kacan, dusen ve olen hep her karede.
+fn pace(m: &Mob, players: &[Vec3]) -> f32 {
+    if !m.alive() || !m.on_ground || m.hurt_flash > 0.0 || matches!(m.ai, AiState::Flee | AiState::Chase(_)) {
+        return 0.0;
+    }
+    let d2 = store::nearest_d2(m.pos, players);
+    if d2 < 32.0 * 32.0 {
+        0.0
+    } else if d2 < 64.0 * 64.0 {
+        0.05
+    } else {
+        0.1
+    }
+}
+
 pub struct Mobs {
-    /// Etkin (simule edilen, cizilen) hayvanlar; host'ta yakindan uzaga sirali
+    /// Bedeni olan (simule edilen, cizilen) canlilar; host'ta yakindan uzaga sirali
     pub list: Vec<Mob>,
-    /// Saklanan hayvanlar (chunk'a gore): simule edilmez, cizilmez, kaydedilir
-    stored: HashMap<(i32, i32), Vec<StoredMob>>,
+    /// Gizli haritadakiler (chunk'a gore), bkz. store.rs
+    stored: HashMap<(i32, i32), Vec<store::StoredMob>>,
     stored_count: usize,
+    /// Dunyanin son bilinen saati (bkz. routine::clock); None = yeni yuklendi
+    clock: Option<f64>,
+    /// Haritanin bu turunda bakilacak chunk'lar ve saniyede bakilan sayi
+    sweep: Vec<(i32, i32)>,
+    sweep_rate: f32,
+    /// `roams` bilgisi tazelenecek sira
+    pen_turn: usize,
+    /// Sonraki sese kalan sure (sn)
+    voice_timer: f32,
     /// Varlik mesafesi (blok, yatay): hayvanlar oyunculara bu kadar yakinsa
     /// etkin, kameraya bu kadar yakinsa cizilir (Settings.entity_distance * 16)
     pub active_radius: f32,
@@ -291,6 +338,11 @@ impl Mobs {
             list: Vec::new(),
             stored: HashMap::new(),
             stored_count: 0,
+            clock: None,
+            sweep: Vec::new(),
+            sweep_rate: 0.0,
+            pen_turn: 0,
+            voice_timer: 4.0,
             active_radius: DEFAULT_ACTIVE_RADIUS,
             refresh_timer: 0.0,
             dirty: false,
@@ -317,6 +369,8 @@ impl Mobs {
         self.list.clear();
         self.stored.clear();
         self.stored_count = 0;
+        self.clock = None;
+        self.sweep.clear();
         self.refresh_timer = 0.0;
         self.dirty = false;
         self.corpses.clear();
@@ -431,13 +485,19 @@ impl Mobs {
         self.corpses.pop()
     }
 
-    /// Host / tek oyunculu: yapay zeka, fizik, dogma ve etkin / saklanan ayrimi.
+    /// Host / tek oyunculu: yapay zeka, fizik, dogma ve gizli haritadaki hayat.
     /// `players`: oyuncularin ayak konumlari (yerel oyuncu dahil).
     pub fn tick(&mut self, world: &World, dt: f32, players: &[Vec3], allow_spawn: bool) {
         let dt = dt.min(0.1);
         for i in 0..self.list.len() {
             let r = [self.rand(), self.rand(), self.rand()];
             let m = &mut self.list[i];
+            // Uzaktaki canli seyrek islenir; arada cizim onu ilerletir (bkz. shown)
+            m.lag += dt;
+            if m.lag < pace(m, players) {
+                continue;
+            }
+            let dt = std::mem::take(&mut m.lag);
             if m.kind == MobKind::Zombie {
                 zombie::hunt(m, world, &self.prey);
             }
@@ -457,6 +517,7 @@ impl Mobs {
         if self.corpses.len() != before {
             self.dirty = true;
         }
+        self.live_on_map(world, dt, players);
         self.refresh_timer -= dt;
         if self.refresh_timer <= 0.0 {
             self.refresh_timer = REFRESH_INTERVAL;

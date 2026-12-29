@@ -5,6 +5,7 @@ use crate::ui::TextInput;
 pub mod admin;
 pub mod main_menu;
 pub mod map;
+pub mod mob_map;
 pub mod mods;
 pub mod multiplayer;
 pub mod pause;

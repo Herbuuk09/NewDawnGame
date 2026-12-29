@@ -45,6 +45,8 @@ pub enum Pan {
     Center,
     /// Calarken soldan saga kayar (acilis yazilari)
     Sweep,
+    /// 0 sol, 1 sag
+    At(f32),
 }
 
 /// Calan bir ses
@@ -54,6 +56,9 @@ struct Playing {
     at: f32,
     speed: f32,
     gain: f32,
+    /// Tizleri kisan suzgecin gecirgenligi (1 = suzulmez) ve son degeri
+    open: f32,
+    last: f32,
 }
 
 struct Mix {
@@ -65,6 +70,8 @@ struct Mix {
 }
 
 const FADE: f32 = 1.6;
+/// Toprak altindan gelen sesin suzgeci (48 kHz'de ~500 Hz)
+const MUFFLED: f32 = 0.065;
 
 impl Mix {
     /// Siradaki ornek (sol, sag)
@@ -79,7 +86,13 @@ impl Mix {
             let i = p.at as usize;
             if i + 1 < s.len() {
                 let v = (s[i] + (s[i + 1] - s[i]) * p.at.fract()) * p.gain * self.level;
-                let pan = if p.pan == Pan::Sweep { 0.2 + 0.6 * p.at / s.len() as f32 } else { 0.5 };
+                p.last += (v - p.last) * p.open;
+                let v = p.last;
+                let pan = match p.pan {
+                    Pan::Center => 0.5,
+                    Pan::Sweep => 0.2 + 0.6 * p.at / s.len() as f32,
+                    Pan::At(side) => side,
+                };
                 l += v * (1.0 - pan).sqrt();
                 r += v * pan.sqrt();
             }
@@ -118,10 +131,14 @@ impl Player {
     /// `open`daki `clip` numarali sesi bastan calar (oncekiler surer).
     /// `speed`: 1 oldugu gibi
     pub fn play(&self, clip: usize, gain: f32, speed: f32, pan: Pan) {
+        self.start(Playing { clip, pan, at: 0.0, speed, gain, open: 1.0, last: 0.0 });
+    }
+
+    fn start(&self, p: Playing) {
         if let Ok(mut m) = self.mix.lock() {
             let Mix { clips, playing, .. } = &mut *m;
-            playing.retain(|p| p.at < clips[p.clip].samples.len() as f32);
-            playing.push(Playing { clip, pan, at: 0.0, speed, gain });
+            playing.retain(|q| q.at < clips[q.clip].samples.len() as f32);
+            playing.push(p);
         }
     }
 
@@ -146,24 +163,31 @@ pub enum Sound {
     Creak,
     /// Agacin yere carpmasi: govde ve ezilen yapraklar
     Crash,
+    Cow,
+    Sheep,
+    Zombie,
 }
 
-const WAVS: [&[u8]; 5] = [
+const WAVS: [&[u8]; 8] = [
     include_bytes!("../assets/sounds/tas.wav"),
     include_bytes!("../assets/sounds/yaprak.wav"),
     include_bytes!("../assets/sounds/balta.wav"),
     include_bytes!("../assets/sounds/gicirti.wav"),
     include_bytes!("../assets/sounds/devrilme.wav"),
+    include_bytes!("../assets/sounds/inek.wav"),
+    include_bytes!("../assets/sounds/koyun.wav"),
+    include_bytes!("../assets/sounds/zombi.wav"),
 ];
 
 impl Sound {
     /// Yakindaki sesin yuksekligi ve duyulmaz oldugu uzaklik (blok)
-    fn reach(self) -> (f32, f32) {
+    pub fn reach(self) -> (f32, f32) {
         match self {
             Sound::Stone | Sound::Leaves => (0.6, 24.0),
             Sound::Knock => (0.7, 24.0),
             Sound::Creak => (0.75, 48.0),
             Sound::Crash => (0.95, 64.0),
+            Sound::Cow | Sound::Sheep | Sound::Zombie => (0.55, 32.0),
         }
     }
 }
@@ -204,6 +228,11 @@ impl BlockSounds {
     }
 
     pub fn play(&mut self, sound: Sound, distance: f32) {
+        self.play_at(sound, distance, 0.5, false);
+    }
+
+    /// `side`: 0 sol, 1 sag. `muffled`: arada toprak var, tizler gelmez
+    pub fn play_at(&mut self, sound: Sound, distance: f32, side: f32, muffled: bool) {
         let (gain, hearing) = sound.reach();
         let near = 1.0 - distance / hearing;
         if near <= 0.0 || self.silent {
@@ -217,7 +246,8 @@ impl BlockSounds {
             // Her seferinde biraz farkli: ayni ses tekrarlaniyor gibi olmasin
             let speed = [1.0, 0.93, 1.06, 0.97, 1.03][self.count % 5];
             self.count += 1;
-            p.play(sound as usize, gain * near * near, speed, Pan::Center);
+            let open = if muffled { MUFFLED } else { 1.0 };
+            p.start(Playing { clip: sound as usize, pan: Pan::At(side), at: 0.0, speed, gain: gain * near * near, open, last: 0.0 });
         }
     }
 }
@@ -264,7 +294,7 @@ mod tests {
         let clip = parse_wav(crate::intro::SWOOSH).expect("wav");
         let secs = clip.samples.len() as f32 / clip.rate;
         assert!((2.5..4.0).contains(&secs), "{secs}");
-        let mut m = Mix { clips: vec![clip], playing: vec![Playing { clip: 0, pan: Pan::Sweep, at: 0.0, speed: 1.0, gain: 1.0 }], level: 1.0, fading: false };
+        let mut m = Mix { clips: vec![clip], playing: vec![Playing { clip: 0, pan: Pan::Sweep, at: 0.0, speed: 1.0, gain: 1.0, open: 1.0, last: 0.0 }], level: 1.0, fading: false };
         let half = |m: &mut Mix| (0..(secs * 24000.0) as usize).map(|_| m.next(48000.0)).fold((0.0, 0.0), |a, v| (a.0 + v.0.abs(), a.1 + v.1.abs()));
         let (a, b) = (half(&mut m), half(&mut m));
         assert!(a.0 > a.1 && b.1 > b.0);

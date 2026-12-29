@@ -8,10 +8,13 @@
 //! `--bench-shot inventory|back|front|settings|outline`: gorsel kontrol icin o gorunum
 //! olcum boyunca acik kalir (FPS sayilari o zaman `world` ile karsilastirilamaz).
 //! `--bench-survival`: yaratici mod kapali (can cubugu gorunur), hasar alinmaz.
+//! `--bench-mobs sayi:yaricap`: oyuncunun cevresine canli dagitir.
 //! `--bench-max`: en agir ayarlar tek bayrakla (bkz. paths::BenchArgs::max).
 pub use crate::paths::BenchShot;
 use crate::paths::BenchArgs;
+use crate::mobs::{MobKind, SavedMob};
 use crate::scene::RenderStats;
+use crate::world::{hash2, terrain_height, Terrain};
 use crate::Cell;
 use macroquad::prelude::*;
 use std::time::Instant;
@@ -54,11 +57,13 @@ pub struct Bench {
 const FELL_AT: f32 = 5.0;
 
 /// Olculen bolumler (main.rs'de `bench.add(i, ...)`)
-pub const SECTIONS: [&str; 4] = ["chunk_isci", "occlusion", "cizim_chunk", "kare_cpu"];
+pub const SECTIONS: [&str; 6] = ["chunk_isci", "occlusion", "cizim_chunk", "kare_cpu", "canli", "canli_cizim"];
 pub const S_CHUNKS: usize = 0;
 pub const S_OCCLUSION: usize = 1;
 pub const S_DRAW: usize = 2;
 pub const S_FRAME: usize = 3;
+pub const S_MOBS: usize = 4;
+pub const S_MOB_DRAW: usize = 5;
 
 pub struct Report<'a> {
     pub stats: &'a RenderStats,
@@ -105,6 +110,23 @@ impl Bench {
                 self.sections[section] += secs;
             }
         }
+    }
+
+    /// `--bench-mobs sayi:yaricap`: karaya dagitilacak canlilar (bir kez)
+    pub fn take_mobs(&mut self, terrain: Terrain, center: Vec3) -> Option<Vec<SavedMob>> {
+        let (count, radius) = self.args.mobs.take()?;
+        let mut list = Vec::with_capacity(count);
+        for i in 0..count as i32 * 8 {
+            let at = |salt: u32| (hash2(i, 77, salt) * 2.0 - 1.0) * radius;
+            let (x, z) = ((center.x + at(1)).round(), (center.z + at(2)).round());
+            let h = terrain_height(x as i32, z as i32, terrain);
+            if h > crate::SEA && list.len() < count {
+                let kind = if i % 2 == 0 { MobKind::Cow } else { MobKind::Sheep };
+                let pos = vec3(x, h as f32 + 0.5, z);
+                list.push(SavedMob { roams: true, moved: true, ..SavedMob::new(kind, pos, hash2(i, 78, 3) * 6.0 - 3.0, 4) });
+            }
+        }
+        Some(list)
     }
 
     /// Gorsel kontrol icin haritayi ekran goruntusunden hemen once ac

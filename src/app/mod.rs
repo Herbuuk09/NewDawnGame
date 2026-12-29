@@ -473,6 +473,7 @@ pub struct Menus {
     pub main_menu: MainMenu,
     /// Oyun ici harita (M)
     pub map: MapScreen,
+    pub mob_map: MobMapScreen,
     /// Yonetici paneli (F12)
     pub admin: crate::screens::admin::AdminPanel,
     pub mods_screen: ModsScreen,
@@ -624,6 +625,7 @@ impl App {
             menus: Menus {
                 main_menu: MainMenu::default(),
                 map: MapScreen::default(),
+                mob_map: MobMapScreen::default(),
                 admin: Default::default(),
                 mods_screen: ModsScreen::default(),
                 settings_screen: SettingsScreen::default(),
@@ -736,10 +738,11 @@ impl App {
             self.settings.flush_save();
         }
         // Olcum: sure dolunca sonucu yaz ve cik
-        let mut open_map = false;
+        let (mut open_map, mut open_mobs) = (false, false);
         if let Some(b) = self.bench.as_mut() {
             b.add(bench::S_FRAME, f.started);
             let playing = self.game.in_game && self.state == State::Playing;
+            open_mobs = playing && b.shot() == bench::BenchShot::Mobs && b.elapsed() >= 3.0 && !self.game.map_open;
             open_map = playing && b.wants_map() && b.elapsed() >= 3.5 && !self.game.map_open;
             if playing {
                 b.maybe_screenshot();
@@ -772,6 +775,9 @@ impl App {
         if open_map {
             self.set_map_open(true);
         }
+        if open_mobs {
+            self.toggle_mob_map();
+        }
         true
     }
 
@@ -802,6 +808,7 @@ impl App {
         g.drop_repeat = None;
         g.attack_cooldown = 0.0;
         self.menus.map.close();
+        self.menus.mob_map.close();
         self.gfx.occlusion.clear();
         // Isimler / gorunumler kalir (Name olaylari dunyadan once gelebilir),
         // eski dunyadaki durumlar silinir
@@ -811,6 +818,16 @@ impl App {
         self.net.pending_blocks.clear();
         self.net.pending_facings.clear();
         self.net.pending_fells.clear();
+    }
+
+    /// Canli haritasini (F8) ac / kapat; kesif haritasinin yerine acilir
+    pub fn toggle_mob_map(&mut self) {
+        let open = !self.menus.mob_map.open;
+        self.set_map_open(open);
+        if open {
+            self.menus.map.close();
+            self.menus.mob_map.show(self.game.player.pos, self.game.world.terrain());
+        }
     }
 
     /// Haritayi ac / kapat (kapaninca dokulari birakilir)
@@ -826,6 +843,7 @@ impl App {
             show_mouse(true);
         } else {
             self.menus.map.close();
+            self.menus.mob_map.close();
             self.grab_mouse();
         }
     }

@@ -32,7 +32,7 @@ pub use physics::{branch_floor, BRANCH_THICK, cell_of, collides, collides_crawli
 pub use store::{geometry_totals, rle_decode, rle_decode_chunk, rle_encode, rle_encode_chunk, Chunk, World};
 pub use stream::{cap_full_detail, full_detail_radius, lod_level, ChunkWorker, StreamParams};
 pub use trees::{cut_tree, find_tree, tree_parts, TreePart};
-pub use terrain::{biome_name, chunk_height, find_spawn, gen_chunk_data, hash2, idx, terrain_height, Terrain};
+pub use terrain::{biome_name, chunk_height, find_spawn, gen_chunk_data, hash2, idx, map_surface, terrain_height, Terrain};
 
 // ======================= HIZLI HASH =======================
 // Chunk anahtarlari (i32, i32) icin std'nin SipHash'i gereksiz yavas; her karede

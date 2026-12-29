@@ -48,6 +48,16 @@ impl App {
             let open = !self.game.map_open;
             self.set_map_open(open);
         }
+        // F8: gizli canli haritasi
+        if playing
+            && !self.game.health.dead
+            && !self.chat.open
+            && !self.game.inventory_open
+            && !admin_open
+            && is_key_pressed(KeyCode::F8)
+        {
+            self.toggle_mob_map();
+        }
         let map_open = self.game.map_open;
         // Etkilesim tusu (E) acik pencereyi kapatir; ayni karede bakilan blogu
         // yeniden acmasin diye o kare kilitlenir (bkz. interact_blocks)

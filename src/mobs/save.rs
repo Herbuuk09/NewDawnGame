@@ -2,19 +2,24 @@
 //!
 //! Bicim (kucuk endian):
 //!   "NDHV" | surum u8 | sayi u32 | sayi x kayit
-//!   kayit: tur u8 | x f32 | y f32 | z f32 | yaw f32 | can u8   (18 bayt)
+//!   kayit: tur u8 | x f32 | y f32 | z f32 | yaw f32 | can u8   (surum 1: 18 bayt)
+//!          | yuva x f32 | yuva z f32 | islenmeyeli f32 (oyun saati)
+//!          | bayrak u8 (1 serbest, 2 haritada yurudu)          (surum 2: 31 bayt)
 //! Numaralar yazilmaz: yuklenince yeniden verilir (sayac devam eder).
 //! Bozuk / eksik dosya: hayvansiz (ya da gecerli bastaki kayitlar), cokmez.
-use super::store::{chunk_key, StoredMob};
+use super::store::StoredMob;
 use super::{MobKind, Mobs};
 use crate::protocol::valid_position;
 use macroquad::prelude::*;
 
 pub const ANIMALS_FILE: &str = "hayvanlar.bin";
 const MAGIC: &[u8; 4] = b"NDHV";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const HEADER: usize = 9;
-const RECORD: usize = 18;
+const RECORD_V1: usize = 18;
+const RECORD: usize = 31;
+const ROAMS: u8 = 1;
+const MOVED: u8 = 2;
 /// Okunacak en fazla hayvan (bozuk dosya bellegi sisirmesin)
 pub const MAX_SAVED_MOBS: usize = 200_000;
 
@@ -25,6 +30,18 @@ pub struct SavedMob {
     pub pos: Vec3,
     pub yaw: f32,
     pub hp: i32,
+    pub home: Vec2,
+    /// Son islendiginden beri gecen oyun saati (haritanin disinda kalanlar)
+    pub away: f32,
+    pub roams: bool,
+    pub moved: bool,
+}
+
+impl SavedMob {
+    /// Yuvasi bulundugu yer olan, serbest oldugu bilinmeyen canli
+    pub fn new(kind: MobKind, pos: Vec3, yaw: f32, hp: i32) -> SavedMob {
+        SavedMob { kind, pos, yaw, hp, home: vec2(pos.x, pos.z), away: 0.0, roams: false, moved: false }
+    }
 }
 
 /// Yaw'i -PI..PI'ye sarar (aralikta olana dokunmaz)
@@ -48,21 +65,30 @@ pub fn encode(list: &[SavedMob]) -> Vec<u8> {
             out.extend_from_slice(&v.to_le_bytes());
         }
         out.push(m.hp.clamp(0, 255) as u8);
+        for v in [m.home.x, m.home.y, m.away] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.push((m.roams as u8 * ROAMS) | (m.moved as u8 * MOVED));
     }
     out
 }
 
 /// Dosyayi cozer; gecersiz kayitlar atlanir, bilinmeyen surum / bozuk baslik bos liste
 pub fn decode(bytes: &[u8]) -> Vec<SavedMob> {
-    if bytes.len() < HEADER || &bytes[..4] != MAGIC || bytes[4] != VERSION {
+    if bytes.len() < HEADER || &bytes[..4] != MAGIC {
         return Vec::new();
     }
+    let record = match bytes[4] {
+        1 => RECORD_V1,
+        VERSION => RECORD,
+        _ => return Vec::new(),
+    };
     let count = u32::from_le_bytes([bytes[5], bytes[6], bytes[7], bytes[8]]) as usize;
     // Kesik dosya: tam olan kayitlar okunur
-    let count = count.min(MAX_SAVED_MOBS).min((bytes.len() - HEADER) / RECORD);
+    let count = count.min(MAX_SAVED_MOBS).min((bytes.len() - HEADER) / record);
     let f = |b: &[u8], at: usize| f32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
     let mut out = Vec::with_capacity(count);
-    for r in bytes[HEADER..HEADER + count * RECORD].chunks_exact(RECORD) {
+    for r in bytes[HEADER..HEADER + count * record].chunks_exact(record) {
         let Some(kind) = MobKind::from_wire(r[0]) else {
             continue;
         };
@@ -76,7 +102,18 @@ pub fn decode(bytes: &[u8]) -> Vec<SavedMob> {
         }
         let yaw = f(r, 13);
         let yaw = if yaw.is_finite() { wrap_yaw(yaw) } else { 0.0 };
-        out.push(SavedMob { kind, pos: Vec3::from_array(p), yaw, hp: hp.min(kind.max_hp()) });
+        let mut m = SavedMob::new(kind, Vec3::from_array(p), yaw, hp.min(kind.max_hp()));
+        if record == RECORD {
+            let home = [f(r, 18), p[1], f(r, 22)];
+            if valid_position(home) {
+                m.home = vec2(home[0], home[2]);
+            }
+            let away = f(r, 26);
+            m.away = if away.is_finite() { away.max(0.0) } else { 0.0 };
+            m.roams = r[30] & ROAMS != 0;
+            m.moved = r[30] & MOVED != 0;
+        }
+        out.push(m);
     }
     out
 }
@@ -89,9 +126,16 @@ impl Mobs {
             self.list
                 .iter()
                 .filter(|m| m.alive() && m.hp > 0 && m.kind != MobKind::Zombie)
-                .map(|m| SavedMob { kind: m.kind, pos: m.pos, yaw: m.yaw, hp: m.hp }),
+                .map(|m| SavedMob { home: m.home, roams: m.roams, ..SavedMob::new(m.kind, m.pos, m.yaw, m.hp) }),
         );
-        out.extend(self.stored_iter().map(|s| SavedMob { kind: s.kind, pos: s.pos, yaw: s.yaw, hp: s.hp }));
+        let now = self.now();
+        out.extend(self.stored_iter().filter(|s| s.kind != MobKind::Zombie).map(|s| SavedMob {
+            home: s.home,
+            away: (now - s.until).max(0.0) as f32,
+            roams: s.roams,
+            moved: s.moved,
+            ..SavedMob::new(s.kind, s.pos_at(now), s.yaw, s.hp)
+        }));
         out
     }
 
@@ -100,8 +144,8 @@ impl Mobs {
         encode(&self.saved())
     }
 
-    /// Dunyaya giris: eski hayvanlar silinir, kayittakiler saklanan olarak
-    /// eklenir (oyuncu yaklasinca ve chunk yuklenince etkinlesir). Dunya bu
+    /// Dunyaya giris: eski hayvanlar silinir, kayittakiler gizli haritaya
+    /// eklenir (oyuncu yaklasinca ve chunk yuklenince beden kazanir). Dunya bu
     /// World::id'ye baglanir: bind_world yuklenenleri silmez.
     pub fn load_saved(&mut self, world_id: u32, saved: Vec<SavedMob>) {
         self.clear();
@@ -113,9 +157,23 @@ impl Mobs {
             let id = self.next_id;
             self.next_id += 1;
             let hp = s.hp.clamp(1, s.kind.max_hp());
-            let m = StoredMob { id, kind: s.kind, pos: s.pos, yaw: s.yaw, hp };
-            self.stored.entry(chunk_key(s.pos)).or_default().push(m);
-            self.stored_count += 1;
+            // Saat 0'a gore; ilk karede dunyanin saatine kaydirilir (live_on_map)
+            let at = -s.away as f64;
+            self.put(StoredMob {
+                id,
+                kind: s.kind,
+                pos: s.pos,
+                to: s.pos,
+                start: at,
+                arrive: at,
+                until: at,
+                yaw: s.yaw,
+                hp,
+                home: s.home,
+                roams: s.roams,
+                moved: s.moved,
+                night_born: false,
+            });
         }
         self.dirty = false;
     }

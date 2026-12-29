@@ -64,6 +64,7 @@ use saves::*;
 use scene::*;
 use screens::main_menu::{draw_loading, MainMenu, MainMenuAction};
 use screens::map::MapScreen;
+use screens::mob_map::MobMapScreen;
 use screens::mods::{ModsAction, ModsScreen};
 use scripting::{GameView, ModAction, ScriptHost};
 use screens::multiplayer::{MultiplayerAction, MultiplayerMenu};

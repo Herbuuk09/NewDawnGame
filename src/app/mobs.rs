@@ -26,15 +26,29 @@ impl App {
         }
         let g = &mut self.game;
         let client = self.net.session.as_ref().is_some_and(|s| !s.is_host());
-        if client {
-            g.mobs.tick_mirror(f.dt);
-            return;
-        }
         // Oyuncularin ayak konumlari: yerel oyuncu + (host) diger oyuncular
         let mut players = std::mem::take(&mut g.mobs.players_buf);
         players.clear();
         players.push(g.player.pos);
         players.extend(self.net.remotes.values().filter_map(|r| r.feet()));
+        if self.bench.is_none() {
+            if let Some(v) = g.mobs.tick_voice(&g.world, g.player.pos, f.dt) {
+                let to = v.pos - g.player.pos;
+                // Kameranin sagi
+                let right = vec2(-g.player.yaw.sin(), g.player.yaw.cos());
+                let side = 0.5 + 0.35 * right.dot(vec2(to.x, to.z).normalize_or_zero());
+                self.block_sounds.play_at(v.sound, to.length(), side, v.muffled);
+            }
+        }
+        if client {
+            g.mobs.players_buf = players;
+            g.mobs.tick_mirror(f.dt);
+            return;
+        }
+        let started = Instant::now();
+        if let Some(list) = self.bench.as_mut().and_then(|b| b.take_mobs(g.world.terrain(), g.player.pos)) {
+            g.mobs.load_saved(g.world.id, list);
+        }
         // Zombilerin hedefleri: olu ve god modunda olmayanlar
         g.mobs.prey.clear();
         if !g.health.dead && !g.god_mode {
@@ -46,6 +60,9 @@ impl App {
         let allow_spawn = self.bench.is_none();
         g.mobs.tick(&g.world, f.dt, &players, allow_spawn);
         g.mobs.players_buf = players;
+        if let Some(b) = self.bench.as_mut() {
+            b.add(bench::S_MOBS, started);
+        }
         // Dogma / olum / vurulma kayda yazilsin (yurumek kayit istemez)
         if g.mobs.take_dirty() {
             g.world.unsaved_changes = true;
