@@ -5,6 +5,26 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.31.0 ===
+
+Yeni
+- Merdiven: calisma masasinda 7 cubuktan 3 tane; duvara konur ve tirmanilir.
+- F1 oyun ici gostergeleri gizler, yeniden basinca geri getirir.
+- F12 panelinde "Oyunu dondur": oyun ve cizim durur, kamera serbest gezer (yalnizca tek oyunculu).
+- Ragdoll butun canlilarda: inek ve koyun da olunce yigilir.
+- Su altindaki iskelet, yok olana dek yavas yavas yosunlanir.
+
+Performans
+- En yuksek isik ayarlarinda oyun belirgin hizlandi.
+- Dag ve tepelerin arkasinda kalan uzak bolgeler cizilmez (Ayarlar > Culling, deneysel).
+
+Duzeltme
+- Enerji kayda yazilir: dunyadan cikip girince dolmaz.
+- Uzaktaki bulutlarin arkasinda koyu lekeler ve bosluklar olusmasi.
+
+Degisiklik
+- Cok oyunculuda herkesin bu surumde olmasi gerekir.
+
 === Pre-Alpha v0.30.0 ===
 
 Yeni
