@@ -216,7 +216,7 @@ impl App {
             draw_hurt_overlay(g.health.hurt_flash);
         }
         if g.health.dead {
-            draw_hotbar(&g.inventory, g.selected, 0.0);
+            draw_hotbar(&g.inventory, &self.gfx.textures.atlas, g.selected, 0.0);
             draw_health_bar(0, 0.0);
             draw_hunger_bar(g.hunger.food, None);
             if draw_death_screen(f.mouse, f.clicked) {
@@ -238,14 +238,14 @@ impl App {
                 // Ctrl+F ile serbest birakilan fare: oyun girdisi kapali
                 let t = "Fare serbest";
                 let w = theme::text_width(t, 20.0);
-                theme::shadow_text(t, (screen_width() - w) / 2.0, 92.0, 20.0, theme::CREAM);
+                theme::shadow_text(t, (screen_width() - w) / 2.0, top_hud_bottom() + 26.0, 20.0, theme::CREAM);
             } else if f.camera.show_crosshair && !g.admin_open {
                 draw_crosshair();
             }
             if let Some((_, p, _)) = g.breaking {
                 draw_break_progress(p);
             }
-            draw_hotbar(&g.inventory, g.selected, g.name_timer);
+            draw_hotbar(&g.inventory, &self.gfx.textures.atlas, g.selected, g.name_timer);
             if !g.god_mode {
                 draw_health_bar(g.health.hp, g.health.hurt_flash);
                 draw_hunger_bar(g.hunger.food, g.hunger.eat_progress());
@@ -383,7 +383,7 @@ impl App {
                 let g = &self.game;
                 let pc = cell_of(g.player.pos);
                 draw_top_hud(biome_name(pc.0, pc.2, g.world.terrain()), g.world.time_of_day, g.world.day);
-                draw_hotbar(&g.inventory, g.selected, g.name_timer);
+                draw_hotbar(&g.inventory, &self.gfx.textures.atlas, g.selected, g.name_timer);
                 draw_health_bar(g.health.hp, 0.0);
                 draw_hunger_bar(g.hunger.food, None);
                 self.chat.draw();

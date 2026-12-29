@@ -44,18 +44,23 @@ pub fn clock_text(hour: f32) -> String {
     format!("{:02}:{:02}", total / 60, total % 60)
 }
 
-/// Gunun evresinin adi
-pub fn phase_name(hour: f32) -> &'static str {
+/// Gunun evresi: 0 safak, 1 gunduz, 2 alacakaranlik, 3 gece
+pub fn phase(hour: f32) -> usize {
     let h = hour.rem_euclid(HOURS_PER_DAY);
     if !(1.0..19.0).contains(&h) {
-        "Şafak"
+        0
     } else if h < 9.0 {
-        "Gündüz"
+        1
     } else if h < 11.0 {
-        "Alacakaranlık"
+        2
     } else {
-        "Gece"
+        3
     }
+}
+
+/// Gunun evresinin adi
+pub fn phase_name(hour: f32) -> &'static str {
+    ["Şafak", "Gündüz", "Alacakaranlık", "Gece"][phase(hour)]
 }
 
 /// Gunes isigi: 01-09 tam (1), 11-19 gece (0); safakta ve alacakaranlikta yumusak gecis

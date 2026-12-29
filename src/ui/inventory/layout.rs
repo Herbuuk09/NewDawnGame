@@ -1,7 +1,7 @@
 //! Envanter ekraninin yerlesimi: olculer, yuva / kutu konumlari, uretim
 //! kutusu kaydirmasi ve farenin ustundeki hedefin bulunmasi.
 use crate::survival::{recipes, HOTBAR_SLOTS, INVENTORY_SLOTS};
-use crate::ui::hud::{group_of, HOTBAR_GROUP_GAP};
+use crate::ui::hud::group_of;
 use crate::ui::widgets::{hit, UI_MUTED};
 use macroquad::prelude::*;
 /// Envanter ekraninin yerlesimi
@@ -39,6 +39,9 @@ pub(super) fn box_origin(b: (f32, f32, f32, f32)) -> (f32, f32) {
     let (x, y) = inventory_origin();
     (x + b.0, y + b.1)
 }
+
+/// Gruplar (alet / blok / diger) arasindaki bosluk
+const HOTBAR_GROUP_GAP: f32 = 16.0;
 
 /// Envanterdeki hizli erisim satirinin x'i: oyun ici cubukla ayni gruplar
 pub(super) fn inventory_hotbar_x(slot: usize) -> f32 {

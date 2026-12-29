@@ -1,9 +1,13 @@
 //! Oyun ici gosterge (HUD): nisangah, ust bilgi (biyom + saat), hizli erisim
 //! cubugu, can cubugu, kirma ilerlemesi, hasar / olum ekrani.
 use super::icons::{
-    draw_globe_icon, draw_hunger_icon, draw_item_glyph, draw_mic_icon, draw_stack_count,
+    draw_cube_icons, draw_durability, draw_hunger_icon, draw_item_glyph, draw_mic_icon, draw_stack_count,
+    is_cube_icon, GLYPH_PAD,
 };
-use super::widgets::{button, centered_text, UI_MUTED};
+use super::hud_art::{self, Art};
+use super::serif::{self, Weight};
+use super::widgets::{button, centered_text};
+use crate::render::BlockAtlas;
 use crate::survival::{Inventory, Stack, HOTBAR_GROUPS, HOTBAR_SLOTS, MAX_FOOD, MAX_HEALTH};
 use crate::theme;
 use crate::world::block_name;
@@ -32,101 +36,80 @@ pub fn draw_crosshair() {
     }
 }
 
-/// Gunduz gunes, gece ay simgesi
-fn draw_sky_icon(x: f32, y: f32, s: f32, day: bool) {
-    let c = vec2(x + s / 2.0, y + s / 2.0);
-    let r = s * 0.36;
-    if day {
-        let ray = Color::new(1.0, 0.80, 0.25, 1.0);
-        for k in 0..8 {
-            let a = k as f32 * std::f32::consts::FRAC_PI_4;
-            let (dx, dy) = (a.cos(), a.sin());
-            draw_line(
-                c.x + dx * r * 1.15,
-                c.y + dy * r * 1.15,
-                c.x + dx * r * 1.45,
-                c.y + dy * r * 1.45,
-                2.5,
-                ray,
-            );
-        }
-        draw_circle(c.x, c.y, r + 1.5, theme::MAROON);
-        draw_circle(c.x, c.y, r, Color::new(1.0, 0.86, 0.30, 1.0));
-        draw_circle(
-            c.x - r * 0.3,
-            c.y - r * 0.3,
-            r * 0.35,
-            Color::new(1.0, 0.97, 0.75, 1.0),
-        );
-    } else {
-        // Hilal: ay dairesinden kaydirilmis bir daire cikarilir (arka plan olmadan,
-        // satir satir cizilir)
-        let (ox, oy, orad) = (c.x + r * 0.45, c.y - r * 0.25, r * 0.85);
-        let crescent = |rad: f32, color: Color| {
-            let mut yy = c.y - rad;
-            while yy < c.y + rad {
-                let dy = yy + 0.5 - c.y;
-                let half = (rad * rad - dy * dy).max(0.0).sqrt();
-                let (a, b) = (c.x - half, c.x + half);
-                let ody = yy + 0.5 - oy;
-                if ody.abs() < orad {
-                    let oh = (orad * orad - ody * ody).sqrt();
-                    let (oa, ob) = (ox - oh, ox + oh);
-                    if oa > a {
-                        draw_rectangle(a, yy, (oa.min(b) - a).max(0.0), 1.0, color);
-                    }
-                    if ob < b {
-                        draw_rectangle(ob.max(a), yy, (b - ob.max(a)).max(0.0), 1.0, color);
-                    }
-                } else {
-                    draw_rectangle(a, yy, b - a, 1.0, color);
-                }
-                yy += 1.0;
-            }
-        };
-        crescent(r + 1.5, theme::MAROON);
-        crescent(r, Color::new(0.95, 0.94, 0.82, 1.0));
+/// Gostergenin yerlesimi. Olculer 900 piksel yuksek ekrana gore verilir,
+/// ekranla birlikte buyuyup kuculur.
+#[derive(Clone, Copy)]
+struct Layout {
+    k: f32,
+    x0: f32,
+    /// Yuvalarin ustu ve boyu
+    y: f32,
+    slot: f32,
+    gap: f32,
+    /// Gruplar (alet / blok / diger) arasindaki bosluk
+    group_gap: f32,
+}
+
+impl Layout {
+    fn new(w: f32, h: f32) -> Self {
+        // Dar pencerede yuvalar ekrana sigar
+        let k = (h / 900.0).min(w / 1150.0).max(0.4);
+        let px = |v: f32| (v * k).round();
+        let (slot, gap, group_gap) = (px(72.0), px(8.0), px(36.0));
+        let total = HOTBAR_SLOTS as f32 * slot + (HOTBAR_SLOTS - 3) as f32 * gap + 2.0 * group_gap;
+        Layout { k, x0: ((w - total) / 2.0).round(), y: (h - slot - px(24.0)).round(), slot, gap, group_gap }
+    }
+
+    fn screen() -> Self {
+        Self::new(screen_width(), screen_height())
+    }
+
+    fn slot_x(&self, slot: usize) -> f32 {
+        let g = group_of(slot);
+        self.x0 + slot as f32 * self.slot + (slot - g) as f32 * self.gap + g as f32 * self.group_gap
+    }
+
+    /// Yuva grubunun sol ve sag kenari
+    fn group_edges(&self, group: usize) -> (f32, f32) {
+        let (a, b) = HOTBAR_GROUPS[group];
+        (self.slot_x(a), self.slot_x(b - 1) + self.slot)
+    }
+
+    fn icon(&self) -> f32 {
+        (64.0 * self.k).round()
+    }
+
+    /// Ust bilginin ustu
+    fn top(&self) -> f32 {
+        (38.0 * self.k).round()
     }
 }
 
-/// Ekranin ustunde (arka plansiz): biyom adi ve Safak Saati
-/// "Gun 3  07:30  Gunduz"
+/// Ust bilginin alt kenari
+pub fn top_hud_bottom() -> f32 {
+    let l = Layout::screen();
+    l.top() + l.icon()
+}
+
+/// Ekranin ustunde (arka plansiz): biyom adi, gun ve saat
 pub fn draw_top_hud(biome: &str, hour: f32, day: u32) {
-    let clock = format!("Gün {}  {}", day, crate::daytime::clock_text(hour));
-    let phase = crate::daytime::phase_name(hour);
-    let icon = 26.0;
-    let fs = 22.0;
-    let small = 17.0;
-    let bw = theme::text_width(biome, fs);
-    let cw = theme::text_width(&clock, fs);
-    let pw = theme::text_width(phase, small);
-    let w1 = icon + 8.0 + bw;
-    let w2 = icon + 8.0 + cw + 10.0 + pw;
-    let gap = 36.0;
-    let x = (screen_width() - (w1 + w2 + gap)) / 2.0;
-    let y = 12.0;
-    let h = 30.0;
-    let x2 = x + w1 + gap;
-    // Once iki simge, sonra yazilar: ust uste binmezler; sekil / font gecisi
-    // (ayri cizim cagrisi) dort yerine iki kez olur
-    draw_globe_icon(x, y + (h - icon) / 2.0, icon);
-    draw_sky_icon(x2, y + (h - icon) / 2.0, icon, crate::daytime::is_day(hour));
-    theme::shadow_text(biome, x + icon + 8.0, y + 22.0, fs, WHITE);
-    theme::shadow_text(&clock, x2 + icon + 8.0, y + 22.0, fs, theme::GOLD);
-    theme::shadow_text(
-        phase,
-        x2 + icon + 8.0 + cw + 10.0,
-        y + 21.0,
-        small,
-        UI_MUTED,
-    );
+    let l = Layout::screen();
+    let clock = format!("Gün {}  ({})", day, crate::daytime::clock_text(hour));
+    let (icon, fs, pad) = (l.icon(), 31.0 * l.k, 13.0 * l.k);
+    let (bw, cw) = (serif::width(biome, fs, Weight::Regular), serif::width(&clock, fs, Weight::Regular));
+    let y = l.top();
+    let x = ((screen_width() - (icon * 2.0 + pad * 2.0 + bw + cw + 44.0 * l.k)) / 2.0).round();
+    let x2 = (x + icon + pad + bw + 44.0 * l.k).round();
+    let sky = Art::Sky(crate::daytime::phase(hour));
+    hud_art::draw(l.slot, icon, [(Art::World, x, y), (sky, x2, y)].into_iter());
+    for (s, at) in [(biome, x), (clock.as_str(), x2)] {
+        serif::draw(s, at + icon + pad, y + icon / 2.0, fs, Weight::Regular, 1.0, 0.8);
+    }
 }
 
 // ---------------------------------------------------------------- hizli erisim cubugu
-const HOTBAR_SLOT: f32 = 48.0;
-const HOTBAR_GAP: f32 = 4.0;
-/// Gruplar (alet / blok / diger) arasindaki bosluk
-pub(super) const HOTBAR_GROUP_GAP: f32 = 16.0;
+/// Yuvalarin tuslari (bkz. app/gameplay.rs HOTBAR_KEYS)
+const KEY_LABELS: [&str; HOTBAR_SLOTS] = ["Z", "X", "C", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"];
 
 pub(super) fn group_of(slot: usize) -> usize {
     HOTBAR_GROUPS
@@ -135,26 +118,7 @@ pub(super) fn group_of(slot: usize) -> usize {
         .unwrap_or(0)
 }
 
-/// Cubugun sol ust kosesi (yuvalarin baslangici)
-fn hotbar_origin() -> (f32, f32) {
-    let total = HOTBAR_SLOTS as f32 * HOTBAR_SLOT
-        + (HOTBAR_SLOTS - 3) as f32 * HOTBAR_GAP
-        + 2.0 * HOTBAR_GROUP_GAP;
-    (
-        (screen_width() - total) / 2.0,
-        screen_height() - HOTBAR_SLOT - 34.0,
-    )
-}
-
-fn hotbar_slot_x(slot: usize) -> f32 {
-    let (x0, _) = hotbar_origin();
-    let g = group_of(slot);
-    let inner = slot - g; // gruplar arasinda HOTBAR_GAP yerine grup boslugu var
-    x0 + slot as f32 * HOTBAR_SLOT + inner as f32 * HOTBAR_GAP + g as f32 * HOTBAR_GROUP_GAP
-}
-
-/// Gruplanmis yuvalar: her grup bordo cerceveli ayri bir kutu.
-/// Envanter ekraninda da ayni cizim kullanilir.
+/// Envanter ekranindaki hizli erisim satiri: her grup bordo cerceveli ayri bir kutu
 pub(super) fn draw_slot_group(
     inventory: &Inventory,
     selected: Option<usize>,
@@ -202,14 +166,7 @@ pub(super) fn draw_slot_group(
     );
     // Yuva numaralari en ustte (hepsi tek font cizimi)
     for (i, &(x, y, _)) in slots.iter().enumerate() {
-        // Tuslarla ayni: ilk uc yuva Z X C, sonrakiler 1..9, son yuva 0
-        let n = match i {
-            0 => "Z".to_string(),
-            1 => "X".to_string(),
-            2 => "C".to_string(),
-            _ => ((i - 2) % 10).to_string(),
-        };
-        theme::text(&n, x + 4.0, y + 13.0, 14.0, Color::new(1.0, 1.0, 1.0, 0.55));
+        theme::text(KEY_LABELS[i], x + 4.0, y + 13.0, 14.0, Color::new(1.0, 1.0, 1.0, 0.55));
     }
 }
 
@@ -244,10 +201,10 @@ pub(super) fn draw_slots_layered(
 /// Mikrofon acikken hizli erisim cubugunun sagindaki simge. `speaking`:
 /// su an ses gidiyor (parlak); degilse soluk.
 pub fn draw_mic_indicator(speaking: bool) {
-    let (_, y) = hotbar_origin();
+    let l = Layout::screen();
     let s = 34.0;
-    let x = hotbar_slot_x(HOTBAR_SLOTS - 1) + HOTBAR_SLOT + 18.0;
-    let y = y + (HOTBAR_SLOT - s) / 2.0;
+    let x = l.slot_x(HOTBAR_SLOTS - 1) + l.slot + 18.0;
+    let y = l.y + (l.slot - s) / 2.0;
     let color = if speaking {
         Color::new(0.45, 0.95, 0.45, 1.0)
     } else {
@@ -256,33 +213,43 @@ pub fn draw_mic_indicator(speaking: bool) {
     draw_mic_icon(x, y, s, color);
 }
 
-pub fn draw_hotbar(inventory: &Inventory, selected: usize, name_timer: f32) {
-    let (_, y) = hotbar_origin();
-    draw_slot_group(
-        inventory,
-        Some(selected),
-        hotbar_slot_x,
-        y,
-        HOTBAR_SLOT,
-        None,
+/// Hizli erisim cubugu: ayri ayri, saydam yuvalar. Tus yuvanin icinde altta,
+/// adet sag ustte. Katman katman cizilir (bkz. draw_slots_layered).
+pub fn draw_hotbar(inventory: &Inventory, atlas: &BlockAtlas, selected: usize, name_timer: f32) {
+    let l = Layout::screen();
+    let (k, y) = (l.k, l.y);
+    hud_art::draw(
+        l.slot,
+        l.icon(),
+        (0..HOTBAR_SLOTS).map(|i| (if i == selected { Art::SelectedSlot } else { Art::Slot }, l.slot_x(i), y)),
     );
-    // Secilen esyanin ismi, cubugun ustunde belirir ve sonra kaybolur
-    if name_timer > 0.0 {
-        if let Some(id) = inventory.selected_block(selected) {
-            let a = name_timer.min(1.0);
-            let label = block_name(id);
-            let tx = screen_width() / 2.0 - theme::text_width(label, 26.0) / 2.0;
-            // Blok grubunun ustundeki can cubugunun da ustunde kalir
-            let ty = y - 48.0;
-            theme::text(
-                label,
-                tx + 2.0,
-                ty + 2.0,
-                26.0,
-                Color::new(0.24, 0.08, 0.07, a),
-            );
-            theme::text(label, tx, ty, 26.0, Color::new(1.0, 1.0, 1.0, a));
-        }
+    let items = || (0..HOTBAR_SLOTS).filter_map(|i| Some((inventory.slots[i]?, l.slot_x(i))));
+    let icon = (38.0 * k).round();
+    let (dx, dy) = (((l.slot - icon) / 2.0).round(), (6.0 * k).round());
+    draw_cube_icons(atlas, icon, items().filter(|(s, _)| is_cube_icon(s.id)).map(|(s, x)| (s.id, x + dx, y + dy)));
+    for (s, x) in items().filter(|(s, _)| !is_cube_icon(s.id)) {
+        // draw_item_glyph kutunun kenarinda pay birakir
+        let grow = icon * GLYPH_PAD / (1.0 - 2.0 * GLYPH_PAD);
+        draw_item_glyph(s.id, x + dx - grow, y + dy - grow, icon + 2.0 * grow);
+    }
+    for (s, x) in items() {
+        draw_durability(s, x + dx, y + dy + icon + 1.0, icon, (4.0 * k).max(2.0));
+    }
+    for (i, key) in KEY_LABELS.iter().enumerate() {
+        let px = 20.0 * k;
+        let x = l.slot_x(i) + (l.slot - serif::width(key, px, Weight::Regular)) / 2.0;
+        serif::draw(key, x, y + l.slot - 17.0 * k, px, Weight::Regular, if i == selected { 1.0 } else { 0.87 }, 1.0);
+    }
+    for (s, x) in items().filter(|(s, _)| s.count > 1) {
+        let (count, px) = (s.count.to_string(), 21.0 * k);
+        let x = x + l.slot - 7.0 * k - serif::width(&count, px, Weight::Bold);
+        serif::draw(&count, x, y + 15.0 * k, px, Weight::Bold, 1.0, 1.0);
+    }
+    // Secilen esyanin ismi, can cubugunun ustunde belirir ve sonra kaybolur
+    if let Some(id) = inventory.selected_block(selected).filter(|_| name_timer > 0.0) {
+        let (label, px) = (block_name(id), 28.0 * k);
+        let x = (screen_width() - serif::width(label, px, Weight::Regular)) / 2.0;
+        serif::draw(label, x, y - 10.0 - HEALTH_BAR_H - 18.0 * k, px, Weight::Regular, name_timer.min(1.0), 1.0);
     }
 }
 
@@ -329,10 +296,8 @@ pub(super) fn draw_health_box(x: f32, y: f32, w: f32, h: f32, hp: i32, flash: bo
 
 /// Can cubugu: orta (blok) grubunun ustunde, onunla ayni genislikte.
 pub fn draw_health_bar(hp: i32, flash: f32) {
-    let (_, hotbar_y) = hotbar_origin();
-    let (a, b) = HOTBAR_GROUPS[1];
-    let gx0 = hotbar_slot_x(a) - 4.0;
-    let gx1 = hotbar_slot_x(b - 1) + HOTBAR_SLOT + 4.0;
+    let l = Layout::screen();
+    let (hotbar_y, (gx0, gx1)) = (l.y, l.group_edges(1));
     let blink = flash > 0.0 && ((flash * 20.0) as i32) % 2 == 0;
     // Can azalinca cubuk hafifce titrer
     let shake = if hp <= crate::survival::HEALTH_STEP { ((get_time() * 30.0).sin() * 1.5) as f32 } else { 0.0 };
@@ -345,11 +310,9 @@ pub const HUNGER_ICONS: i32 = MAX_FOOD / 2;
 /// Tokluk satirinin yerlesimi: can cubuguyla ayni yukseklikte, sag grubun
 /// (HOTBAR_GROUPS[2]) ustunde ve ortasinda
 fn hunger_row_layout() -> (f32, f32, f32, f32) {
-    let (_, hotbar_y) = hotbar_origin();
-    let (a, b) = HOTBAR_GROUPS[2];
-    let gx0 = hotbar_slot_x(a);
-    let gx1 = hotbar_slot_x(b - 1) + HOTBAR_SLOT;
-    icon_row_layout(gx0, gx1, hotbar_y - 4.0, HUNGER_ICONS)
+    let l = Layout::screen();
+    let (gx0, gx1) = l.group_edges(2);
+    icon_row_layout(gx0, gx1, l.y - 4.0, HUNGER_ICONS)
 }
 
 /// `i`. simgenin dolulugu: 0 bos, 1 yarim, 2 dolu
@@ -531,13 +494,23 @@ mod tests {
 
     #[test]
     fn hunger_row_fits_over_right_group() {
-        let (a, b) = HOTBAR_GROUPS[2];
-        let sx = |s: usize| s as f32 * (HOTBAR_SLOT + HOTBAR_GAP);
-        let (rx0, rx1) = (sx(a), sx(b - 1) + HOTBAR_SLOT);
+        let l = Layout::new(1280.0, 720.0);
+        let (rx0, rx1) = l.group_edges(2);
         let (fx, fy, fb, fstep) = icon_row_layout(rx0, rx1, 600.0, HUNGER_ICONS);
         assert!(fy + fb <= 600.0);
         assert!(fx >= rx0 - 1.0 && fx + fstep * (HUNGER_ICONS - 1) as f32 + fb <= rx1 + 1.0);
         assert!(fstep >= fb * 0.9, "simgeler ust uste binmez");
+    }
+
+    #[test]
+    fn hotbar_fits_every_window() {
+        for (w, h) in [(800.0, 600.0), (1024.0, 768.0), (1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3440.0, 1440.0)] {
+            let l = Layout::new(w, h);
+            let last = l.group_edges(2).1;
+            assert!(l.x0 >= 0.0 && last <= w && l.y + l.slot < h, "{w}x{h}");
+            assert!((l.x0 - (w - last)).abs() <= 1.0, "{w}x{h} ortali");
+            assert!((1..HOTBAR_SLOTS).all(|i| l.slot_x(i) - l.slot_x(i - 1) > l.slot), "{w}x{h}");
+        }
     }
 
     #[test]

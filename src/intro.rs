@@ -1,6 +1,7 @@
 //! Yeni dunyanin acilisi: karanlikta soldan saga beliren yazilar, sonra
 //! oyuncunun yerde uyanmasi (goz kapaklari, dogrulup ayaga kalkma).
 use macroquad::models::{draw_mesh, Mesh, Vertex};
+use crate::ui::{with_font, Weight};
 use macroquad::prelude::*;
 use std::cell::RefCell;
 
@@ -231,7 +232,7 @@ impl Intro {
         // Uyanirkenki goz kapagi siyah: renk oraya kayar
         let bg = Color::new(BACKGROUND.r * (1.0 - gone), BACKGROUND.g * (1.0 - gone), BACKGROUND.b * (1.0 - gone), 1.0);
         draw_rectangle(0.0, 0.0, w, h, bg);
-        with_font(|font| {
+        with_font(Weight::Regular, |font| {
             let width = |l: &Line, px: u16| l.spans.iter().map(|(s, _)| measure_text(s, font, px, 1.0).width).sum::<f32>();
             let widest = |px: u16| self.lines.iter().map(|l| width(l, px)).fold(1.0, f32::max);
             let mut px = (h * 0.062).max(12.0);
@@ -327,7 +328,6 @@ void main() {
 
 thread_local! {
     static MATERIAL: RefCell<Option<Option<Material>>> = const { RefCell::new(None) };
-    static FONT: RefCell<Option<Option<Font>>> = const { RefCell::new(None) };
 }
 
 fn material() -> Option<Material> {
@@ -355,21 +355,6 @@ fn material() -> Option<Material> {
             })
             .clone()
     })
-}
-
-/// Tirnakli kitap yazisi: Windows'un kendi fontu, yoksa oyunun fontu
-fn with_font(f: impl FnOnce(Option<&Font>)) {
-    FONT.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        let font = slot.get_or_insert_with(|| {
-            let dir = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_default()).join("Fonts");
-            let system = ["times.ttf", "georgia.ttf"].iter().find_map(|n| load_ttf_font_from_bytes(&std::fs::read(dir.join(n)).ok()?).ok());
-            let mut font = system.or_else(|| load_ttf_font_from_bytes(crate::theme::UI_FONT_TTF).ok())?;
-            font.set_filter(FilterMode::Linear);
-            Some(font)
-        });
-        f(font.as_ref());
-    });
 }
 
 #[cfg(test)]

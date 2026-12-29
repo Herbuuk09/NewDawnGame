@@ -6,6 +6,8 @@ use crate::{
     BED, CHEST, COAL, COAL_BLOCK, COAL_ORE, COBBLESTONE, COOKED_BEEF, COOKED_MUTTON, CRAFTING_TABLE, DOOR, FURNACE, GLASS, IRON_INGOT,
     IRON_ORE, RAW_BEEF, RAW_MUTTON, SEEDS, STICK, TORCH, WHEAT, WOODEN_AXE, WOODEN_PICKAXE, WOODEN_SHOVEL,
 };
+use crate::render::BlockAtlas;
+use macroquad::models::{draw_mesh, Mesh, Vertex};
 use macroquad::prelude::*;
 
 /// Kucuk piksel dunya simgesi
@@ -138,10 +140,13 @@ pub fn item_icon_name(id: u8) -> Option<String> {
         .map(|k| k.replace(':', "__").to_ascii_lowercase())
 }
 
+/// Simgenin kutu kenarina biraktigi pay (boyun orani)
+pub const GLYPH_PAD: f32 = 0.18;
+
 /// Esya / blok simgesi (sayi olmadan). Paket items/<ad>.png veriyorsa o
 /// cizilir; yoksa (ya da mod esyasinin dokusu yoksa) kodla cizilen glif.
 pub fn draw_item_glyph(id: u8, x: f32, y: f32, size: f32) {
-    let pad = size * 0.18;
+    let pad = size * GLYPH_PAD;
     let (bx, by, bs) = (x + pad, y + pad, size - pad * 2.0);
     if let Some(p) = item_icon_name(id).and_then(|n| theme::skin_item(&n)) {
         theme::draw_part(&p, bx, by, bs, bs, WHITE);
@@ -421,19 +426,55 @@ pub fn draw_stack_icon(stack: Option<Stack>, x: f32, y: f32, size: f32) {
     draw_stack_count(stack, x, y, size);
 }
 
+/// Asinmis aletin dayaniklilik cubugu (yesilden kirmiziya)
+pub fn draw_durability(s: Stack, x: f32, y: f32, w: f32, h: f32) {
+    if let Some(left) = s.durability_left() {
+        draw_rectangle(x, y, w, h, Color::new(0.0, 0.0, 0.0, 0.85));
+        let c = Color::new((1.0 - left) * 1.6, left * 1.2, 0.1, 1.0);
+        draw_rectangle(x, y, (w * left).max(1.0), h * 0.6, c);
+    }
+}
+
+/// Kup olarak gorunen blok mu (kapi, yatak ve bitkiler duz simgedir)
+pub fn is_cube_icon(id: u8) -> bool {
+    use crate::blocks::{SHORT_GRASS, TALL_GRASS};
+    let flat = matches!(id, DOOR | BED | TORCH | SHORT_GRASS | TALL_GRASS) || crate::survival::is_tool_or_item(id);
+    !flat && crate::render::atlas_slot((id, 0)).is_some()
+}
+
+/// Blok simgeleri: ust ve iki yan yuzu gorunen kupler, hepsi tek cizimde.
+/// (blok, sol ust kose), `size`: kutunun boyu
+pub fn draw_cube_icons(atlas: &BlockAtlas, size: f32, blocks: impl Iterator<Item = (u8, f32, f32)>) {
+    let mut mesh = Mesh { vertices: Vec::new(), indices: Vec::new(), texture: Some(atlas.texture.clone()) };
+    for (id, x, y) in blocks {
+        let at = |u: f32, v: f32| vec3(x + size * u, y + size * v, 0.0);
+        // Yuz, isik, koseler: sol ust, sag ust, sag alt, sol alt
+        let faces = [
+            (0, 1.0, [at(0.5, 0.02), at(0.96, 0.25), at(0.5, 0.48), at(0.04, 0.25)]),
+            (4, 0.8, [at(0.04, 0.25), at(0.5, 0.48), at(0.5, 0.98), at(0.04, 0.75)]),
+            (2, 0.6, [at(0.5, 0.48), at(0.96, 0.25), at(0.96, 0.75), at(0.5, 0.98)]),
+        ];
+        for (face, light, corners) in faces {
+            let r = atlas.face_rect((id, face));
+            let uv = [(r.x, r.y), (r.x + r.w, r.y), (r.x + r.w, r.y + r.h), (r.x, r.y + r.h)];
+            let base = mesh.vertices.len() as u16;
+            for (p, (u, v)) in corners.into_iter().zip(uv) {
+                mesh.vertices.push(Vertex::new2(p, vec2(u, v), Color::new(light, light, light, 1.0)));
+            }
+            mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
+        }
+    }
+    if !mesh.indices.is_empty() {
+        draw_mesh(&mesh);
+    }
+}
+
 /// Yuvadaki yiginin adedi (1'den fazlaysa; simgenin sag altinda)
 pub fn draw_stack_count(stack: Option<Stack>, x: f32, y: f32, size: f32) {
     let Some(s) = stack else {
         return;
     };
-    // Asinmis alet: altta dayaniklilik cubugu (yesilden kirmiziya)
-    if let Some(left) = s.durability_left() {
-        let (bx, bw, bh) = (x + size * 0.16, size * 0.68, (size * 0.07).max(2.0));
-        let by = y + size - size * 0.16;
-        draw_rectangle(bx, by, bw, bh, Color::new(0.0, 0.0, 0.0, 0.85));
-        let c = Color::new((1.0 - left) * 1.6, left * 1.2, 0.1, 1.0);
-        draw_rectangle(bx, by, (bw * left).max(1.0), bh * 0.6, c);
-    }
+    draw_durability(s, x + size * 0.16, y + size - size * 0.16, size * 0.68, (size * 0.07).max(2.0));
     if s.count > 1 {
         let count = s.count.to_string();
         let fs = (size * 0.42).max(14.0);

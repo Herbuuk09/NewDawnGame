@@ -209,6 +209,14 @@ impl BlockAtlas {
         vec4(0.5 / self.tile_px.max(1) as f32, 1.0 / self.grid.max(1) as f32, scale, offset)
     }
 
+    /// Blok yuzunun atlastaki yeri (0..1 doku koordinati), kenar payi dusulmus
+    pub fn face_rect(&self, key: (u8, u8)) -> Rect {
+        let (inset, [col, row]) = (self.shader_inset(), atlas_cell(key));
+        let at = |c: u8| (c as f32 + inset.w + inset.x * inset.z) * inset.y;
+        let size = (1.0 - 2.0 * inset.x) * inset.z * inset.y;
+        Rect::new(at(col), at(row), size, size)
+    }
+
     /// Bloklarin ortalama rengi (ustu agir basar); blok numarasina gore
     pub fn block_colors(&self) -> Vec<[u8; 3]> {
         let tiles = extract_tiles(&self.texture.get_texture_data(), self.grid, self.tile_px, self.padded);
