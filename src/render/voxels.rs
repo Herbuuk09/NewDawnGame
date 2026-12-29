@@ -32,6 +32,13 @@ bool vox_inside(vec3 cell) {
     return cell.x >= Vox.x && cell.z >= Vox.y && cell.x < Vox.x + 128.0 && cell.z < Vox.y + 128.0
         && cell.y >= 0.0 && cell.y < 128.0;
 }
+// Hacim oyuncuyla 16 blokluk adimlarla kayar: kenari gorunmesin diye etkiler
+// kameradan `from`..`to` blok arasinda soner. 1 = yakin, 0 = hacim kullanilmaz.
+// Hacmin kenari her yonde en az 56 blok uzakta.
+float vox_near(vec3 p, vec3 eye, float from, float to) {
+    vec2 d = abs(p.xz - eye.xz);
+    return 1.0 - smoothstep(from, to, max(d.x, d.y));
+}
 highp vec2 vox_uv(vec3 cell, float level) {
     highp vec3 c = vec3(mod(cell.x + Vox.z, 128.0), cell.y, mod(cell.z + Vox.w, 128.0));
     highp vec2 chunk = floor(c.xz / 16.0);
@@ -67,6 +74,8 @@ pub struct VoxelVolume {
     world: u32,
     atlas: Option<miniquad::TextureId>,
     colors: Vec<[u8; 3]>,
+    /// Bos chunk'in iki dortgeni (acik gokyuzu)
+    open: (Vec<u8>, Vec<u8>),
 }
 
 impl VoxelVolume {
@@ -95,9 +104,7 @@ impl VoxelVolume {
             };
             (make(), make())
         });
-        // Pencere kamerayi ortalar: her yonde en az 56 blok
-        let first = |v: f32| ((v / 16.0).round() as i32) - SPAN / 2;
-        let (fx, fz) = (first(camera.x), first(camera.z));
+        let (fx, fz) = (first_chunk(camera.x), first_chunk(camera.z));
         let mut todo: Vec<(i32, i32, (i32, i32))> = Vec::new();
         for z in fz..fz + SPAN {
             for x in fx..fx + SPAN {
@@ -113,14 +120,25 @@ impl VoxelVolume {
             }
         }
         todo.sort_unstable();
-        // Ilk acilista hepsi bos: dunya bir kac karede dolar
+        let upload = |key: (i32, i32), c: &[u8], l: &[u8]| {
+            let (x, y) = (key.0.rem_euclid(SPAN) * RECT.0 as i32, key.1.rem_euclid(SPAN) * RECT.1 as i32);
+            let ctx = unsafe { get_internal_gl() }.quad_context;
+            ctx.texture_update_part(color, x, y, RECT.0 as i32, RECT.1 as i32, c);
+            ctx.texture_update_part(light, x, y, RECT.0 as i32, RECT.1 as i32, l);
+        };
+        // Sirasi gelmeyen yerde 128 blok otedeki chunk duruyor: okunursa siyah ve
+        // kirmizi lekeler cikar. Kendi chunk'i gelene dek bos sayilir.
+        if self.open.0.is_empty() {
+            self.open = pack(world, (0, 0), None, &self.colors);
+        }
+        for &(_, _, key) in todo.iter().skip(PER_FRAME).filter(|t| t.0 == 0) {
+            upload(key, &self.open.0, &self.open.1);
+            self.tiles[slot(key.0, key.1)] = Some(Tile { key, version: None });
+        }
         for &(_, _, key) in todo.iter().take(PER_FRAME) {
             let chunk = world.chunks.get(&key).filter(|c| usable(c));
             let (c, l) = pack(world, key, chunk, &self.colors);
-            let (x, y) = (key.0.rem_euclid(SPAN) * RECT.0 as i32, key.1.rem_euclid(SPAN) * RECT.1 as i32);
-            let ctx = unsafe { get_internal_gl() }.quad_context;
-            ctx.texture_update_part(color, x, y, RECT.0 as i32, RECT.1 as i32, &c);
-            ctx.texture_update_part(light, x, y, RECT.0 as i32, RECT.1 as i32, &l);
+            upload(key, &c, &l);
             self.tiles[slot(key.0, key.1)] = Some(Tile { key, version: chunk.map(|c| c.version) });
         }
         VoxelFrame {
@@ -143,6 +161,11 @@ impl VoxelVolume {
         }
         self.tiles.clear();
     }
+}
+
+/// Pencere kamerayi ortalar: her yonde en az 56 blok
+fn first_chunk(v: f32) -> i32 {
+    (v / 16.0).round() as i32 - SPAN / 2
 }
 
 fn slot(x: i32, z: i32) -> usize {
@@ -253,6 +276,17 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Shader'daki `vox_near` en cok 52 blokta biter: hacmin kayan kenarina
+    /// ve yeni yuklenen chunk'lara hic ulasmaz
+    #[test]
+    fn window_edge_stays_beyond_the_fade() {
+        for i in -4000..4000 {
+            let v = i as f32 * 0.25;
+            let start = (first_chunk(v) * 16) as f32;
+            assert!(v - start >= 56.0 && start + (SPAN * 16) as f32 - v >= 56.0, "{v}");
         }
     }
 

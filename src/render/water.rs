@@ -1,6 +1,6 @@
 //! Su yuzunun GPU dokulari: akinti (blok basina bir piksel) ve halkalar (blok
 //! basina 4 x 4). Hesap world/water.rs icindedir; burada yalnizca yuklenir.
-//! Chunk shader'i (render.rs) dalgayi, akan cizgileri ve kopugu bunlardan cizer.
+//! Chunk shader'i (render.rs) pikselli dalgayi ve engel kopugunu bunlardan cizer.
 use crate::world::water::FIELD;
 use crate::world::World;
 use macroquad::miniquad;

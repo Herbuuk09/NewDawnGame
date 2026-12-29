@@ -19,12 +19,14 @@ mod axe;
 mod body;
 mod cubes;
 mod held;
+mod ragdoll;
 #[cfg(test)]
 mod tests;
 pub use animator::*;
 pub use body::*;
 pub use cubes::*;
 pub use held::*;
+pub use ragdoll::{shrink, Ragdoll};
 
 // ======================= GORUNUM =======================
 /// Karakterin renkleri
@@ -62,6 +64,10 @@ pub struct Pose {
     pub walk_amount: f32,
     /// Kosu durusu 0..1: govde ve kafa one egilir
     pub run: f32,
+    /// Yuruyus siddeti 0..1 (kosarken 0): agirlik her adimda basan ayaga gecer
+    pub tread: f32,
+    /// Hizlanirken gidilen yone, dururken tersine egilme (x: sola, y: ileri; -1..1)
+    pub push: Vec2,
     /// Sag kol vurusu (0..1, 0 = vurmuyor)
     pub swing: f32,
     /// Baltayi iki elle tutma (0..1): vurus yandan savrulur

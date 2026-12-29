@@ -27,6 +27,20 @@ pub(super) fn head_rotation(pose: &Pose, lean: f32) -> Mat4 {
         * Mat4::from_rotation_x(-pose.head_pitch.clamp(-1.3, 1.3))
 }
 
+/// Asagi / yukari bakarken govdenin payi (one egilme, radyan): kafa tek basina
+/// donup boyundan kopmasin, gogus de biraz egilsin
+pub(super) fn chest_bow(pose: &Pose) -> f32 {
+    let down = -pose.head_pitch;
+    let most = if pose.crouch { 0.24 } else { 0.42 };
+    if down > 0.0 { most * smooth((down / 1.4).min(1.0)) } else { (down * 0.16).max(-0.2) }
+}
+
+/// Yururken kalcanin kaymasi (x: sola, y: yukari): agirlik basan ayagin ustune gecer
+fn hip_shift(pose: &Pose) -> Vec3 {
+    let (side, high) = animator::weight(pose.walk_phase);
+    vec3(side * 0.055, high * 0.032, 0.0) * pose.tread
+}
+
 /// Eldeki esyanin tutulus bicimi
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Grip {
@@ -83,11 +97,17 @@ pub(super) fn player_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
     let ground = 1.0 - air;
     // Hizlandikca govde hafif one egilir
     let run_lean = pose.run * (1.0 - crouch);
-    let lean = 0.45 * crouch + 0.07 * (amount - 0.6).max(0.0) + 0.20 * run_lean + 0.16 * pose.jump.z * air;
+    let bow = chest_bow(pose);
+    let lean = 0.45 * crouch + 0.07 * (amount - 0.6).max(0.0) + 0.20 * run_lean + 0.16 * pose.jump.z * air + 0.16 * pose.push.y + bow;
+    // Omuzlar da agirligi tasiyan yana yatar; bas dik kalir
+    let (side, high) = animator::weight(pose.walk_phase);
+    let lean = lean - high * 0.018 * pose.tread;
+    let roll = -side * 0.045 * pose.tread - 0.12 * pose.push.x;
     let (sin, cos) = pose.walk_phase.sin_cos();
     let swing = sin * 0.75 * amount;
     // Her adimda govde hafifce yukari kalkar, omuzlar adima karsi doner
-    let bounce = if pose.feet.is_some() { pose.hips } else { (sin * cos * 2.0).abs() * 0.03 * amount.min(1.0) };
+    let shift = hip_shift(pose);
+    let bounce = if pose.feet.is_some() { pose.hips + shift.y } else { (sin * cos * 2.0).abs() * 0.03 * amount.min(1.0) };
     let hit = (pose.swing * PI).sin().max(0.0);
     let twist = sin * 0.10 * amount + hit * 0.22 * (1.0 - pose.axe) + axe::twist(pose.swing) * pose.axe;
     let breath = (pose.time * 1.7).sin() * (1.0 - amount.min(1.0));
@@ -109,7 +129,10 @@ pub(super) fn player_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
         Some(Grip::Block) => (0.25, 0.95, 0.25),
         Some(Grip::Food | Grip::Small) => (0.15, 0.95, 0.35),
     };
-    let run = 0.45 * amount;
+    // Yururken kollar rahat sarkar, dirsek yalnizca kosarken bukulur
+    let run = (0.45 - 0.27 * pose.tread) * amount;
+    let elbow = 0.3 * (1.0 - 0.4 * pose.tread) * amount;
+    let arm = 0.9 - 0.3 * pose.tread;
     // Havada: cikarken kollar yukari savrulur, dususte yana acilir; gidilen
     // yonde karsi kol karsi bacakla onde, yana ziplarken ikisi de geride kalir
     let (going, up) = (pose.jump, pose.jump.y);
@@ -121,24 +144,25 @@ pub(super) fn player_part_pose(name: &str, pose: &Pose) -> Option<Mat4> {
         "shin_left" => Some(knee(1.0)),
         "shin_right" => Some(knee(-1.0)),
         "body" => Some(
-            Mat4::from_translation(vec3(0.0, -crouch_drop + bounce + breath * 0.004, 0.0)) * torso_lean(lean) * Mat4::from_rotation_y(twist),
+            Mat4::from_translation(vec3(shift.x, -crouch_drop + bounce + breath * 0.004, -0.05 * crouch)) * Mat4::from_rotation_z(roll) * torso_lean(lean) * Mat4::from_rotation_y(twist),
         ),
-        // Kollar karsi bacakla birlikte sallanir, hafif yana acik
-        "arm_left" => Some(Mat4::from_rotation_x(swing * 0.9 + throw(1.0)) * Mat4::from_rotation_z(0.06 + breath * 0.015 + spread(1.0))),
-        "forearm_left" => Some(Mat4::from_rotation_x(-(0.14 + run + breath * 0.03 + (-sin).max(0.0) * 0.3 * amount + 0.3 * air))),
+        // Kollar karsi bacakla birlikte sallanir, hafif yana acik; gogus
+        // egilince asagi sarkmayi surdurur
+        "arm_left" => Some(Mat4::from_rotation_x(swing * arm + throw(1.0) - bow * 0.8) * Mat4::from_rotation_z(0.06 + breath * 0.015 + spread(1.0))),
+        "forearm_left" => Some(Mat4::from_rotation_x(-(0.14 + run + breath * 0.03 + (-sin).max(0.0) * elbow + 0.3 * air))),
         "arm_right" => {
             let up = if pose.held.map(grip_of) == Some(Grip::Food) { hit * 0.55 } else { chop(pose.swing).0 };
             let hold = if pose.held.is_some() { 0.45 } else { 1.0 };
             let z = -0.06 - breath * 0.015 + spread(-1.0) * hold - hit * 0.2;
-            Some(Mat4::from_rotation_x(-swing * 0.9 * sway - raise - up + throw(-1.0) * hold) * Mat4::from_rotation_z(z))
+            Some(Mat4::from_rotation_x(-swing * arm * sway - raise - up + throw(-1.0) * hold - bow * 0.8) * Mat4::from_rotation_z(z))
         }
         "forearm_right" => {
             let extra = if pose.held.map(grip_of) == Some(Grip::Food) { hit * 1.15 } else { chop(pose.swing).1 };
-            let walk = (run + sin.max(0.0) * 0.3 * amount + 0.3 * air) * if pose.held.is_some() { 0.25 } else { 1.0 };
+            let walk = (run + sin.max(0.0) * elbow + 0.3 * air) * if pose.held.is_some() { 0.25 } else { 1.0 };
             Some(Mat4::from_rotation_x(-(bend + walk + breath * 0.03 + extra).clamp(0.0, 2.2)))
         }
         // Kafa govdenin donusunu izlemez, bakis yonunde kalir
-        "head" => Some(Mat4::from_rotation_y(-twist) * head_rotation(pose, lean - 0.12 * run_lean)),
+        "head" => Some(Mat4::from_rotation_y(-twist) * Mat4::from_rotation_z(-roll * 0.8) * head_rotation(pose, lean - 0.12 * run_lean)),
         _ => None,
     }
 }
@@ -277,9 +301,9 @@ pub(super) fn planted_leg(def: &ModelDef, i: usize, pose: &Pose) -> Option<(Mat4
     let names = [("leg_left", "shin_left"), ("leg_right", "shin_right")][i];
     let (hip, shin) = (def.parts[def.part(names.0)?].pivot, def.parts[def.part(names.1)?].pivot);
     let crouch = if pose.crouch { 1.0 } else { 0.0 };
-    let shift = vec3(0.0, pose.hips - 0.18 * crouch, -0.05 * crouch);
+    let shift = vec3(0.0, pose.hips - 0.18 * crouch, -0.05 * crouch) + hip_shift(pose);
     let len = hip.y;
-    let (x, z) = (foot.x, foot.z - shift.z);
+    let (x, z) = (foot.x - shift.x, foot.z - shift.z);
     // Bacak yetismezse ayak yana kaymaz, topuk kalkar
     let high = (len * len - x * x - z * z).max(0.25 * len * len).sqrt() * 0.9999;
     let down = (len + shift.y - foot.y).clamp(0.3 * len, high);
@@ -373,18 +397,22 @@ pub fn draw_character(feet: Vec3, pose: &Pose, look: &Look, brightness: f32) -> 
 
 /// Olen oyuncunun cesedi: yuzustu serilir; iskelete donunce ayni yerde, ayni
 /// yone ayni durusla kemikler (skeleton.bbmodel) kalir. `fallen`: 0 ayakta, 1 yatiyor.
-/// `crumble`: kemiklerin tozlasmasi (0 saglam, 1 yok).
-pub fn draw_corpse(pos: Vec3, yaw: f32, fallen: f32, skeleton: bool, crumble: f32, look: &Look) {
+/// `crumble`: kemiklerin tozlasmasi (0 saglam, 1 yok). `doll` varsa durus ondan gelir.
+pub fn draw_corpse(pos: Vec3, yaw: f32, fallen: f32, skeleton: bool, crumble: f32, look: &Look, doll: Option<&Ragdoll>) {
     let pose = Pose { body_yaw: yaw, lying: fallen.max(0.001), ..Default::default() };
-    if !skeleton {
-        draw_character(pos, &pose, look, 1.0);
-        return;
-    }
     let reg = models::registry();
-    let Some(i) = models::index_in(&reg, models::SKELETON_NAME) else {
+    let Some(i) = models::index_in(&reg, if skeleton { models::SKELETON_NAME } else { models::PLAYER_NAME }) else {
         return;
     };
     let def = &reg[i as usize];
+    let mut batch = CubeBatch::new();
+    if !skeleton {
+        let mats = doll.map_or_else(|| player_mats(def, pos, &pose), |d| d.mats(def));
+        let mats: Vec<Option<Mat4>> = mats.into_iter().map(Some).collect();
+        models::add_parts(&mut batch, i, &mats, 0.0, 1.0, player_texture(def, look, true).as_ref());
+        batch.flush();
+        return;
+    }
     // Kemikler etten ince: kafatasi yere gomulmesin diye biraz yuksekte
     let root = body_root(pos + vec3(0.0, 0.06 - 0.10 * crumble, 0.0), &pose) * def.anchor();
     // Tozlasirken kemikler farkli anlarda ufalanir
@@ -392,10 +420,11 @@ pub fn draw_corpse(pos: Vec3, yaw: f32, fallen: f32, skeleton: bool, crumble: f3
         let turn = n.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 100;
         1.0 - smooth(((crumble - turn as f32 * 0.004) / 0.6).clamp(0.0, 1.0))
     };
-    let mut batch = CubeBatch::new();
-    models::add_model_posed(&mut batch, i, &root, |n| {
-        let m = lying_part_pose(n, pose.lying);
-        if crumble > 0.0 { Some(m.unwrap_or_default() * Mat4::from_scale(Vec3::splat(left(n).max(0.01)))) } else { m }
-    }, 0.0, 1.0, None);
+    let mats = match doll {
+        Some(d) => d.mats(def),
+        None => models::pose_parts(def, &root, |n| lying_part_pose(n, pose.lying)),
+    };
+    let mats: Vec<Option<Mat4>> = mats.into_iter().enumerate().map(|(k, m)| Some(m * shrink(def, k, left(&def.parts[k].name)))).collect();
+    models::add_parts(&mut batch, i, &mats, 0.0, 1.0, None);
     batch.flush();
 }

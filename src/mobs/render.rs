@@ -2,7 +2,8 @@
 //! `models/sheep.bbmodel`, ozel canlilar), hepsi tek biriktiriciyle (doku
 //! basina bir cizim). Model uzayi: orijin ayak ortasi, +Z ileri.
 use super::{models, Mob, MobKind, Mobs, DEATH_TIME, HURT_TIME};
-use crate::character::CubeBatch;
+use crate::character::{shrink, CubeBatch, Ragdoll};
+use crate::world::World;
 use crate::render::Frustum;
 use macroquad::prelude::*;
 use std::f32::consts::FRAC_PI_2;
@@ -11,8 +12,41 @@ use std::f32::consts::FRAC_PI_2;
 const SHADOW_RADIUS: f32 = 64.0;
 /// Bundan uzakta kulak ve kuyruk cizilmez (blok)
 const DETAIL_RADIUS: f32 = 48.0;
+/// Olen zombinin govdesi yerde bu kadar kalir, sonunda kuculup kaybolur (sn)
+const BODY_SECS: f32 = 8.0;
+const BODY_FADE: f32 = 0.7;
+/// Ayni anda en fazla govde
+const MAX_BODIES: usize = 12;
+
+/// Olen zombinin yigilan govdesi
+pub(super) struct Body {
+    doll: Ragdoll,
+    age: f32,
+}
 
 impl Mobs {
+    /// Yeni olen zombiler vurusun yonunde yigilir; eski govdeler kaybolur.
+    /// Her karede bir kez, `tick` ya da `tick_mirror`dan sonra.
+    pub fn tick_bodies(&mut self, world: &World, dt: f32) {
+        for m in self.list.iter_mut().filter(|m| m.kind == MobKind::Zombie && !m.alive() && !m.limp) {
+            let Some(mut doll) = go_limp(m) else { continue };
+            // Vurulmadan (gun dogunca) ya da istemcide yon bilinmez: geriye yigilir
+            let push = if m.knock.length() > 0.5 { m.knock } else { vec3(-m.yaw.cos(), 0.0, -m.yaw.sin()) };
+            let up = Vec3::Y * m.vel.y.clamp(0.0, 2.5);
+            doll.throw(push * 0.4 + up, push * 1.3 + up);
+            m.limp = true;
+            if self.bodies.len() >= MAX_BODIES {
+                self.bodies.remove(0);
+            }
+            self.bodies.push(Body { doll, age: 0.0 });
+        }
+        for b in &mut self.bodies {
+            b.age += dt;
+            b.doll.tick(world, dt);
+        }
+        self.bodies.retain(|b| b.age < BODY_SECS);
+    }
+
     /// Kameraya varlik mesafesinden (active_radius, yatay) yakin ve gorus
     /// alanindaki canlilari ciz. `origin`: `view` matrisinin koku.
     /// `tint`: konumdaki isik rengi (bkz. app/sky.rs tint_at)
@@ -39,8 +73,44 @@ impl Mobs {
             }
             draw_mob(&mut batch, m, tint.is_some().then_some(camera));
         }
+        self.draw_bodies(&mut batch, camera, radius, &frustum, origin, tint);
         batch.flush();
     }
+
+    fn draw_bodies(&self, batch: &mut CubeBatch, camera: Vec3, radius: f32, frustum: &Frustum, origin: Vec3, tint: Option<&dyn Fn(Vec3) -> Color>) {
+        let reg = models::registry();
+        let Some(index) = models::index_in(&reg, models::ZOMBIE_NAME) else {
+            return;
+        };
+        let def = &reg[index as usize];
+        for b in &self.bodies {
+            let at = b.doll.ground_center();
+            let reach = Vec3::splat(1.6);
+            if at.distance(camera) > radius || !frustum.aabb_visible(at - origin - reach, at - origin + reach) {
+                continue;
+            }
+            if let Some(tint) = tint {
+                crate::character::set_light_tint(tint(at + vec3(0.0, 0.6, 0.0)));
+            }
+            let size = ((BODY_SECS - b.age) / BODY_FADE).clamp(0.0, 1.0);
+            let mats: Vec<Option<Mat4>> = b.doll.mats(def).into_iter().enumerate().map(|(i, m)| Some(m * shrink(def, i, size))).collect();
+            let red = (1.0 - b.age / HURT_TIME).clamp(0.0, 1.0);
+            models::add_seen_parts(batch, index, &mats, red, 1.0, None, tint.is_some().then_some(camera));
+        }
+    }
+}
+
+/// Zombinin o anki durusundan gevsek govde
+fn go_limp(m: &Mob) -> Option<Ragdoll> {
+    let reg = models::registry();
+    let def = &reg[models::index_in(&reg, models::ZOMBIE_NAME)? as usize];
+    let pose = MobPose { phase: m.walk_phase, amount: m.walk_amount, time: idle_clock(m), zombie: true, ..Default::default() };
+    Ragdoll::new(def, &models::pose_parts(def, &(root_matrix(m) * def.anchor()), |n| part_pose(n, &pose)))
+}
+
+/// Bosta hareketlerin saati (sn): her hayvanda kayik
+fn idle_clock(m: &Mob) -> f32 {
+    (get_time() % 3600.0) as f32 + (m.id % 97) as f32 * 1.7
 }
 
 /// Cizilecek hayvanlar: kameraya `radius`tan (yatay) yakin, devrilmesi bitmemis
@@ -48,7 +118,7 @@ pub(super) fn visible(list: &[Mob], camera: Vec3, radius: f32) -> impl Iterator<
     let r2 = radius * radius;
     list.iter().filter(move |m| {
         let (dx, dz) = (m.pos.x - camera.x, m.pos.z - camera.z);
-        dx * dx + dz * dz <= r2 && !m.death_timer.is_some_and(|t| t >= DEATH_TIME)
+        dx * dx + dz * dz <= r2 && !m.limp && !m.death_timer.is_some_and(|t| t >= DEATH_TIME)
     })
 }
 
@@ -143,7 +213,7 @@ pub fn draw_posed(kind: MobKind, pos: Vec3, yaw: f32, phase: f32, amount: f32, g
 
 /// `eye`: kamera; None = golge (butun yuzler)
 fn draw_mob(batch: &mut CubeBatch, m: &Mob, eye: Option<Vec3>) {
-    let time = (get_time() % 3600.0) as f32 + (m.id % 97) as f32 * 1.7;
+    let time = idle_clock(m);
     let phase = m.walk_phase + vec2(m.vel.x, m.vel.z).length() * m.lag * super::ai::STRIDE;
     let mut pose = MobPose { phase, amount: m.walk_amount, time, graze: 0.0, ..Default::default() };
     if m.alive() && m.hurt_flash <= 0.0 {

@@ -17,9 +17,9 @@ pub(super) fn draw_pose_sheet(eye: Vec3, textures: &std::collections::HashMap<(u
         let mut anim = Animator::default();
         for i in 0..frames {
             anim.update(vec3(yaw.cos(), 0.0, yaw.sin()) * (speed * dt * i as f32), true, dt);
-            anim.step_feet(yaw, true, dt);
+            anim.step_feet(yaw, true, dt, 0.0, &|_| None);
         }
-        Pose { walk_phase: anim.phase, walk_amount: anim.amount, run: anim.run, feet: anim.feet(yaw), hips: anim.hips, ..side }
+        Pose { walk_phase: anim.phase, walk_amount: anim.amount, run: anim.run, tread: anim.tread(), feet: anim.feet(yaw), hips: anim.hips(), ..side }
     };
     let chop = |swing: f32| Pose { swing, held: Some(IRON_PICKAXE), ..side };
     let axe = |swing: f32| Pose { swing, axe: 1.0, held: Some(IRON_AXE), ..base };
@@ -65,10 +65,10 @@ pub(super) fn draw_lying_sheet(eye: Vec3, textures: &std::collections::HashMap<(
         }
     }
     let look = Look::local();
-    crate::character::draw_corpse(at(5.0, -1.4, -1.9), PI * 0.5, 1.0, false, 0.0, &look);
-    crate::character::draw_corpse(at(5.0, -1.4, 0.6), PI * 0.5, 0.4, false, 0.0, &look);
-    crate::character::draw_corpse(at(5.0, -1.4, 2.6), PI * 0.5, 1.0, true, 0.0, &look);
-    crate::character::draw_corpse(at(5.0, -1.4, 4.8), PI * 0.5, 1.0, true, 0.5, &look);
+    crate::character::draw_corpse(at(5.0, -1.4, -1.9), PI * 0.5, 1.0, false, 0.0, &look, None);
+    crate::character::draw_corpse(at(5.0, -1.4, 0.6), PI * 0.5, 0.4, false, 0.0, &look, None);
+    crate::character::draw_corpse(at(5.0, -1.4, 2.6), PI * 0.5, 1.0, true, 0.0, &look, None);
+    crate::character::draw_corpse(at(5.0, -1.4, 4.8), PI * 0.5, 1.0, true, 0.5, &look, None);
     // Yere yatma (soldan saga)
     for i in 0..6 {
         let pose = Pose { crawl: i as f32 * 0.2, body_yaw: PI * 0.5 + 0.2, feet: Some([Vec3::ZERO; 2]), ..Default::default() };

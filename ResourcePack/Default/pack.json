@@ -3,6 +3,8 @@
   "blocks": {
     "bed": "blocks/bed.png",
     "chest": "blocks/chest.png",
+    "coal_block": "blocks/coal_block.png",
+    "coal_ore": "blocks/coal_ore.png",
     "cobblestone": "blocks/cobblestone.png",
     "crafting_table": "blocks/crafting_table.png",
     "dirt": "blocks/dirt.png",
@@ -28,6 +30,7 @@
     "wheat_stage3": "blocks/wheat_stage3.png",
     "wood": "blocks/wood.png"
   },
+  "texture_set": 2,
   "description": "Oyunun varsayilan piksel texture paketi",
   "format": 2,
   "items": {

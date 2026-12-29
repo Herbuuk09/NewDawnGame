@@ -38,6 +38,9 @@ pub fn sky_light(hour: f32) -> SkyLight {
             scatter: strength * (0.75 - 0.2 * high),
         }
     } else {
+        // Ay, aksamin son aydinligi cekilince baslar: Gunes'in ardindan
+        // gok hala parlakken ikinci bir isik ve huzme cikmaz
+        let strength = smooth(0.10, 0.36, -sun.y);
         SkyLight { dir: -sun, strength: strength * 0.7, color: vec3(0.66, 0.82, 1.0), scatter: strength * 0.02 }
     }
 }
@@ -170,18 +173,19 @@ pub fn sky_tones(hour: f32, scattering: bool) -> crate::render::SkyTones {
         let c = if scattering { daytime::sky_color_scattered(hour, dir, sun) } else { daytime::sky_color_at(hour, dir, sun) };
         vec3(c.r, c.g, c.b)
     };
+    // Gece de Gunes'in yani: kaynak Ay'a gecince renkler yer degistirmez
+    // (degisseydi safakta ve aksam butun pus bir anda baska renge donerdi)
     let side = vec3(sun.x, 0.0, sun.z).normalize_or_zero();
-    // Yansima ve pus, golge veren kaynagin (gece Ay) yonune gore karisir
-    let side = if sun.y < 0.0 { -side } else { side };
-    crate::render::SkyTones { sun: at(side + Vec3::Y * 0.06), far: at(-side + Vec3::Y * 0.06), top: at(Vec3::Y) }
+    crate::render::SkyTones { side, sun: at(side + Vec3::Y * 0.06), far: at(-side + Vec3::Y * 0.06), top: at(Vec3::Y) }
 }
 
 /// Sisin cikabildigi en yuksek yer: daglarin tepesi
 const FOG_TOP: f32 = 66.0;
 
 /// Gunun saatine gore sis: safakta yogun, sonra yakinda neredeyse hic
-/// `eye`: kameranin yuksekligi; sis dagda da oyuncunun cevresinde kalir
-pub fn fog(hour: f32, time: f32, eye: f32) -> crate::render::FogFrame {
+/// `eye`: kameranin yuksekligi; sis dagda da oyuncunun cevresinde kalir.
+/// `ground`: altindaki yer; yukseklerde (kule, ucus) sis yerde kalir
+pub fn fog(hour: f32, time: f32, eye: f32, ground: f32) -> crate::render::FogFrame {
     let near = |at: f32, width: f32| {
         let d = (hour - at).rem_euclid(daytime::HOURS_PER_DAY);
         let d = d.min(daytime::HOURS_PER_DAY - d) / width;
@@ -191,7 +195,7 @@ pub fn fog(hour: f32, time: f32, eye: f32) -> crate::render::FogFrame {
     // Uzaktaki sis eski egrisinde: yalnizca 40 blok kadar yol kaldigi icin iki kati
     let far = 2.0 * (0.0009 + 0.0075 * near(0.4, 1.4) + 0.003 * near(10.0, 1.2) + 0.0012 * (1.0 - daytime::daylight(hour)));
     let density = 0.00012 + morning;
-    crate::render::FogFrame { density, far, base: (eye - 2.0).clamp(crate::blocks::SEA as f32 + 3.0, FOG_TOP), time: time % 3600.0 }
+    crate::render::FogFrame { density, far, base: (eye - 2.0).min(ground + 6.0).clamp(crate::blocks::SEA as f32 + 3.0, FOG_TOP), time: time % 3600.0 }
 }
 
 /// Yildiz sayisi
@@ -430,12 +434,15 @@ pub fn draw_sky_bodies(camera: Vec3, hour: f32, time: f32, scattering: bool) {
     if sun.y > -0.2 {
         let low = 1.0 - (sun.y / 0.4).clamp(0.0, 1.0);
         let rise = ((sun.y + 0.2) / 0.2).clamp(0.0, 1.0);
+        // Diskin kendisi ufkun altinda soner: uzaktaki arazinin bosluklarindan
+        // kizil bir isik gibi parlayip sonmesin
+        let disc = ((sun.y + 0.10) / 0.08).clamp(0.0, 1.0);
         sky_halo(&mut batch, camera, sun, 0.55, Color::new(1.0, 0.95 - 0.27 * low, 0.80 - 0.42 * low, 0.55 * rise));
         batch.flush();
         // Gunes gozu alir: HDR'da bembeyaz parlar, cevresine tasar; ufukta
         // yumusar ve turuncuya doner
-        let k = 1.0 - 0.45 * low;
-        let glow = |a: f32| Color::new(1.0, 0.93 - 0.30 * low, 0.78 - 0.50 * low, a * rise * k);
+        let k = (1.0 - 0.45 * low) * disc;
+        let glow = |a: f32| Color::new(1.0, 0.93 - 0.30 * low, 0.78 - 0.50 * low, a * k);
         sky_halo(&mut batch, camera, sun, 0.50, glow(0.26));
         sky_halo(&mut batch, camera, sun, 0.20, glow(0.85));
         sky_disc(&mut batch, camera, sun, SUN_SIZE, |v, _, _| match v {
@@ -526,6 +533,19 @@ pub fn tint_at(world: &World, light: &SceneLight, p: Vec3) -> Color {
     light.shaded(sky, blk.max(light.held_at(p)), visible)
 }
 
+/// Uzaktaki alevin boyu ve parlakligi. Alev bir ekran pikselinden kuculurse
+/// piksele bir denk gelir bir gelmez, bloom da bunu kizil bir isik gibi yanip
+/// sondururdu: boyu en az iki piksel kalir, parlakligi uzakta bloom'a yetmez.
+fn far_flame(distance: f32) -> (f32, f32) {
+    let smooth = |a: f32, b: f32| {
+        let t = ((distance - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    // Cizim SPECIAL_CHUNKS'ta biter: oraya varmadan kuculerek kaybolur
+    let end = SPECIAL_CHUNKS as f32 * 16.0;
+    ((distance * 0.0028).max(0.16) * (1.0 - smooth(end - 20.0, end - 4.0)), 1.0 - 0.75 * smooth(24.0, 56.0))
+}
+
 /// Mesaleler ve kapilar (kameraya yakin chunk'lardaki)
 pub fn draw_special_blocks(world: &World, textures: &HashMap<(u8, u8), Texture2D>, camera: Vec3, light: &SceneLight) {
     let (ccx, ccz) = ((camera.x / 16.0).floor() as i32, (camera.z / 16.0).floor() as i32);
@@ -547,7 +567,9 @@ pub fn draw_special_blocks(world: &World, textures: &HashMap<(u8, u8), Texture2D
                     batch.color_cube(&stick, vec3(0.0, TORCH_STICK * 0.5, 0.0), vec3(0.125, TORCH_STICK, 0.125), Color::new(0.45, 0.30, 0.14, 1.0));
                     // Alev kendi isigini verir: boyanmaz
                     clear_light_tint();
-                    crate::render::add_flame(&mut flames, &m, p + torch_flame(facing), 0.16);
+                    let at = p + torch_flame(facing);
+                    let (size, shine) = far_flame(at.distance(camera));
+                    crate::render::add_flame(&mut flames, &m, at, size, shine);
                 } else if is_door(b) {
                     set_light_tint(tint_at(world, light, p));
                     let (center, size) = door_box(b, world.facing_of(x, y, z));
@@ -681,6 +703,36 @@ mod tests {
         assert!(sky_light(5.0).strength > 0.99 && sky_light(15.0).strength > 0.5);
     }
 
+    /// Gun donerken (20:00 -> 00:00) ve kaynak degisirken hicbir renk sicramaz
+    #[test]
+    fn light_and_sky_tones_never_jump() {
+        let at = |h: f32| {
+            let h = h.rem_euclid(daytime::HOURS_PER_DAY);
+            let (l, t, f) = (sky_light(h), sky_tones(h, true), fog(h, 0.0, 30.0, 28.0));
+            (l.color * l.strength, t, l.scatter, f.density + f.far)
+        };
+        let mut old = at(0.0);
+        for i in 1..=4000 {
+            let new = at(i as f32 * 0.005);
+            let far = |a: Vec3, b: Vec3| (a - b).abs().max_element();
+            // Ogle ve gece yarisi Gunes'in yani hizla doner ama iki yan zaten ayni renktir
+            assert!(far(old.0, new.0) < 0.03 && far(old.1.sun, new.1.sun) < 0.04, "{i}");
+            assert!(far(old.1.far, new.1.far) < 0.04 && far(old.1.top, new.1.top) < 0.04, "{i}");
+            assert!((old.2 - new.2).abs() < 0.03 && (old.3 - new.3).abs() < 0.001, "{i}");
+            old = new;
+        }
+        // Gunes batar batmaz Ay huzme vermez
+        assert!(sky_light(10.3).strength < 0.02 && sky_light(19.7).strength < 0.02);
+    }
+
+    #[test]
+    fn distant_flames_stay_wide_and_dim() {
+        assert_eq!(far_flame(5.0), (0.16, 1.0));
+        let (size, shine) = far_flame(70.0);
+        assert!(size / 70.0 > 0.0027 && shine < 0.3);
+        assert_eq!(far_flame(95.0).0, 0.0);
+    }
+
     #[test]
     fn stars_twinkle_and_clouds_cover_part_of_the_sky() {
         for star in 0..STARS {
@@ -722,7 +774,7 @@ mod tests {
 
     #[test]
     fn near_fog_is_a_morning_thing() {
-        let fog = |hour: f32| super::fog(hour, 0.0, 30.0);
+        let fog = |hour: f32| super::fog(hour, 0.0, 30.0, 28.0);
         assert!(fog(0.4).density > 0.007);
         for hour in [4.0, 5.0, 8.0, 10.0, 15.0] {
             assert!(fog(hour).density < 0.0002, "{hour}: {}", fog(hour).density);

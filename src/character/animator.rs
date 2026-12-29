@@ -7,7 +7,12 @@ use super::*;
 #[derive(Clone, Copy, Default)]
 pub(super) struct Foot {
     pub(super) at: Vec2,
+    /// Bastigi zeminin yuksekligi (dunyada) ve ayagin onun ne kadar ustunde oldugu
+    pub(super) level: f32,
     pub(super) y: f32,
+    /// Adimin basladigi ve bitecegi zemin
+    from_level: f32,
+    to_level: f32,
     pub(super) from: Vec2,
     pub(super) from_y: f32,
     /// Havadaysa: (adimin basladigi an, ilerleme), ikisi de 0..1
@@ -17,14 +22,66 @@ pub(super) struct Foot {
 /// Ayaklarin govde ortasindan yana uzakligi (blok)
 pub(super) const FOOT_SIDE: f32 = 0.16;
 
-/// Bu hizda (blok / sn) bir adimin boyu (blok): hizlandikca uzar
-pub(super) fn step_length(speed: f32) -> f32 {
-    (0.45 + 0.17 * speed).clamp(0.55, 1.6)
+/// Verilen ayak noktasinin yakinindaki zemin (bkz. `world::floor_near`)
+pub type Floor<'a> = &'a dyn Fn(Vec3) -> Option<f32>;
+
+/// Yolun bu noktadaki yuksekligi. Tek ayagin altina degil govdenin eninde
+/// butun yola bakilir: iki ayak da ayni basamagi ayni yerde cikar, biri yukarida
+/// oteki asagida yurumez. Ayagin ucu da sayilir ki burnu basamaga gomulmesin.
+fn path_level(at: Vec2, dir: Vec2, level: f32, floor: Floor) -> f32 {
+    let side = dir.perp() * FOOT_SIDE;
+    let tops = [-1.0, 0.0, 1.0].into_iter().flat_map(|s| [0.0, 0.12].map(|toe| at + side * s + dir * toe));
+    tops.filter_map(|p| floor(vec3(p.x, level, p.y))).reduce(f32::max).unwrap_or(level)
 }
 
-/// Bir ayagin dongunun ne kadarinda yerde kaldigi: yururken yarisi, kosarken ucte biri
-pub(super) fn stance_share(speed: f32) -> f32 {
-    0.5 - 0.17 * ((speed - 1.5) / 4.1).clamp(0.0, 1.0)
+/// Adim atan ayagin iki zemin arasindaki yeri: cikarken once yukselir, inerken
+/// once ileri gider (basamagin kosesine takilmaz)
+fn between_levels(from: f32, to: f32, k: f32) -> f32 {
+    from + (to - from) * smooth(if to > from { k * 1.7 } else { (k - 0.35) / 0.65 })
+}
+
+/// Yurume ve kosma hizi (blok / sn; ayar carpanlari 1 iken)
+const WALK_SPEED: f32 = 4.32;
+const SPRINT_SPEED: f32 = 5.61;
+
+/// Bu hiz kosu mu (0 yuruyus, 1 kosu); kosma tusu bilinmeyen uzak oyuncular
+/// icin. Sinir, ayarlardaki yurume ve kosma hizlarinin arasindadir.
+pub(super) fn running(speed: f32) -> f32 {
+    let t = crate::tuning::get();
+    let (walk, sprint) = (WALK_SPEED * t.walk_speed, SPRINT_SPEED * t.sprint_speed);
+    if sprint <= walk {
+        return 0.0;
+    }
+    ((speed - walk) / (sprint - walk) * 1.85 - 0.4).clamp(0.0, 1.0)
+}
+
+fn mix(a: f32, b: f32, k: f32) -> f32 {
+    a + (b - a) * k
+}
+
+/// Bu hizda (blok / sn) bir adimin boyu (blok): hizlandikca uzar. `run`: 0
+/// yuruyus, 1 kosu. Yuruyuste adim uzun ve seyrektir: bacaklar pitir pitir atmaz.
+pub(super) fn step_length(speed: f32, run: f32) -> f32 {
+    let fast = (0.45 + 0.17 * speed).clamp(0.55, 1.6);
+    mix((0.55 + 0.165 * speed).clamp(0.55, 1.6), fast, run)
+}
+
+/// Bir ayagin dongunun ne kadarinda yerde kaldigi: yururken yarisi (hizli
+/// yuruyuste bacagin yetistigi kadar), kosarken ucte biri
+pub(super) fn stance_share(speed: f32, run: f32) -> f32 {
+    let walk = (0.53 / step_length(speed, 0.0)).min(0.5);
+    mix(walk, 0.5 - 0.17 * ((speed - 1.5) / 4.1).clamp(0.0, 1.0), run)
+}
+
+/// Yururken sol ayagin tam govdenin altinda oldugu an (`phase`)
+const MID_STANCE: f32 = FRAC_PI_2 + 0.42 * PI;
+
+/// Yururken agirligin yeri: (yan, yukseklik), ikisi de yaklasik -1..1. Yan: +1
+/// butun agirlik sol ayakta, -1 sagda. Yukseklik: ayak basinca govde cabuk
+/// coker, sonra basan ayagin ustunde yavasca yukselir.
+pub(super) fn weight(phase: f32) -> (f32, f32) {
+    let t = 2.0 * (phase - FRAC_PI_2) - 1.0;
+    ((phase - MID_STANCE).cos(), 0.2 * (2.0 * t).sin() - t.cos())
 }
 
 pub(super) fn smooth(k: f32) -> f32 {
@@ -56,13 +113,25 @@ pub struct Animator {
     /// Sol ve sag ayak, yuruyor mu, kalcanin inip kalkmasi (bkz. `step_feet`)
     pub(super) feet: [Foot; 2],
     pub(super) walking: bool,
-    pub hips: f32,
+    pub(super) hips: f32,
+    /// Govdenin ustunde durdugu yukseklik: iki ayagin zemininin ortasi
+    base: f32,
     /// Yumusatilmis dikey hiz (blok / sn), onde ziplayan bacak (1 sol, -1 sag)
     /// ve ayaklarin son karedeki govde konumu
     rise: f32,
     lead: f32,
     /// Kosu durusu (yumusatilmis; kosarak ziplarken de surer)
     pub run: f32,
+    /// Kosma tusunun durumu (uzak oyuncuda bilinmez: hizdan anlasilir)
+    pub sprinting: Option<bool>,
+    /// Adim siddeti (0..1, dururken ve havada 0; bkz. `tread`) ve govdenin
+    /// geriden izledigi hiz: farki hizlanma ve durma yonudur (bkz. `push`)
+    stride: f32,
+    carried: Vec2,
+    /// Bas cevirmenin savrulmasi (x: saga, y: yukari; -1..1), hizi ve son bakis
+    pub turn: Vec2,
+    turn_speed: Vec2,
+    looked: Option<Vec2>,
     /// Son karede yerde miydi: her ziplayista onde olan bacak degisir
     grounded: bool,
     stood: Vec2,
@@ -100,13 +169,19 @@ impl Animator {
         self.speed += (speed - self.speed) * (dt * 12.0).min(1.0);
         let target = if grounded { (self.speed / 4.5).min(1.25) } else { 0.15 };
         self.amount += (target - self.amount) * (dt * 10.0).min(1.0);
-        let run = ((self.speed - 4.6) / 0.7).clamp(0.0, 1.0);
+        let run = match self.sprinting {
+            Some(on) => if on { ((self.speed - 2.5) / 2.0).clamp(0.0, 1.0) } else { 0.0 },
+            None => running(self.speed),
+        };
         self.run += (run - self.run) * (dt * 7.0).min(1.0);
+        let stride = if grounded { ((self.speed - 0.3) / 3.0).clamp(0.0, 1.0) } else { 0.0 };
+        self.stride += (stride - self.stride) * (1.0 - (-dt * 5.0).exp());
+        self.carried += (self.velocity - self.carried) * (1.0 - (-dt * 5.0).exp());
         self.air += (if grounded { 0.0 } else { 1.0 } - self.air) * (dt * 9.0).min(1.0);
         self.time = (self.time + dt) % 3600.0;
         if grounded {
             // Adimlar gercekten gidilen yol kadar ilerler: bacaklar hizla eslesir
-            self.phase = (self.phase + moved.min(1.0) * PI / step_length(self.speed)) % TAU;
+            self.phase = (self.phase + moved.min(1.0) * PI / step_length(self.speed, self.run)) % TAU;
         }
         // Ust uste vururken eller saptan ayrilmaz
         let chopping = self.swinging && self.two_handed;
@@ -123,17 +198,60 @@ impl Animator {
         }
     }
 
+    /// `Pose::tread`
+    pub fn tread(&self) -> f32 {
+        self.stride * (1.0 - self.run) * (1.0 - self.crawl)
+    }
+
+    /// `Pose::push`
+    pub fn push(&self, body_yaw: f32) -> Vec2 {
+        let (sin, cos) = body_yaw.sin_cos();
+        let d = ((self.velocity - self.carried) / 4.3).clamp_length_max(1.0) * (1.0 - self.run) * (1.0 - self.air);
+        vec2(d.dot(vec2(sin, -cos)), d.dot(vec2(cos, sin)))
+    }
+
+    /// Bakis donunce bas ve el hafifce savrulur, durunca bir kez salinip
+    /// yerine oturur (sonumlu yay). Her karede bir kez, `update`ten sonra.
+    pub fn turn_head(&mut self, yaw: f32, pitch: f32, dt: f32) {
+        let look = vec2(yaw, pitch);
+        let d = look - self.looked.replace(look).unwrap_or(look);
+        let want = (vec2(wrap_angle(d.x), d.y) / dt.max(1e-4) / 5.0).clamp_length_max(1.0);
+        // Yavas karede yay kacmasin: kisa adimlarla
+        let steps = (dt / 0.008).ceil().clamp(1.0, 32.0);
+        let h = (dt / steps).min(0.008);
+        for _ in 0..steps as usize {
+            self.turn_speed += ((want - self.turn) * 120.0 - self.turn_speed * 11.0) * h;
+            self.turn += self.turn_speed * h;
+        }
+    }
+
+    /// Birinci sahista adimlar ve bas cevirme: gozun kaymasi (x: saga, y:
+    /// yukari; blok), basin yana yatmasi ve one egilmesi (radyan). Yururken bas
+    /// basan ayagin ustunde yukselir, kosarken orada coker.
+    pub fn head_step(&self) -> (Vec2, f32, f32) {
+        let k = self.stride * (1.0 - self.crawl);
+        let run = self.phase - FRAC_PI_2 - 0.33 * PI;
+        let side = mix((self.phase - MID_STANCE).cos(), run.cos(), self.run);
+        let high = mix((2.0 * (self.phase - MID_STANCE)).cos(), -(2.0 * run).cos(), self.run);
+        let eye = vec2(-side * 0.018, high * mix(0.014, 0.018, self.run)) * k;
+        (eye + vec2(self.turn.x * 0.008, 0.0), -side * 0.0035 * k + self.turn.x * 0.009, -high * 0.0015 * k)
+    }
+
     /// Ayaklari yere basar / adim attirir; `update`ten sonra, govde yonu belli
     /// olunca. Basan ayak dunyada yerinde kalir, govde onun ustunden gecer;
     /// kalkan ayak inecegi yere gider. Durunca ayaklar tek tek govdenin altina gelir.
-    pub fn step_feet(&mut self, body_yaw: f32, grounded: bool, dt: f32) {
+    /// `level`: govdenin bastigi yukseklik.
+    pub fn step_feet(&mut self, body_yaw: f32, grounded: bool, dt: f32, level: f32, floor: Floor) {
         let Some(pos) = self.prev else { return };
         let left = vec2(body_yaw.sin(), -body_yaw.cos());
         let home = [1.0f32, -1.0].map(|side| vec2(pos.x, pos.z) + left * FOOT_SIDE * side);
         let speed = self.velocity.length();
         let dir = self.velocity.normalize_or_zero();
-        let (step, share) = (step_length(self.speed), stance_share(self.speed));
+        let (step, share) = (step_length(self.speed, self.run), stance_share(self.speed, self.run));
         let reach = step * share;
+        // Yururken ayak govdeye yakin basar, arkada topuk kalkana kadar iter
+        let walk = 1.0 - self.run;
+        let ahead = reach * (1.0 - 0.06 * walk);
         let here = vec2(pos.x, pos.z);
         let carried = here - self.stood;
         self.stood = here;
@@ -161,13 +279,17 @@ impl Animator {
                 let from = if (f.at + carried - home).length() > 1.0 { home } else { f.at + carried };
                 f.at = from.lerp(home + reach * along, k);
                 f.y += (high - f.y) * k;
+                (f.level, f.to_level) = (pos.y, pos.y);
                 f.swing = None;
             }
+            self.base = pos.y;
             self.walking = false;
             self.hips *= (-dt * 12.0).exp();
             return;
         }
-        self.grounded = true;
+        if !std::mem::replace(&mut self.grounded, true) {
+            self.feet.iter_mut().for_each(|f| f.to_level = level);
+        }
         if self.air > 0.6 && self.rise < -2.0 {
             // Yere degdi: dizler inisi karsilar, hemen toparlanir
             self.hips = self.hips.min((self.rise * 0.026).max(-0.24));
@@ -186,8 +308,9 @@ impl Animator {
         for i in 0..2 {
             let other_up = self.feet[1 - i].swing.is_some();
             let f = &mut self.feet[i];
-            if (f.at - home[i]).length() > 1.6 {
-                *f = Foot { at: home[i], ..Default::default() }; // isinlandi
+            if (f.at - home[i]).length() > 1.6 || (f.level - level).abs() > 1.6 {
+                // isinlandi
+                *f = Foot { at: home[i], level, from_level: level, to_level: level, ..Default::default() };
             }
             // Dongudeki yer: 0 ayak onde yere iner, `share`de arkada kalkar
             let u = ((self.phase - FRAC_PI_2) / TAU + 0.5 * i as f32).rem_euclid(1.0);
@@ -195,30 +318,42 @@ impl Animator {
                 let q = (u - share) / (1.0 - share);
                 if f.swing.is_none() {
                     f.swing = Some((q, 0.0));
-                    (f.from, f.from_y) = (f.at, f.y);
+                    (f.from, f.from_y, f.from_level) = (f.at, f.y, f.level);
                 }
                 let start = f.swing.map_or(q, |s| s.0);
                 let k = ((q - start) / (1.0 - start).max(1e-3)).clamp(0.0, 1.0);
                 f.swing = Some((start, k));
                 // Ayak inene kadar govdenin gidecegi yol da hesaba katilir
-                let land = home[i] + dir * (reach + (1.0 - u) * 2.0 * step);
-                f.at = f.from.lerp(land, smooth(k));
-                f.y = f.from_y * (1.0 - k) + (k * PI).sin() * (0.08 + 0.035 * self.speed).min(0.26);
+                let land = home[i] + dir * (ahead + (1.0 - u) * 2.0 * step);
+                let path = here + dir * (land - here).dot(dir);
+                f.to_level += (path_level(path, dir, level, floor) - f.to_level) * (1.0 - (-dt * 30.0).exp());
+                // Cikarken ayak once kalkar, sonra ileri gider
+                let wait = 0.25 * ((f.to_level - f.from_level) * 2.0).clamp(0.0, 1.0);
+                f.at = f.from.lerp(land, smooth((k - wait) / (1.0 - wait)));
+                // Inerken kenari gecene kadar alcalmaz, gecince birden dusmez
+                let under = path_level(here + dir * (f.at - here).dot(dir), dir, level, floor).min(f.from_level);
+                f.level = between_levels(f.from_level, f.to_level, k).max(under).max(f.level - 7.0 * dt);
+                let climb = (f.to_level - f.from_level).abs() * 0.22;
+                let lift = mix(0.07 + 0.014 * self.speed, (0.08 + 0.035 * self.speed).min(0.26), 1.0 - walk);
+                f.y = f.from_y * (1.0 - k) + (k * PI).sin() * (lift + climb);
             } else if walking {
                 if f.swing.take().is_some() {
-                    f.at = home[i] + dir * (reach - u * 2.0 * step);
+                    f.at = home[i] + dir * (ahead - u * 2.0 * step);
                 }
                 f.y *= (-dt * 25.0).exp();
+                f.level += (f.to_level - f.level) * (1.0 - (-dt * 25.0).exp());
                 // Sert donuste bacak yetismezse ayak suruklenir
                 f.at = home[i] + (f.at - home[i]).clamp_length_max(0.62);
             } else {
-                if f.swing.is_none() && !other_up && ((f.at - home[i]).length() > 0.09 || f.y > 0.02) {
+                if f.swing.is_none() && !other_up && ((f.at - home[i]).length() > 0.09 || f.y > 0.02 || (f.level - level).abs() > 0.02) {
                     f.swing = Some((0.0, 0.0));
-                    (f.from, f.from_y) = (f.at, f.y);
+                    (f.from, f.from_y, f.from_level) = (f.at, f.y, f.level);
                 }
                 if let Some((start, k)) = f.swing {
                     let k = (k + dt / 0.2).min(1.0);
                     f.at = f.from.lerp(home[i], smooth(k));
+                    f.to_level = level;
+                    f.level = between_levels(f.from_level, level, k);
                     f.y = f.from_y * (1.0 - k) + (k * PI).sin() * 0.06;
                     f.swing = (k < 1.0).then_some((start, k));
                 } else {
@@ -226,10 +361,15 @@ impl Animator {
                 }
             }
         }
+        // Govde iki ayagin ortasinda yukselir: tek ayak cikinca yarisi kadar
+        let middle = (self.feet[0].level + self.feet[1].level) * 0.5;
+        self.base += (middle - self.base) * (1.0 - (-dt * 16.0).exp());
+        self.base = self.base.clamp(pos.y - 0.45, pos.y + 0.45);
         // Kalca: adim acilinca alcalir; kosarken iki ayak da havadayken yukselir
+        // (yururken adimla inip kalkmasi `weight`ten gelir)
         let run = ((0.5 - share) / 0.1).clamp(0.0, 1.0);
         let beat = (2.0 * (self.phase - FRAC_PI_2 - share * PI)).cos();
-        let want = if walking { -0.15 * reach + beat * (0.015 - 0.045 * run) } else { 0.0 };
+        let want = if walking { -mix(0.21, 0.15, run) * reach - beat * 0.03 * run } else { 0.0 };
         self.hips += (want - self.hips) * (1.0 - (-dt * if self.air > 0.05 { 7.0 } else { 18.0 }).exp());
     }
 
@@ -259,8 +399,13 @@ impl Animator {
         Some([0, 1].map(|i| {
             let d = self.feet[i].at - vec2(pos.x, pos.z);
             let side = if i == 0 { FOOT_SIDE } else { -FOOT_SIDE };
-            vec3(d.dot(left) - side, self.feet[i].y, d.dot(ahead))
+            vec3(d.dot(left) - side, self.feet[i].level + self.feet[i].y - pos.y, d.dot(ahead))
         }))
+    }
+
+    /// `Pose::hips`
+    pub fn hips(&self) -> f32 {
+        self.hips + self.prev.map_or(0.0, |p| self.base - p.y)
     }
 
     /// Kol vurusunu baslatir (calisan vurus bitmeden yenisi baslamaz). `held`
@@ -360,10 +505,10 @@ impl RemoteAvatar {
     }
 
     /// Her karede bir kez: son ag durumuna dogru yumusak hareket ve animasyon
-    pub fn tick(&mut self, dt: f32) {
+    pub fn tick(&mut self, dt: f32, floor: Floor) {
         self.hurt = (self.hurt - dt).max(0.0);
         let (target, look) = (self.target, self.net_look);
-        self.update(target, look, dt);
+        self.update(target, look, dt, floor);
     }
 
     /// Elde tutulan esya (bos el: None)
@@ -372,14 +517,16 @@ impl RemoteAvatar {
     }
 
     /// `look`: agdan gelen son bakis yonu (yaw, pitch), yoksa None
-    pub fn update(&mut self, target: Vec3, look: Option<(f32, f32)>, dt: f32) {
+    pub fn update(&mut self, target: Vec3, look: Option<(f32, f32)>, dt: f32, floor: Floor) {
         if (target - self.pos).length() > 8.0 {
             self.pos = target; // isinlandi
         } else {
             self.pos += (target - self.pos) * (dt * 14.0).min(1.0);
         }
         let d = vec2(target.x - self.pos.x, target.z - self.pos.z);
-        let grounded = (self.pos.y - self.last_y).abs() < 0.05;
+        // Basamak cikarken model yukselir ama ayaklar yerdedir
+        let standing = floor(target).is_some_and(|y| (y - target.y).abs() < 0.06);
+        let grounded = standing || (self.pos.y - self.last_y).abs() < 0.05;
         self.last_y = self.pos.y;
         self.anim.update(self.pos, grounded, dt);
         self.anim.crawl_to(self.crawl, dt);
@@ -406,7 +553,12 @@ impl RemoteAvatar {
                 }
             }
         }
-        self.anim.step_feet(self.yaw, grounded, dt);
+        self.anim.step_feet(self.yaw, grounded, dt, target.y, floor);
+    }
+
+    /// Yumusatilmis hiz (blok / sn)
+    pub fn velocity(&self) -> Vec3 {
+        vec3(self.anim.velocity.x, self.anim.rise, self.anim.velocity.y)
     }
 
     pub fn pose(&self) -> Pose {
@@ -424,6 +576,8 @@ impl RemoteAvatar {
             walk_phase: self.anim.phase,
             walk_amount: self.anim.amount,
             run: self.anim.run,
+            tread: self.anim.tread(),
+            push: self.anim.push(self.yaw),
             swing: self.anim.swing_progress(),
             axe: self.anim.axe,
             crouch: self.crouch,
@@ -434,7 +588,7 @@ impl RemoteAvatar {
             crawl: self.anim.crawl(),
             lying: 0.0,
             feet: self.anim.feet(self.yaw),
-            hips: self.anim.hips,
+            hips: self.anim.hips(),
         }
     }
 }

@@ -98,7 +98,7 @@ pub mod tips {
     pub const PARTICLES: &str = "Blok kırılınca çıkan parçacıkları gösterir. Performansa etkisi çok azdır.";
     pub const LEAF_QUALITY: &str = "Uzaktaki (düşük detaylı) ağaçların yaprakları. Düşük: uzak ağaçlar yalnızca \
         gövde olarak çizilir, biraz daha hızlıdır. Yakındaki ağaçları etkilemez.";
-    pub const WATER_QUALITY: &str = "Yüksek: su altındayken ekran maviye boyanır. Düşük: bu efekt kapanır. \
+    pub const WATER_QUALITY: &str = "Yüksek: su altında uzak yerler mavi suyun içinde kaybolur. Düşük: bu efekt kapanır. \
         Performansa etkisi yok denecek kadar azdır.";
     pub const FOV: &str = "Dikey görüş açısı (derece). Geniş açı ekranda daha çok alan gösterir, \
         kenarlarda görüntü daha çok gerilir. Koşarken biraz genişler.";

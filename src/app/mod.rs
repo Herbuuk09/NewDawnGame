@@ -150,6 +150,7 @@ pub struct Game {
     pub health: Health,
     /// Tokluk (aclik sistemi)
     pub hunger: Hunger,
+    pub energy: Energy,
     /// Su altinda nefes (bogulma)
     pub breath: Breath,
     /// Hayvanlar (inek, koyun)
@@ -231,6 +232,7 @@ impl Game {
             drop_repeat: None,
             health: Health::new(),
             hunger: Hunger::new(),
+            energy: Energy::new(),
             breath: Breath::new(),
             mobs: crate::mobs::Mobs::new(),
             xp: 0,
@@ -305,6 +307,7 @@ impl Game {
     pub fn apply_player_save(&mut self, saved: Option<PlayerState>, session: Option<&mut MultiplayerSession>) {
         self.health.reset();
         self.hunger.reset();
+        self.energy = Energy::new();
         self.breath.reset();
         match saved {
             Some(p) => {
@@ -447,11 +450,15 @@ pub struct Gfx {
     pub flame_fade: super::app::sky::FlameFade,
     /// Kameranin gokyuzunu gormesi 0..1 (yumusatilmis): kapali yerde huzme yok
     pub sky_open: f32,
+    /// Kameranin altindaki yerin yumusatilmis yuksekligi (sis buraya oturur)
+    pub fog_ground: f32,
     pub clouds: super::app::sky::CloudMap,
     /// Cevredeki bloklarin rengi ve isigi: seken isik, sis, sudaki yansima
     pub voxels: crate::render::VoxelVolume,
     /// Akinti ve halka dokulari
     pub water: crate::render::WaterMaps,
+    /// Kamera su yuzeyinin altinda (su efekti acikken)
+    pub under_water: bool,
     pub view_proj: Mat4,
     pub render_stats: RenderStats,
     pub diagnostics: Diagnostics,
@@ -582,9 +589,11 @@ impl App {
             exposure: 0.0,
             flame_fade: Default::default(),
             sky_open: 0.0,
+            fog_ground: -1000.0,
             clouds: Default::default(),
             voxels: Default::default(),
             water: Default::default(),
+            under_water: false,
             view_proj: Mat4::IDENTITY,
             render_stats: RenderStats::default(),
             diagnostics: Diagnostics::new(),
@@ -796,6 +805,7 @@ impl App {
         g.falling.clear();
         g.health.reset();
         g.hunger.reset();
+        g.energy = Energy::new();
         g.breath.reset();
         g.mobs.clear();
         g.inventory.clear();

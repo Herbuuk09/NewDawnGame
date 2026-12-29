@@ -73,11 +73,21 @@ pub struct SceneTarget {
     wanted_samples: i32,
     /// Sahnenin okunabilir derinligi (MSAA'da indirilmis kopya)
     depth: Option<miniquad::TextureId>,
+    /// Suyun altinda kalan sahnenin derinligi: su cizilmeden once kopyalanir
+    behind: Option<Behind>,
     /// Son islem (AO, volumetrik isik, ton esleme); ilk kullanimda kurulur
     post: Option<PostFx>,
     post_failed: bool,
     /// Son islem acik: sahne kayan noktali (HDR) hedefe cizilir
     hdr: bool,
+}
+
+struct Behind {
+    pass: miniquad::RenderPass,
+    depth: miniquad::TextureId,
+    /// Kopyalanan ve kopyalayan GL framebuffer'lari
+    from: u32,
+    to: u32,
 }
 
 struct Msaa {
@@ -100,6 +110,7 @@ impl SceneTarget {
             fxaa_failed: false,
             wanted_samples: 1,
             depth: None,
+            behind: None,
             post: None,
             post_failed: false,
             hdr: false,
@@ -169,8 +180,62 @@ impl SceneTarget {
         self.create_plain(width, height);
     }
 
+    /// Sahnenin su cizilmeden onceki derinligi (su altindaki yolun uzunlugu
+    /// bundan bulunur); surucu kopyalayamazsa None.
+    pub fn copy_depth(&mut self) -> Option<miniquad::TextureId> {
+        let b = self.behind.as_ref()?;
+        let mut gl = unsafe { get_internal_gl() };
+        // Siradaki cizimler (karakterler, esyalar) once hedefe gitsin
+        gl.flush();
+        let (w, h) = (self.size.0 as i32, self.size.1 as i32);
+        let failed = unsafe {
+            use miniquad::gl::*;
+            let mut previous: GLint = 0;
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &mut previous);
+            while glGetError() != 0 {}
+            glScissor(0, 0, w, h);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, b.from);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, b.to);
+            glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+            let failed = glGetError() != 0;
+            glBindFramebuffer(GL_FRAMEBUFFER, previous as GLuint);
+            failed
+        };
+        let depth = b.depth;
+        if failed {
+            eprintln!("Su icin derinlik kopyalanamadi");
+            self.release_behind();
+            return None;
+        }
+        Some(depth)
+    }
+
+    fn release_behind(&mut self) {
+        if let Some(b) = self.behind.take() {
+            unsafe { get_internal_gl() }.quad_context.delete_render_pass(b.pass);
+        }
+    }
+
+    /// `depth`: `from` framebuffer'inin derinligiyle ayni bicimde doku
+    fn create_behind(&mut self, from: u32, depth: miniquad::TextureId, (width, height): (u32, u32)) {
+        let ctx = unsafe { get_internal_gl() }.quad_context;
+        if !matches!(ctx.info().backend, miniquad::Backend::OpenGl) {
+            ctx.delete_texture(depth);
+            return;
+        }
+        let color = ctx.new_render_texture(miniquad::TextureParams { width, height, ..Default::default() });
+        let pass = ctx.new_render_pass(color, Some(depth));
+        let (ok, to) = pass_complete(pass);
+        if ok {
+            self.behind = Some(Behind { pass, depth, from, to });
+        } else {
+            ctx.delete_render_pass(pass);
+        }
+    }
+
     /// Butun GPU nesnelerini siler (gecislere bagli dokular da gider)
     fn release(&mut self) {
+        self.release_behind();
         let gl = unsafe { get_internal_gl() };
         if let Some(pass) = self.pass.take() {
             // Bagli renk ve derinlik dokularini da siler.
@@ -213,7 +278,17 @@ impl SceneTarget {
                 ..Default::default()
             });
             let pass = gl.quad_context.new_render_pass(color, Some(depth));
-            if pass_complete(pass).0 || attempt == 2 {
+            let (ok, fb) = pass_complete(pass);
+            if ok || attempt == 2 {
+                let copy = gl.quad_context.new_render_texture(miniquad::TextureParams {
+                    width,
+                    height,
+                    format,
+                    min_filter: miniquad::FilterMode::Nearest,
+                    mag_filter: miniquad::FilterMode::Nearest,
+                    ..Default::default()
+                });
+                self.create_behind(fb, copy, (width, height));
                 self.pass = Some(pass);
                 self.depth = Some(depth);
                 self.texture = Some(Texture2D::from_miniquad_texture(color));
@@ -292,6 +367,10 @@ impl SceneTarget {
                     resolve_fb,
                     samples,
                 });
+                if format == miniquad::TextureFormat::Depth32 {
+                    let copy = resolve_depth_texture(unsafe { get_internal_gl() }.quad_context, width, height);
+                    self.create_behind(draw_fb, copy, (width, height));
+                }
                 return true;
             }
             ctx.delete_render_pass(pass);

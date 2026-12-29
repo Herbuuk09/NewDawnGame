@@ -57,7 +57,8 @@ float occlusion(vec2 t, vec3 p, float z, float noise) {
     vec3 u = at(t + vec2(0.0, px.y)) - p;
     vec3 dx = dot(l, l) < dot(r, r) ? l : r;
     vec3 dy = dot(b, b) < dot(u, u) ? b : u;
-    vec3 n = normalize(cross(dx, dy));
+    vec3 n = cross(dx, dy);
+    n /= max(length(n), 1e-12);
     vec2 reach = min(vec2(AO_RADIUS) / (z * 2.0 * Proj.xy), vec2(0.2));
     float sum = 0.0;
     for (int i = 0; i < 14; i++) {
@@ -92,9 +93,9 @@ float light_shafts(vec3 dir, float len, float noise) {
     // Isik kaynaktan gelir: ona dogru guclu (Henyey-Greenstein, g = 0.7), yanlarda yok denecek kadar
     float c = dot(dir, Sun.xyz);
     float phase = 0.51 / pow(max(1.49 - 1.4 * c, 0.02), 1.5) / 5.6;
-    // Kaynagin tam onunde patlayip onu ortmesin: en cok ~0.4
-    phase = max(phase - 0.02, 0.0);
-    return amount * (phase / (1.0 + phase * 1.3) * 1.5 + 0.045);
+    // Kaynagin tam onunde patlayip onu ortmesin: en cok ~0.4. Ters yanda hic
+    // yok: golgeler orada karsi noktada birlesir, ikinci bir kaynak gibi durur
+    return amount * phase / (1.0 + phase * 1.3) * 1.5 * smoothstep(0.05, 0.60, c);
 }
 
 // Alevlerin havada biraktigi isik: 1 / (r^2 + e) yogunlugunun bakis isini
@@ -247,7 +248,10 @@ void main() {
     // Yuzeyin kendi isigi: bolununce geriye yuzeyin rengiyle carpilacak oran kalir
     vec3 cell = floor(at + n * 0.5 + 0.5);
     vec2 own = vox_inside(cell) ? texture2D(VoxLight, vox_uv(cell, 0.0)).rg : vec2(1.0, 0.0);
-    if (Mode.x > 0.5) light += cone_trace(at, n, own, noise);
+    // Koniler ~10 blok ileriyi okur: hacmin kenarindan once biter
+    float close = vox_near(at, Eye.xyz, 30.0, 44.0);
+    if (Mode.x > 0.5 && close > 0.0) light += cone_trace(at, n, own, noise) * close;
+    own = mix(vec2(1.0, 0.0), own, close);
     // Golge burada hesaba katilmaz: haritadan sert okunan golge, cizilen yumusak
     // golgeyle ust uste gelmez ve kenarinda parlak bir cerceve birakirdi
     light /= lit_open(own, max(dot(n, Sun.xyz), 0.0) * 0.5) + 0.02;
@@ -258,7 +262,7 @@ void main() {
         vec3 b = cross(n, a);
         vec3 q = at + n * 0.03;
         float sun = (sunny(q + a + b) + sunny(q + a - b) + sunny(q - a + b) + sunny(q - a - b)) * 0.25;
-        if (sun > 0.0) shade = mix(1.0, contact(p, n, z, noise), sun);
+        if (sun > 0.0) shade = mix(1.0, contact(p, n, z, noise), sun * Sun.w);
     }
     gl_FragColor = vec4(min(light, vec3(1.6)), shade);
 }"#;
@@ -277,7 +281,7 @@ float clumps(vec3 p) {
     vec3 q = vec3(p.x + Vox.z + Fog.z * 0.45, p.y, p.z + Vox.w) * 0.0490874; // 128 blokta tekrar
     float a = sin(q.x * 2.0 + sin(q.z * 3.0 + Fog.z * 0.05) * 1.3) * sin(q.z * 2.0 + sin(q.x) * 1.7);
     float b = sin(q.x * 5.0 - q.z * 4.0 + q.y * 6.0 + Fog.z * 0.11);
-    return clamp(0.75 + 0.55 * a + 0.25 * b, 0.05, 1.6);
+    return clamp(0.75 + 0.25 * a + 0.12 * b, 0.35, 1.2);
 }
 
 void main() {
@@ -292,6 +296,8 @@ void main() {
     float noise = noise4();
     float c = dot(r, Sun.xyz);
     float phase = 0.35 + 0.51 / pow(max(1.49 - 1.4 * c, 0.02), 1.5) * 0.35;
+    // Sisteki golge cizgileri (huzme) yalnizca kaynaga dogru; baska yanda sis duz aydinlanir
+    float toward = smoothstep(0.05, 0.65, c);
     vec3 sum = vec3(0.0);
     float left = 1.0;
     float before = 0.0;
@@ -302,14 +308,19 @@ void main() {
         vec3 p = Eye.xyz + r * (before + size * noise);
         before = edge;
         vec3 cell = floor(p + 0.5);
-        vec2 l = vox_inside(cell) ? texture2D(VoxLight, vox_uv(cell, 0.0)).rg : vec2(p.y < 0.0 ? 0.0 : 1.0, 0.0);
-        // Duvarin icine denk gelen okuma disarinin isigini tasimasin
-        if (vox_inside(cell) && texture2D(VoxColor, vox_uv(cell, 0.0)).a > 0.5) l = vec2(0.0);
-        // Yakindaki sis saate bagli, uzaktaki hep ayni
-        float density = max(Fog.x, FogSky.w * smoothstep(30.0, 55.0, length(p - Eye.xyz))) * exp(-max(p.y - Fog.y, 0.0) / 11.0) * clumps(p) * mix(0.35, 1.0, l.r);
+        vec2 l = vec2(p.y < 0.0 ? 0.0 : 1.0, 0.0);
+        float close = vox_near(p, Eye.xyz, 36.0, 52.0);
+        if (close > 0.0 && vox_inside(cell)) {
+            // Duvarin icine denk gelen okuma disarinin isigini tasimasin
+            vec2 here = texture2D(VoxColor, vox_uv(cell, 0.0)).a > 0.5 ? vec2(0.0) : texture2D(VoxLight, vox_uv(cell, 0.0)).rg;
+            l = mix(l, here, close);
+        }
+        // Yakindaki sis saate bagli, uzaktaki hep ayni; arasi yavas gecer ki
+        // kameranin cevresinde sissiz bir balon secilmesin
+        float density = max(Fog.x, FogSky.w * smoothstep(8.0, 76.0, length(p - Eye.xyz))) * exp(-max(p.y - Fog.y, 0.0) / 11.0) * clumps(p) * mix(0.35, 1.0, l.r);
         float pass = exp(-density * size);
         vec3 light = FogSky.rgb * pow(l.r, 2.0) + Torch.rgb * pow(l.g, 3.0) * 0.55;
-        if (Fog.w > 0.0) light += SunLight.rgb * (sunny(p - Sun.xyz * 0.8) * smoothstep(0.0, 0.5, l.r) * phase * Fog.w);
+        if (Fog.w > 0.0) light += SunLight.rgb * ((toward > 0.0 ? mix(0.6, sunny(p - Sun.xyz * 0.8), toward) : 0.6) * smoothstep(0.0, 0.5, l.r) * phase * Fog.w);
         sum += light * (left * (1.0 - pass));
         left *= pass;
     }
@@ -358,7 +369,8 @@ vec3 surface(vec2 t, vec3 p) {
     vec3 r = at_depth(t + vec2(Size.z, 0.0)) - p;
     vec3 b = p - at_depth(t - vec2(0.0, Size.w));
     vec3 u = at_depth(t + vec2(0.0, Size.w)) - p;
-    return normalize(cross(dot(l, l) < dot(r, r) ? l : r, dot(b, b) < dot(u, u) ? b : u));
+    vec3 n = cross(dot(l, l) < dot(r, r) ? l : r, dot(b, b) < dot(u, u) ? b : u);
+    return n / max(length(n), 1e-12);
 }
 // Golge haritasindan tek okuma; haritanin disi golgeli sayilir
 float sunny(vec3 p) {
@@ -437,7 +449,7 @@ varying highp vec2 uv;
 uniform sampler2D Scene;
 uniform sampler2D Previous;
 uniform vec4 Eye;  // gecen sure (sn), bastan basla, goz uyumu, isiga alisma
-uniform vec4 Dark; // karanliga alisma
+uniform vec4 Dark; // karanliga alisma; y: su altinda suyun parlakligi (0: su disinda)
 
 // Gunduz manzarasinin olagan (dogrusal) parlakligi: pozlama burada 1.1
 const float DAY_LUMA = 0.10;
@@ -467,7 +479,11 @@ void main() {
         }
     }
     // Gozun ulasmak istedigi pozlama (log2; +1 = iki kat aydinlik)
-    float want = clamp(0.1375 - COMPENSATE * (sum / total - log2(DAY_LUMA)), -1.3, 3.8);
+    float seen = sum / total;
+    // Su altinda goz suyun kendi parlakligina alisir: dibe ya da yuzeye bakmak
+    // goruntuyu acip karartmaz
+    if (Dark.y > 0.0) seen = mix(seen, log2(Dark.y + 0.0002), 0.8);
+    float want = clamp(0.1375 - COMPENSATE * (seen - log2(DAY_LUMA)), -1.3, 3.8);
 
     vec4 p = texture2D(Previous, vec2(0.5));
     float exposure = p.r + p.g;
@@ -518,6 +534,7 @@ uniform vec4 HazeSun; // ufkun Gunes tarafindaki rengi (dogrusal); w: pusun gucu
 uniform vec4 HazeFar; // karsi taraf; w: acik gokyuzu 0..1
 uniform vec4 View;    // tan(yatay/2), tan(dikey/2), bakisin yukseltisi (sin, cos)
 uniform vec4 ToSun;   // Gunes'in yatay yonu: saga, yukari, one
+uniform vec4 Water;   // su altinda: derin suyun rengi (dogrusal), w: yogunluk (0: su disinda)
 
 const float HAND_DEPTH = 0.0501;
 
@@ -596,6 +613,14 @@ void main() {
         }
         // Parlak yere (Gunes'in kendisi) eklenen pus onu soldurmasin
         c += Shafts.rgb * sum.y * (1.0 - 0.95 * clamp(c, 0.0, 1.0)) + Glow.rgb * sum.z * flame;
+    }
+    if (Water.w > 0.0) {
+        // Su kirmiziyi once yutar; uzak, suyun kendi renginde kaybolur
+        float d = texture2D(Depth, uv).r;
+        float z = d < HAND_DEPTH ? 0.0 : Clip.x * Clip.y / (Clip.y - d * (Clip.y - Clip.x));
+        float path = z * length(vec3((uv * 2.0 - 1.0) * View.xy, 1.0));
+        vec3 pass = exp(-vec3(2.0, 1.1, 0.9) * (Water.w * path));
+        c = c * pass + Water.rgb * (1.0 - pass);
     }
     if (Glow.w > 0.0) c += texture2D(Bloom, uv).rgb * Glow.w * flame;
     c *= exposure;

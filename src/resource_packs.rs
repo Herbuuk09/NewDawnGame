@@ -2,7 +2,7 @@ use crate::blocks::{FARMLAND, LEAF_SPRIG, SHORT_GRASS, TALL_GRASS, WHEAT_RIPE, W
 use super::{
     BED, COAL_BLOCK, COAL_ORE, DIRT, FURNACE, GRASS, LEAVES, PLANKS, SAND, SNOW, STONE, WATER, WOOD,
 };
-use super::render::BlockAtlas;
+use super::render::{atlas_slot, set_varied_blocks, BlockAtlas, VARIANTS, VARIED};
 use macroquad::prelude::*;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -42,6 +42,9 @@ pub struct PackManifest {
     pub format: u32,
     #[serde(default)]
     pub blocks: HashMap<String, String>,
+    /// Default paketin doku takimi (bkz. TEXTURE_SET)
+    #[serde(default)]
+    pub texture_set: u32,
     /// Arayuz parcalari: "anahtar": "dosya.png" ya da
     /// {"file": "...", "border": 4 | [sol, ust, sag, alt], "pad": [...], "scale": 2}.
     /// Bozuk bir girdi tum paketi bozmasin diye ham JSON olarak okunur.
@@ -398,26 +401,41 @@ pub fn load_block_faces(files: &BlockFiles) -> [Option<Image>; DIR_COUNT] {
     out
 }
 
-/// Oyuna gomulu bitki dokulari: launcher guncellemede yalnizca exe'yi indirir,
-/// eski kurulumun Default paketinde bunlar yoktur (bitki beyaz kalmasin)
-fn builtin_faces(id: u8) -> [Option<Image>; DIR_COUNT] {
-    macro_rules! png {
-        ($name:literal) => {
-            include_bytes!(concat!("../ResourcePack/Default/blocks/", $name, ".png")).as_slice()
+/// Exe'deki doku takiminin numarasi. Launcher guncellemede yalnizca exe'yi
+/// indirir: diskteki Default daha eskiyse gomulu dokular onun yerine gecer.
+const TEXTURE_SET: u32 = 2;
+
+/// tools/doku/uret.py'nin urettigi dokular (ad, PNG)
+const BUILTIN: &[(&str, &[u8])] = {
+    macro_rules! pngs {
+        ($($name:literal)*) => {
+            &[$(($name, include_bytes!(concat!("../ResourcePack/Default/blocks/", $name, ".png")).as_slice())),*]
         };
     }
-    let bytes = match id {
-        LEAF_SPRIG => png!("leaf_sprig"),
-        SHORT_GRASS => png!("short_grass"),
-        TALL_GRASS => png!("tall_grass"),
-        FARMLAND => png!("farmland"),
-        28 => png!("wheat_stage0"),
-        29 => png!("wheat_stage1"),
-        30 => png!("wheat_stage2"),
-        WHEAT_RIPE => png!("wheat_stage3"),
-        _ => return Default::default(),
-    };
-    Image::from_file_with_format(bytes, None).ok().and_then(|img| block_net::split_faces(&img)).unwrap_or_default()
+    pngs!(
+        "grass" "grass_v1" "grass_v2" "grass_v3" "stone" "stone_v1" "stone_v2" "stone_v3"
+        "dirt" "dirt_v1" "dirt_v2" "dirt_v3" "sand" "sand_v1" "sand_v2" "sand_v3"
+        "snow" "snow_v1" "snow_v2" "snow_v3" "leaves" "leaves_v1" "leaves_v2" "leaves_v3"
+        "wood" "wood_v1" "wood_v2" "wood_v3" "planks" "planks_v1" "planks_v2" "planks_v3"
+        "cobblestone" "cobblestone_v1" "cobblestone_v2" "cobblestone_v3"
+        "coal_ore" "coal_ore_v1" "coal_ore_v2" "coal_ore_v3" "iron_ore" "iron_ore_v1" "iron_ore_v2" "iron_ore_v3"
+        "coal_block" "furnace" "bed" "crafting_table" "chest" "door" "door_upper" "farmland" "leaf_sprig"
+        "short_grass" "tall_grass" "wheat_stage0" "wheat_stage1" "wheat_stage2" "wheat_stage3"
+    )
+};
+
+fn builtin_faces(name: &str) -> [Option<Image>; DIR_COUNT] {
+    BUILTIN
+        .iter()
+        .find(|(n, _)| *n == name)
+        .and_then(|(_, bytes)| Image::from_file_with_format(bytes, None).ok())
+        .and_then(|img| block_net::split_faces(&img))
+        .unwrap_or_default()
+}
+
+/// `VARIED` bir blogun ek dokulari: blocks/<ad>_v1.png .. _v3.png
+fn load_variants(key: &str, load: impl Fn(&str) -> [Option<Image>; DIR_COUNT]) -> Vec<[Option<Image>; DIR_COUNT]> {
+    (1..VARIANTS).map(|k| load(&format!("{key}_v{k}"))).collect()
 }
 
 /// Eksik yuzleri `from`dan doldurur
@@ -477,7 +495,15 @@ pub async fn load_pack_textures(pack: &ResourcePack) -> PackTextures {
     let default = root.join("Default");
     let default_manifest = read_manifest(&default);
     let selected = root.join(&pack.folder);
+    let current = default_manifest.as_ref().is_some_and(|m| m.texture_set >= TEXTURE_SET);
+    let from_default = |key: &str| {
+        let disk = || load_block_faces(&pack_block_files(&default, default_manifest.as_ref(), key, key));
+        let mut faces = if current { disk() } else { builtin_faces(key) };
+        fill_missing(&mut faces, || if current { builtin_faces(key) } else { disk() });
+        faces
+    };
     let mut all_faces: Vec<(u8, [Option<Image>; DIR_COUNT])> = Vec::new();
+    let mut variants: HashMap<u8, Vec<[Option<Image>; DIR_COUNT]>> = HashMap::new();
     for id in [
         GRASS, STONE, DIRT, SAND, WOOD, LEAVES, SNOW, PLANKS, WATER, COAL_ORE, COAL_BLOCK, FURNACE, BED,
         COBBLESTONE, IRON_ORE, CRAFTING_TABLE, CHEST, GLASS, TORCH, DOOR, DOOR_TOP, DOOR_OPEN, DOOR_TOP_OPEN,
@@ -485,11 +511,18 @@ pub async fn load_pack_textures(pack: &ResourcePack) -> PackTextures {
     ] {
         let key = block_key(id);
         // Paketin dosyasi eksik / bozuk / fazla buyukse o yuz Default'tan
-        let mut faces = load_block_faces(&pack_block_files(&selected, Some(&pack.manifest), key, key));
-        fill_missing(&mut faces, || {
-            load_block_faces(&pack_block_files(&default, default_manifest.as_ref(), key, key))
-        });
-        fill_missing(&mut faces, || builtin_faces(id));
+        let from_pack = |key: &str| load_block_faces(&pack_block_files(&selected, Some(&pack.manifest), key, key));
+        let own = pack.folder != "Default";
+        let mut faces = if own { from_pack(key) } else { Default::default() };
+        if VARIED.contains(&id) {
+            // Paket blogu kendi cizdiyse varyantlar da yalniz ondan
+            let drawn = faces.iter().any(|f| f.is_some());
+            let more = if drawn { load_variants(key, from_pack) } else { load_variants(key, from_default) };
+            if more.iter().flatten().any(|f| f.is_some()) {
+                variants.insert(id, more);
+            }
+        }
+        fill_missing(&mut faces, || from_default(key));
         all_faces.push((id, faces));
     }
 
@@ -517,6 +550,8 @@ pub async fn load_pack_textures(pack: &ResourcePack) -> PackTextures {
     if let Ok(mut o) = ORIENTED.write() {
         *o = oriented;
     }
+
+    set_varied_blocks(&variants.keys().copied().collect::<Vec<u8>>());
 
     let mut textures = HashMap::new();
     let mut images = Vec::new();
@@ -546,7 +581,22 @@ pub async fn load_pack_textures(pack: &ResourcePack) -> PackTextures {
                 }
             };
             textures.insert((id, dir as u8), tex);
-            images.push(((id, dir as u8), image));
+            let Some(slot) = atlas_slot((id, dir as u8)) else {
+                continue;
+            };
+            // Eksik varyantin yerine blogun kendi dokusu
+            let mut slots = vec![slot];
+            if VARIED.contains(&id) {
+                let mut more = variants.remove(&id).unwrap_or_else(|| vec![Default::default(); VARIANTS - 1]);
+                for (k, faces) in more.iter_mut().enumerate() {
+                    match faces[dir].take() {
+                        Some(img) => images.push((vec![slot + 1 + k], img)),
+                        None => slots.push(slot + 1 + k),
+                    }
+                }
+                variants.insert(id, more);
+            }
+            images.push((slots, image));
         }
     }
 
@@ -1093,11 +1143,16 @@ mod tests {
     }
 
     #[test]
-    fn plant_textures_are_built_in() {
-        for id in (SHORT_GRASS..=WHEAT_RIPE).chain([LEAF_SPRIG]) {
-            assert!(builtin_faces(id).iter().all(|f| f.is_some()), "{id}");
+    fn textures_are_built_in() {
+        for id in (SHORT_GRASS..=WHEAT_RIPE).chain([LEAF_SPRIG]).chain(VARIED) {
+            assert!(builtin_faces(block_key(id)).iter().all(|f| f.is_some()), "{id}");
         }
-        assert!(builtin_faces(STONE).iter().all(|f| f.is_none()));
+        for id in VARIED {
+            assert!(load_variants(block_key(id), builtin_faces).iter().flatten().all(|f| f.is_some()), "{id}");
+        }
+        assert!(builtin_faces("glass").iter().all(|f| f.is_none()));
+        let m = read_manifest(&Path::new("ResourcePack").join("Default")).unwrap();
+        assert_eq!(m.texture_set, TEXTURE_SET);
     }
 
     /// Default/blocks'taki eski dosyalari (tek kare + <ad>_side ...) blok

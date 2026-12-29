@@ -1,12 +1,12 @@
-//! Aclik (tokluk). Tokluk 0..MAX_FOOD; gostergede 5 simge (her simge 2 puan,
-//! yarim simge olur).
+//! Aclik (tokluk). Tokluk 0..MAX_FOOD; gostergede sag ustteki simgenin
+//! hali (ui/hud.rs hunger_level).
 //!
 //! Yorgunluk (exhaustion) zamanla ve hareketle birikir; her 1.0 yorgunluk 1
 //! tokluk puani yer. Tokluk REGEN_MIN_FOOD ve ustundeyse can dolar (her
 //! HEALTH_STEP puan REGEN_EXHAUST yorgunluk), 0'da STARVE_SECS'de HEALTH_STEP puan gider.
 use super::{food_value, Inventory, HEALTH_STEP};
 
-/// Tam tokluk (5 simge x 2 puan)
+/// Tam tokluk
 pub const MAX_FOOD: i32 = 10;
 /// Can bu toklukta ve ustunde yenilenir
 pub const REGEN_MIN_FOOD: i32 = 6;
@@ -147,11 +147,6 @@ impl Hunger {
         self.eating = Some(Eating { slot, id, secs });
         false
     }
-
-    /// Yeme ilerlemesi 0..1 (yemiyorsa None)
-    pub fn eat_progress(&self) -> Option<f32> {
-        self.eating.map(|e| (e.secs / EAT_SECS).clamp(0.0, 1.0))
-    }
 }
 
 #[cfg(test)]
@@ -215,7 +210,7 @@ mod tests {
         // EAT_SECS dolmadan bitmez (ilk kare yemeyi baslatir)
         assert!(!h.tick_eating(&mut inv, 10, true, 0.016));
         assert!(!h.tick_eating(&mut inv, 10, true, EAT_SECS - 0.1));
-        assert!(h.eat_progress().unwrap() > 0.8);
+        assert!(h.eating.unwrap().secs > 0.8 * EAT_SECS);
         assert!(h.tick_eating(&mut inv, 10, true, 0.2));
         assert_eq!(h.food, 7);
         assert_eq!(inv.slots[10].unwrap().count, 2, "bir tane harcandi");
@@ -245,7 +240,7 @@ mod tests {
         assert!(!h.tick_eating(&mut inv, 10, true, 1.0));
         // Yuva degisince bastan
         assert!(!h.tick_eating(&mut inv, 11, true, 0.5));
-        assert!((h.eat_progress().unwrap() - 0.0).abs() < 1e-6);
+        assert!(h.eating.unwrap().secs < 1e-6);
         // Yemek olmayan esya
         assert!(!h.tick_eating(&mut inv, 4, true, 5.0));
         assert_eq!(inv.slots[4].unwrap().count, 5);

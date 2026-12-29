@@ -372,7 +372,9 @@ impl App {
                 self.game.world.unsaved_changes = true;
             }
             NetEvent::Corpse(data) => {
-                push_corpse(&mut self.game.world.corpses, Corpse::from_data(data));
+                let mut corpse = Corpse::from_data(data);
+                corpse.start = self.dying_player(corpse.pos);
+                push_corpse(&mut self.game.world.corpses, corpse);
                 self.game.world.unsaved_changes = true;
             }
             NetEvent::CorpseSlots { id, slots } => {
@@ -439,6 +441,17 @@ impl App {
         }
     }
 
+    /// Bu yerde yeni olen oyuncunun son ani (bkz. `Corpse::start`)
+    fn dying_player(&self, at: Vec3) -> Option<(Vec3, Pose, Vec3)> {
+        const NEAR: f32 = 1.5;
+        let g = &self.game;
+        if g.health.dead && g.player.pos.distance(at) < NEAR {
+            return Some(super::draw::last_moment(g));
+        }
+        let r = self.net.remotes.values().map(|r| &r.avatar).find(|a| a.pos.distance(at) < NEAR)?;
+        Some((r.pos, r.pose(), r.velocity()))
+    }
+
     /// Katilmaya calisirken 15 sn'de baglanamazsa vazgec
     fn watch_connection(&mut self, dt: f32) {
         let net = &mut self.net;
@@ -503,11 +516,11 @@ mod tests {
     fn remote_player_swing_seq_triggers_one_swing() {
         let mut r = RemotePlayer::new();
         r.apply_state(PlayerStateData { swing_seq: 9, crouch: true, ..state([0.0, 20.0, 0.0]) }, 0.0);
-        r.avatar.tick(1.0 / 60.0);
+        r.avatar.tick(1.0 / 60.0, &|_| None);
         assert_eq!(r.avatar.pose().swing, 0.0, "ilk durum vurus degil");
         assert!(r.avatar.pose().crouch);
         r.apply_state(PlayerStateData { swing_seq: 10, ..state([0.0, 20.0, 0.0]) }, 0.05);
-        r.avatar.tick(1.0 / 60.0);
+        r.avatar.tick(1.0 / 60.0, &|_| None);
         assert!(r.avatar.pose().swing > 0.0);
         assert!(!r.avatar.pose().crouch);
     }

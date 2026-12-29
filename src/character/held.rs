@@ -44,7 +44,7 @@ pub(super) fn draw_item(m: Mat4, id: u8, textures: &HashMap<(u8, u8), Texture2D>
         batch.flush();
         let tip = m * Mat4::from_translation(vec3(0.0, 0.0, 0.45)) * Mat4::from_rotation_x(FRAC_PI_2);
         let tint = LIGHT_TINT.with(|t| t.replace([1.0, 1.0, 1.0]));
-        crate::render::add_flame(&mut batch, &tip, Vec3::ZERO, 0.15);
+        crate::render::add_flame(&mut batch, &tip, Vec3::ZERO, 0.15, 1.0);
         LIGHT_TINT.with(|t| t.set(tint));
         crate::render::flush_flames(&mut batch);
         return;
@@ -237,10 +237,12 @@ pub fn draw_first_person_hand(
         eye.extend(1.0),
     );
 
-    // Yururken sallanma: yanlara yay, asagi yukari zipla
-    let a = anim.amount.min(1.2);
-    let bob_x = anim.phase.sin() * 0.035 * a;
-    let bob_y = -(anim.phase.cos()).abs() * 0.03 * a + 0.012 * a;
+    // Kosarken sallanma: yanlara yay, asagi yukari zipla. Yururken el govdenin
+    // agirligini biraz gecikmeyle izler: basan ayagin yanina kayar, basista coker. Bas donerken el geride kalir
+    let a = anim.amount.min(1.2) * (1.0 - anim.tread());
+    let (side, high) = animator::weight(anim.phase - 0.45);
+    let bob_x = anim.phase.sin() * 0.035 * a - side * 0.014 * anim.tread() - anim.turn.x * 0.022;
+    let bob_y = -anim.phase.cos().powi(2) * 0.03 * a + 0.012 * a + high * 0.009 * anim.tread() - anim.turn.y * 0.016;
     // Dururken hafif nefes alma: kol goguse gore biraz gec kalir
     let breath = anim.breath(0.25);
     let breathe = breath * 0.011;

@@ -43,6 +43,7 @@ impl App {
         if client {
             g.mobs.players_buf = players;
             g.mobs.tick_mirror(f.dt);
+            g.mobs.tick_bodies(&g.world, f.dt);
             return;
         }
         let started = Instant::now();
@@ -60,6 +61,7 @@ impl App {
         let allow_spawn = self.bench.as_ref().is_none_or(|b| b.wild_mobs());
         g.mobs.tick(&g.world, f.dt, &players, allow_spawn);
         g.mobs.players_buf = players;
+        g.mobs.tick_bodies(&g.world, f.dt);
         if let Some(b) = self.bench.as_mut() {
             b.add(bench::S_MOBS, started);
         }

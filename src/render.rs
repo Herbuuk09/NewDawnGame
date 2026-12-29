@@ -49,13 +49,14 @@ const CHUNK_VERTEX: &str = r#"#version 100
 // [World-RAM] 8 bayt, dort 16 bit alan (bkz. render/mesh.rs ChunkVertex):
 // x | golge << 11 | su << 13 | ince z << 14 | ince uv << 15, y | sutun << 11, z | satir << 11, (u+128) | (v+128) << 8
 attribute vec4 position;
-// Isik: x gokyuzu 0..60, y blok (mesale) 0..60, z isik geciren malzeme, w ince konum (mesh.rs)
+// Isik: x gokyuzu 0..60, y blok (mesale) 0..60, z isik geciren malzeme + 4 * doku degisimi + 16 * suya bakan yuz, w ince konum (mesh.rs)
 attribute vec4 light;
 
 varying mediump vec2 uv;
-varying mediump vec2 cell;
+// xy: atlas hucresi, z: doku degisimi (atlas.rs vary_style)
+varying mediump vec3 cell;
 varying highp vec3 wpos;
-// x: yuz golgesi, y: gokyuzu isigi 0..1, z: blok isigi 0..1, w: malzeme
+// x: yuz golgesi, y: gokyuzu isigi 0..1, z: blok isigi 0..1, w: malzeme (-1: suya bakan yuz)
 varying mediump vec4 lit;
 
 uniform mat4 Projection;
@@ -82,19 +83,25 @@ void main() {
     gl_Position = Projection * vec4(world, 1);
     // Golge tablosu: render/mesh.rs SHADES ile ayni sira
     float shade = si < 0.5 ? 255.0 : (si < 1.5 ? 128.0 : (si < 2.5 ? 204.0 : 166.0));
-    lit = vec4(shade / 255.0, light.xy / 60.0, light.z);
+    float wet = step(16.0, light.z);
+    float vary = floor((light.z - wet * 16.0) * 0.25);
+    lit = vec4(shade / 255.0, light.xy / 60.0, wet > 0.5 ? -1.0 : light.z - vary * 4.0);
     wpos = world;
     float v8 = floor(position.w * (1.0 / 256.0));
     uv = (vec2(position.w - v8 * 256.0, v8) - 128.0) * uv_unit(hi.x);
-    cell = hi.yz * Inset.y;
+    cell = vec3(hi.yz * Inset.y, vary);
 }"#;
 
 const CHUNK_FRAGMENT: &str = r#"#version 100
 precision highp float;
 varying mediump vec2 uv;
-varying mediump vec2 cell;
+varying mediump vec3 cell;
 varying highp vec3 wpos;
 varying mediump vec4 lit;
+// Kenar yumusatmada (MSAA) yuzeyin disina dusen piksel merkezinde isik 0..1'i
+// asar, uzakta kizil noktalar yanip sonerdi. main() basinda sinirlanir.
+vec4 lit_safe;
+#define lit lit_safe
 
 uniform sampler2D Texture;
 uniform mediump vec4 Inset;
@@ -126,14 +133,18 @@ uniform mediump vec4 SkyFar;
 uniform highp vec3 SkyTop;
 //VOXELS
 //WAVES
-// Akinti (rg: hiz, b: kopuk, a: su) ve halkalar (rg: egim; blok basina 4)
+// Akinti (rg: hiz, b: cevredeki engeller, a: su) ve halkalar (rg: egim, b: sirt; blok basina 4)
 uniform sampler2D Flow;
 uniform sampler2D Ripple;
+// Suyun arkasindaki sahnenin derinligi; xy: yakin, uzak, zw: 1 / ekran (0: derinlik yok)
+uniform sampler2D Behind;
+uniform highp vec4 Deep;
 
 // Hucrenin isigi: rgb = renk * parlaklik, a = isigin gokyuzunden gelen payi.
 // Ayni formul: SceneLight::tint. `n` = yuzun yonu (bilinmiyorsa 0)
 vec4 cell_light(vec3 n) {
-    float sky = lit.y * Light.x;
+    // Su altinda isik derine yavas soner: dip birkac blokta kararmasin
+    float sky = (lit.w < -0.5 ? pow(max(lit.y, 0.0), 0.45) : lit.y) * Light.x;
     float blk = lit.z;
     for (int i = 0; i < 4; i++) {
         vec4 h = Held[i];
@@ -229,11 +240,14 @@ float cloud_light() {
 // Bitkinin ince yuzleri yerin isigini alir: iki yani da, her yonde ayni parlar
 vec3 face_normal() {
     if (lit.w > 2.5) return vec3(0.0, 1.0, 0.0);
-    vec3 n = normalize(cross(dFdx(wpos), dFdy(wpos)));
+    // Tam yandan gorunen yuzde carpim sifir olabilir: sifira bolunmesin
+    highp vec3 n = cross(dFdx(wpos), dFdy(wpos));
+    n /= max(length(n), 1e-12);
     return dot(n, Eye.xyz - wpos) < 0.0 ? -n : n;
 }
 
-// Isinin gordugu gokyuzu (daytime::sky_color_at'in ozeti), bulutlar ve Gunes
+// Isinin gordugu gokyuzu (daytime::sky_color_at'in ozeti), Gunes ve bulutlar
+// (silik: parlak kareleri suyun desenini bozmasin)
 vec3 sky_seen(vec3 p, vec3 d) {
     float side = dot(d.xz, normalize(Sun.xz + 0.0001)) * 0.5 + 0.5;
     vec3 c = mix(mix(SkyFar.rgb, SkySun.rgb, side), SkyTop.rgb, pow(clamp(d.y, 0.0, 1.0), 0.55));
@@ -242,7 +256,7 @@ vec3 sky_seen(vec3 p, vec3 d) {
         highp vec2 t = (p.xz + d.xz * ((Eye.w - p.y) / d.y) - Cloud.xy) * Cloud.z;
         vec2 e = abs(t / 128.0 - 0.5);
         float there = 1.0 - smoothstep(0.35, 0.48, max(e.x, e.y));
-        if (there > 0.0) c = mix(c, vec3(SkyFar.w), there * 0.9 * step(0.5, texture2D(Clouds, (floor(t) + 0.5) / 128.0).r));
+        if (there > 0.0) c = mix(c, vec3(SkyFar.w), there * 0.22 * step(0.5, texture2D(Clouds, (floor(t) + 0.5) / 128.0).r));
     }
     return c;
 }
@@ -259,7 +273,9 @@ vec3 trace(vec3 p, vec3 d) {
                                  : (next.y < next.z ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0));
         next += m * dd;
         cell += m * s;
-        if (!vox_inside(cell)) break;
+        // Uzaktaki blogun yansimasi gokyuzune karisir
+        float close = vox_near(cell, Eye.xyz, 36.0, 52.0);
+        if (close <= 0.0 || !vox_inside(cell)) break;
         vec4 v = texture2D(VoxColor, vox_uv(cell, 0.0));
         if (v.a < 0.5) continue;
         vec3 front = cell - m * s;
@@ -277,63 +293,95 @@ vec3 trace(vec3 p, vec3 d) {
             lit = mix(lit, face * AMBIENT + SunColor.rgb * (DIRECT * vis * max(dot(-m * s, Sun.xyz), 0.0)), Sun.w * sky / max(sky + blk, 0.001));
         }
         vec3 warm = mix(vec3(1.0), LightColor.rgb, clamp((blk - sky) * 2.0, 0.0, 1.0));
-        return v.rgb * warm * bright * lit;
+        vec3 c = v.rgb * warm * bright * lit;
+        return close < 1.0 ? mix(sky_seen(p, d), c, close) : c;
     }
     return sky_seen(p, d);
 }
 
-// Suyun yuzunun egimi: buyuk dalga, kipirti ve halkalar. Piksel piksel
-vec2 water_tilt(float far) {
-    highp vec2 p = (floor(wpos.xz * 8.0) + 0.5) / 8.0;
-    highp vec2 w = mod(p + Wave.xy, 256.0) * (6.28318 / 128.0);
-    float t = Wave.z;
-    vec2 tilt = vec2(sin(w.x * 23.0 + w.y * 11.0 + t * 1.3) + sin(w.x * 41.0 - w.y * 29.0 - t * 1.9),
-                     sin(w.y * 27.0 - w.x * 13.0 + t * 1.1) + sin(w.y * 47.0 + w.x * 31.0 + t * 1.7)) * 0.012;
-    if (Wave.w > 0.5) {
-        tilt -= wave(p).xz * 0.8;
-        float ring = 1.0 - smoothstep(22.0, 28.0, distance(wpos.xz, Eye.xz));
-        if (ring > 0.0) tilt -= (texture2D(Ripple, (p + Wave.xy + 0.5) / 64.0).rg - 128.0 / 255.0) * (2.0 * ring);
-    }
-    return tilt / (1.0 + far * 0.02);
-}
-
-float flow_noise(highp vec2 p) {
+// `size`: desenin basa dondugu boy
+float ring_noise(highp vec2 p, float size) {
     highp vec2 i = floor(p);
     vec2 f = p - i;
     f = f * f * (3.0 - 2.0 * f);
-    highp vec4 n = mod(vec4(i, i + 1.0), 256.0);
+    highp vec4 n = mod(vec4(i, i + 1.0), size);
     highp vec4 h = fract(sin(vec4(dot(n.xy, vec2(12.9898, 78.233)), dot(n.zy, vec2(12.9898, 78.233)),
                                   dot(n.xw, vec2(12.9898, 78.233)), dot(n.zw, vec2(12.9898, 78.233)))) * 43758.5453);
     return mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y);
 }
 
-// Akintiyla suruklenen acik cizgiler ve kayanin cevresindeki kopuk (0..1).
-// Desen iki kopya halinde akar; biri basa donerken digeri gorunur.
-float water_foam(float far) {
-    float near = 1.0 - smoothstep(60.0, 84.0, far);
-    if (near <= 0.0) return 0.0;
-    highp vec2 p = mod(wpos.xz + Wave.xy, 256.0);
-    vec4 f = texture2D(Flow, (p + 0.5) / 256.0);
-    vec2 v = (f.rg - 128.0 / 255.0) * 4.0;
-    float speed = length(v);
-    if (speed < 0.05) return 0.0;
-    float phase = Wave.z / 2.6179939;
-    float a = fract(phase);
-    float b = fract(phase + 0.5);
-    highp vec2 pa = floor((p - v * (a - 0.5) * 2.6179939) * 8.0) / 8.0;
-    highp vec2 pb = floor((p - v * (b - 0.5) * 2.6179939) * 8.0) / 8.0;
-    float n = mix(flow_noise(pa) * 0.6 + flow_noise(pa * 2.0 + 7.0) * 0.4,
-                  flow_noise(pb + 31.0) * 0.6 + flow_noise(pb * 2.0 + 57.0) * 0.4, abs(a - 0.5) * 2.0);
-    // Acik suda ince cizgiler, hiz arttikca cogalir
-    float line = (1.0 - smoothstep(0.025, 0.05, abs(n - 0.5))) * smoothstep(0.06, 0.8, speed) * 0.45;
-    // Kopuk kayada yogun, arkasindaki izde seyrek (dokuda kayanin kendisi bostur)
-    float white = min(f.b / max(f.a, 0.35) * (1.0 + 0.8 * (1.0 - f.a)), 1.0);
-    float foam = smoothstep(0.02, 0.06, n - 0.72 + white * 0.36) * smoothstep(0.03, 0.2, white) * 0.75;
-    return max(line, foam) * near;
+// Dalganin yuksekligi, `p` dunyadaki yer. Durgun suda yerinde kipirdar;
+// akintida desen suyla ilerler (iki kopya halinde: biri basa donerken digeri
+// gorunur), akis zayifladikca durgun hale karisir.
+float water_height(highp vec2 p, float t) {
+    vec2 sway = vec2(sin(t * 0.3), cos(t * 0.4)) * 0.7;
+    float h = (ring_noise(p * 1.125 + sway, 288.0) - 0.5) * 1.15 + (ring_noise(p * 2.625 - sway.yx * 1.4, 672.0) - 0.5) * 0.7;
+    vec2 v = (texture2D(Flow, (p + 0.5) / 256.0).rg - 128.0 / 255.0) * 4.0;
+    float moving = smoothstep(0.04, 0.35, length(v));
+    if (moving > 0.0) {
+        // Kopyalar her yerde ayni anda degismesin
+        float phase = t / 3.9269908 + ring_noise(p * 0.125, 32.0);
+        float a = fract(phase);
+        highp vec2 pa = p - v * ((a - 0.5) * 3.9269908);
+        highp vec2 pb = p - v * ((fract(phase + 0.5) - 0.5) * 3.9269908);
+        float ha = ring_noise(pa * 1.125, 288.0) * 1.15 + ring_noise(pa * 2.625, 672.0) * 0.6;
+        float hb = ring_noise(pb * 1.125 + 31.0, 288.0) * 1.15 + ring_noise(pb * 2.625 + 57.0, 672.0) * 0.6;
+        h = mix(h, mix(ha, hb, abs(a - 0.5) * 2.0) - 0.875, moving);
+    }
+    float ring = 1.0 - smoothstep(22.0, 28.0, distance(p, Eye.xz + Wave.xy + 256.0 * floor((p - Eye.xz - Wave.xy) / 256.0 + 0.5)));
+    if (ring > 0.0) h += (texture2D(Ripple, (p + 0.5) / 64.0).b - 128.0 / 255.0) * (2.4 * ring);
+    return h;
+}
+
+// Suyun yuzu: iri kare dalgalar (blok basina 8), saniyede 12 kare. xy: egim,
+// z: uc kademeli, birbirine yakin ton (sade dursun). `fine`: karelerin secilebildigi yakinlik
+vec3 water_waves(highp vec2 at, float fine) {
+    vec2 slow = wave(wpos.xz).xz * 0.6;
+    if (Wave.w < 0.5 || fine <= 0.0) return vec3(-slow, 1.0);
+    highp vec2 p = (floor(at * 8.0) + 0.5) / 8.0;
+    float t = floor(Wave.z * 12.0) / 12.0;
+    float h = water_height(p, t);
+    vec2 g = vec2(water_height(p + vec2(0.125, 0.0), t), water_height(p + vec2(0.0, 0.125), t)) - h;
+    float level = floor(clamp(h * 0.62 + 0.5, 0.0, 0.999) * 3.0) / 2.0;
+    return vec3(-slow - g * 0.05 * fine, mix(1.0, mix(0.94, 1.06, level), fine));
+}
+
+// En yakin engele uzaklik (blok; 1'den uzaksa 9). `mask`: cevredeki 8 hucre
+// (world/water.rs AROUND), `f`: hucrenin icindeki yer
+float obstacle_distance(float mask, vec2 f) {
+    vec4 side = step(0.5, fract(floor(mask / vec4(1.0, 2.0, 4.0, 8.0)) * 0.5));
+    vec4 corner = step(0.5, fract(floor(mask / vec4(16.0, 32.0, 64.0, 128.0)) * 0.5));
+    vec2 g = 1.0 - f;
+    vec4 a = mix(vec4(9.0), vec4(f.x, g.x, f.y, g.y), side);
+    vec4 b = mix(vec4(9.0), vec4(length(f), length(vec2(g.x, f.y)), length(vec2(f.x, g.y)), length(g)), corner);
+    a = min(a, b);
+    return min(min(a.x, a.y), min(a.z, a.w));
+}
+
+// Engellerin ve kiyinin dibinden ayrilmayan kopuk; ince kirik halkalar
+// halinde disari yayilip soner (0..1). Blok basina 16 kare
+float water_foam(highp vec2 at, float fine) {
+    highp vec2 c = (floor(at * 16.0) + 0.5) / 16.0;
+    highp vec2 cell = floor(c + 0.5);
+    float mask = floor(texture2D(Flow, (cell + 0.5) / 256.0).b * 255.0 + 0.5);
+    if (mask < 0.5) return 0.0;
+    float o = obstacle_distance(mask, c + 0.5 - cell);
+    float t = floor(Wave.z * 12.0) / 12.0;
+    float n = ring_noise(c * 3.1875 + vec2(sin(t * 0.3), cos(t * 0.2)) * 0.8, 816.0);
+    float edge = 0.07 + 0.13 * n + 0.025 * sin(t * 1.1 + (c.x * 81.0 + c.y * 122.0) * (6.2831853 / 256.0));
+    float foam = step(o, edge) * 0.56;
+    foam = max(foam, step(o, edge + 0.09) * step(0.62, ring_noise(floor(at * 16.0), 4096.0)) * 0.34);
+    for (int i = 0; i < 2; i++) {
+        float k = float(i);
+        float q = fract(t / 6.2831853 + k * 0.5);
+        float on = step(abs(o - 0.12 - q * 0.8 - (n - 0.5) * 0.16), 0.045) * step(0.34 + q * 0.35, ring_noise(c * 4.0 + k * 7.0, 1024.0));
+        foam = max(foam, on * (1.0 - q) * 0.75 * fine);
+    }
+    return foam;
 }
 
 // Suyun yuzu: hafif dalgali ayna. Dik bakinca dibi, yatay bakinca yansimayi gosterir
-vec4 water_mirror(vec4 water, vec2 tilt) {
+vec4 water_mirror(vec4 water, vec2 tilt, float foam) {
     vec3 to = wpos - Eye.xyz;
     float far = length(to);
     vec3 n = normalize(vec3(tilt, 1.0).xzy);
@@ -342,9 +390,68 @@ vec4 water_mirror(vec4 water, vec2 tilt) {
     float f = 0.04 + 0.96 * pow(1.0 - clamp(dot(-to / far, n), 0.0, 1.0), 5.0);
     // Kapali yerde (magara) gokyuzu yansimaz
     vec3 seen = trace(vec3(wpos.x, wpos.y, wpos.z), d) * mix(0.15, 1.0, smoothstep(0.1, 0.7, lit.y));
-    f = clamp(f * 1.15, 0.0, 0.92);
+    // Kopuk yansitmaz
+    f = clamp(f * 1.15, 0.0, 0.92) * (1.0 - foam);
     float a = water.a + (1.0 - water.a) * f;
     return vec4((water.rgb * water.a * (1.0 - f) + seen * f) / max(a, 0.001), a);
+}
+
+// Bakis isininin su icindeki yolu (blok): yuzeyden arkasindaki seye kadar
+float water_path(float far) {
+    if (Deep.z <= 0.0) return 3.0;
+    highp float d = texture2D(Behind, gl_FragCoord.xy * Deep.zw).r;
+    highp float k = Deep.y - Deep.x;
+    // Iki derinligin dogrusal uzakliklarinin orani
+    return far * max((Deep.y - gl_FragCoord.z * k) / max(Deep.y - d * k, 0.000001) - 1.0, 0.0);
+}
+
+// Ustten bakis: yol uzadikca su koyulasir ve dibi orter
+vec4 water_body(vec4 c, float path, float foam) {
+    c.rgb *= mix(1.06, 0.78, 1.0 - exp(-0.35 * path));
+    c.a = mix(1.0 - (1.0 - c.a * 0.68) * exp(-0.7 * path), 0.95, foam);
+    return c;
+}
+
+// Alttan bakis: gokyuzu yalnizca tepedeki pencereden, dalgayla kirilarak ve
+// los gorunur; yanlara dogru yuzey derin suyun rengini yansitir
+vec4 water_ceiling(vec4 c, vec2 tilt) {
+    vec3 d = normalize(wpos - Eye.xyz);
+    float up = dot(d, normalize(vec3(tilt * 3.0, 1.0).xzy));
+    float open = smoothstep(0.58, 0.82, up);
+    c.rgb = c.rgb * mix(0.55, 1.35, open) + SunColor.rgb * (0.5 * Sun.w * open * pow(max(dot(d, Sun.xyz), 0.0), 24.0));
+    c.a = mix(0.97, 0.84, open);
+    return c;
+}
+
+// Ayni dokunun tekrari goze batmasin: blogun yerinden varyant, ayna ve
+// ceyrek donus secilir. Doku yeri dunyadan gelir: birlestirilmis yuzler
+// yeniden kurulunca secim degismez. xy: dokudaki yer (0..1), z: varyant,
+// w: bloklar boyunca suren hafif ton farki
+vec4 varied_uv() {
+    vec3 n = floor(face_normal() + 0.5);
+    // wpos kameranin cevresine gore: Wave.xy dunyadaki yere cevirir (256'da
+    // basa doner; asagidaki ton deseni de)
+    highp vec3 p = wpos + 0.5 + vec3(Wave.x, 0.0, Wave.y);
+    highp vec3 b = mod(floor(p - n * 0.25), 256.0);
+    highp vec2 at = abs(n.y) > 0.5 ? p.xz : vec2(p.x * n.z - p.z * n.x, -p.y);
+    highp vec3 h = fract((b + n * 7.0) * vec3(0.1031, 0.1030, 0.0973));
+    h += dot(h, h.yzx + 33.33);
+    highp float pick = fract((h.x + h.y) * h.z) * 4.0;
+    highp float turn = fract(pick) * 4.0;
+    vec2 f = fract(at) - 0.5;
+    if (cell.z > 1.5 && fract(turn) > 0.5) f.x = -f.x;
+    if (cell.z > 2.5) {
+        if (mod(floor(turn), 2.0) > 0.5) f = vec2(-f.y, f.x);
+        if (turn >= 2.0) f = -f;
+    }
+    highp vec2 wide = floor(at * 16.0) / 16.0;
+    float tone = ring_noise(wide * 0.1875 + b.y * 3.0 * abs(n.y), 48.0) * 0.65 + ring_noise(wide * 0.5625 + 40.0, 144.0) * 0.35;
+    return vec4(clamp(f + 0.5, 0.0, 0.9999), floor(pick), 0.95 + 0.10 * tone);
+}
+
+// Blogun ustundeki suyun derinligi (blok; suda degilse 0)
+float water_over() {
+    return lit.w < -0.5 ? (1.0 - lit.y) * 15.0 : 0.0;
 }
 
 vec3 sunlight(vec3 albedo) {
@@ -356,7 +463,11 @@ vec3 sunlight(vec3 albedo) {
     vec3 sh = vec3(1.0, 0.0, 1.0);
     if (ndl > 0.0 || snow * SunColor.w > 0.0) sh = soft_shadow(n, ndl);
     // Harita disinda (uzak): acik gokyuzu goren yer aydinlik
-    float vis = mix(sh.x, smoothstep(0.8, 1.0, lit.y), sh.z) * smoothstep(0.0, 0.25, lit.y) * cloud_light();
+    bool wet = lit.w < -0.5;
+    float vis = mix(sh.x, wet ? 1.0 : smoothstep(0.8, 1.0, lit.y), sh.z) * smoothstep(0.0, 0.25, lit.y) * cloud_light();
+    // Su isigi dagitir: derinde golge secilmez, dogrudan isik soner
+    float deep = water_over();
+    vis = mix(vis, 0.6, 1.0 - exp(-0.30 * deep)) * exp(-0.12 * deep);
     // Kar: isik yuzeyin altinda dagilir, yuz donerken yumusak kararir
     float wrap = 0.45 * snow * SunColor.w;
     float direct = max((ndl + wrap) / (1.0 + wrap), 0.0);
@@ -366,40 +477,66 @@ vec3 sunlight(vec3 albedo) {
 #endif
 
 void main() {
+#undef lit
+    lit_safe = vec4(clamp(lit.xyz, 0.0, 1.0), lit.w);
+#define lit lit_safe
     // Birlestirilmis (greedy) yuzlerde doku tekrar etsin: atlas icinde fract.
     // Her doku pikselinin tam ortasi okunur: butun pikseller esit genislikte
     // (eskiden kenardaki pikseller yarim cizilir, desen blok sinirinda bozulurdu)
-    highp vec2 t = (floor(fract(uv) * (0.5 / Inset.x)) + 0.5) * (2.0 * Inset.x);
+    // Bitkide tekrar yok: MSAA'da kenar pikseli dokunun disina tasip basa
+    // sarar, otun dibi tepesinde havada kesik koyu bir cizgi olurdu
+    vec4 at = vec4(lit.w > 2.5 ? clamp(uv, 0.0, 0.9999) : fract(uv), 0.0, 1.0);
+#ifdef ND_DERIV
+    if (cell.z > 0.5) at = varied_uv();
+#endif
+    highp vec2 t = (floor(at.xy * (0.5 / Inset.x)) + 0.5) * (2.0 * Inset.x);
     // MIPMAP (Dev-A): ATLAS_SAMPLE seviyeyi fract'siz UV'den secer (dikis
     // olmasin); tanimi atlas.rs chunk_shader_sources'ta (GLSL surumune gore).
     // Inset.z / Inset.w: mipmap'li atlasta doku yuvanin ortasinda (bkz.
     // BlockAtlas::shader_inset; mipmap kapaliyken 1 ve 0, eskisiyle ayni).
-    gl_FragColor = ATLAS_SAMPLE(Texture, cell + (Inset.w + t * Inset.z) * Inset.y,
+    gl_FragColor = ATLAS_SAMPLE(Texture, cell.xy + (Inset.w + t * Inset.z + vec2(at.z, 0.0)) * Inset.y,
         uv * (Inset.z * Inset.y));
+    gl_FragColor.rgb *= at.w;
     // Cam gibi delikli dokular: saydam pikseller cizilmez (su gecisinde 0)
     if (gl_FragColor.a < Light.w) discard;
 #ifdef ND_DERIV
-    // Suyun ust yuzu (su gecisinde Light.w 0): dalganin isikli yani ve kopuk
+    // Suyun ust yuzu (su gecisinde Light.w 0): pikselli dalga ve kopuk
     bool top = Light.w < 0.25 && lit.x > 0.95;
     vec2 tilt = vec2(0.0);
+    float foam = 0.0;
     if (top) {
         float far = distance(wpos, Eye.xyz);
-        tilt = water_tilt(far);
-        gl_FragColor.rgb *= clamp(1.0 + dot(tilt, vec2(1.9, 1.3)), 0.6, 1.5);
+        // Bir ekran pikseline sigan su karesi: uzakta desen titremeden silinir
+        highp vec2 wide = max(abs(dFdx(wpos.xz)), abs(dFdy(wpos.xz))) * 8.0;
+        float fine = 1.0 - smoothstep(1.0, 4.0, max(wide.x, wide.y));
+        highp vec2 at = mod(wpos.xz + Wave.xy, 256.0);
+        vec3 waves = water_waves(at, fine);
+        tilt = waves.xy / (1.0 + far * 0.02);
+        gl_FragColor.rgb *= waves.z;
         if (Wave.w > 0.5) {
-            float foam = water_foam(far);
-            gl_FragColor = mix(gl_FragColor, vec4(0.86, 0.94, 1.0, 0.92), foam);
+            foam = water_foam(at, fine) * (1.0 - smoothstep(60.0, 84.0, far));
+            gl_FragColor = mix(gl_FragColor, vec4(0.80, 0.91, 0.95, 0.92), foam);
         }
     }
+    gl_FragColor.rgb *= exp(-water_over() * vec3(0.10, 0.03, 0.0));
     if (Sun.w + SunColor.w > 0.0) {
         gl_FragColor.rgb = sunlight(gl_FragColor.rgb);
     } else {
         gl_FragColor.rgb *= cell_light(face_normal()).rgb * lit.x;
     }
-    if (top && SkySun.w > 0.5 && Eye.y > wpos.y) gl_FragColor = water_mirror(gl_FragColor, tilt);
+    if (Light.w < 0.25) {
+        if (Eye.y > wpos.y || !top) {
+            gl_FragColor = water_body(gl_FragColor, water_path(distance(wpos, Eye.xyz)), foam);
+            if (top && SkySun.w > 0.5) gl_FragColor = water_mirror(gl_FragColor, tilt, foam);
+        } else {
+            gl_FragColor = water_ceiling(gl_FragColor, tilt);
+        }
+    }
 #else
     gl_FragColor.rgb *= cell_light(vec3(0.0)).rgb * lit.x;
 #endif
+    // 2'den parlagi alevdir (postfx.rs bloom); arazi oraya cikmaz
+    gl_FragColor.rgb = min(gl_FragColor.rgb, 1.9);
 }"#;
 
 /// Golge haritasi: ayni vertex cozumu, sadece derinlik (delikli doku haric)
@@ -460,6 +597,7 @@ struct ChunkUniforms {
     sky_top: Vec3,
     vox: Vec4,
     wave: Vec4,
+    deep: Vec4,
 }
 
 /// Sahnenin isik ayarlari (her kare; bkz. app/draw.rs)
@@ -502,6 +640,8 @@ pub struct Mirror {
 /// Gokyuzunun rengi: ufukta Gunes'in tarafi ve karsisi, tepe
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SkyTones {
+    /// Gunes'in yatay yonu (gece de)
+    pub side: Vec3,
     pub sun: Vec3,
     pub far: Vec3,
     pub top: Vec3,
@@ -585,11 +725,21 @@ impl Default for SceneLight {
     }
 }
 
+/// `ChunkRenderer::draw`in cizdigi katman
+#[derive(Clone, Copy)]
+pub enum ChunkPass {
+    Opaque,
+    /// Su: arkasindaki sahnenin derinligi (yoksa sabit saydamlik), kameranin
+    /// yakin ve uzak duzlemi
+    Water { behind: Option<miniquad::TextureId>, near: f32, far: f32 },
+}
+
 /// Chunk mesh'lerini kendi pipeline'i ile, macroquad'in toplu cizicisini
 /// atlayarak dogrudan sahne hedefine cizer.
 pub struct ChunkRenderer {
     opaque: miniquad::Pipeline,
-    /// Su: seffaf, derinlik yazmaz (arkasindaki esyalar gorunsun)
+    /// Su: seffaf ama derinlik yazar: ortam golgesi, sis ve isik huzmeleri
+    /// dibin degil su yuzunun derinligini gorur
     water: miniquad::Pipeline,
     /// Golge haritasina cizim (derlenmezse golge yok)
     shadow: Option<miniquad::Pipeline>,
@@ -607,7 +757,7 @@ impl ChunkRenderer {
         // MIPMAP (Dev-A): GLSL surumune gore aday shader'lar (atlas.rs);
         // hicbiri turev desteklemezse mipmap kapali kalir (mip_ok = false).
         let (shader, mip_ok) = new_chunk_shader(ctx, &CHUNK_VERTEX.replace("//WAVES", WAVE_GLSL).replace("//FINE", FINE_GLSL), &CHUNK_FRAGMENT.replace("//VOXELS", VOXEL_GLSL).replace("//WAVES", WAVE_GLSL), || ShaderMeta {
-            images: ["Texture", "ShadowMap", "Clouds", "VoxColor", "VoxLight", "Flow", "Ripple"].map(String::from).to_vec(),
+            images: ["Texture", "ShadowMap", "Clouds", "VoxColor", "VoxLight", "Flow", "Ripple", "Behind"].map(String::from).to_vec(),
             uniforms: UniformBlockLayout {
                 uniforms: vec![
                     UniformDesc::new("Projection", UniformType::Mat4),
@@ -628,6 +778,7 @@ impl ChunkRenderer {
                     UniformDesc::new("SkyTop", UniformType::Float3),
                     UniformDesc::new("Vox", UniformType::Float4),
                     UniformDesc::new("Wave", UniformType::Float4),
+                    UniformDesc::new("Deep", UniformType::Float4),
                 ],
             },
         })
@@ -652,10 +803,6 @@ impl ChunkRenderer {
             ..Default::default()
         };
         let opaque = ctx.new_pipeline(&[BufferLayout::default()], &attributes, shader, opaque_params);
-        // DIKKAT: miniquad 0.4'te `depth_write: false` derinlik TESTINI de kapatir
-        // (glDisable(GL_DEPTH_TEST)); su o zaman daglarin onune cizilir. Bu yuzden
-        // su pipeline'i da depth_write: true ile kurulur, derinlik yazmayi ise
-        // `draw` icinde glDepthMask ile elle kapatiriz.
         let water_params = PipelineParams {
             color_blend: blend,
             ..opaque_params
@@ -746,8 +893,8 @@ impl ChunkRenderer {
     /// (`rel`) gore kameradir: mesh kokleri `rel` cikarilarak yuklenir, boylece
     /// uzak koordinatlarda (100 bin, milyon) da GPU kucuk sayilarla calisir
     /// (32 bit kayan noktada titreme / ic ice gecme olmaz). `clear_background`'dan SONRA,
-    /// macroquad ile cizilen diger 3B seylerden (esyalar, oyuncular) ONCE
-    /// cagrilmali: onlar karenin sonunda ayni derinlik tamponuyla cizilir.
+    /// opak katman macroquad ile cizilen diger 3B seylerden (esyalar, oyuncular)
+    /// ONCE, su onlardan SONRA cagrilmali: suyun icindekileri su orter.
     pub fn draw(
         &self,
         pass: Option<miniquad::RenderPass>,
@@ -755,12 +902,15 @@ impl ChunkRenderer {
         view_proj: Mat4,
         rel: Vec3,
         atlas: &BlockAtlas,
-        opaque: &[DrawItem],
-        water: &[DrawItem],
+        items: &[DrawItem],
+        layer: ChunkPass,
         light: &SceneLight,
         shadow: &ShadowFrame,
         eye: Vec3,
     ) {
+        if items.is_empty() {
+            return;
+        }
         let mut gl = unsafe { get_internal_gl() };
         // Daha once siraya alinmis macroquad cizimleri once islensin
         gl.flush();
@@ -795,63 +945,66 @@ impl ChunkRenderer {
             sky_far: light.mirror.map_or(Vec4::ZERO, |m| m.sky.far.extend(m.cloud)),
             sky_top: light.mirror.map_or(Vec3::ZERO, |m| m.sky.top),
             vox: light.mirror.map_or(Vec4::ZERO, |m| m.voxels.vox),
-            wave: light.water.map_or(Vec4::ZERO, |w| {
+            // xy su kapaliyken de dolu: bloklarin dokusu dunyadaki yerden secilir
+            wave: {
                 let k = |v: f32| v.rem_euclid(crate::world::water::FIELD as f32);
-                vec4(k(rel.x), k(rel.z), w.time, 1.0)
-            }),
+                let (time, on) = light.water.map_or((0.0, 0.0), |w| (w.time, 1.0));
+                vec4(k(rel.x), k(rel.z), time, on)
+            },
+            deep: Vec4::ZERO,
         };
+        // Shader yani isigin yonunden bulur: gece o yon Ay'dir, renkler degisir
+        if light.mirror.is_some_and(|m| m.sky.side.dot(light.sky.dir) < 0.0) {
+            let (sun, far) = (uniforms.sky_sun, uniforms.sky_far);
+            uniforms.sky_sun = far.truncate().extend(sun.w);
+            uniforms.sky_far = sun.truncate().extend(far.w);
+        }
         let tex = atlas.texture.raw_miniquad_id();
         let clouds = light.clouds.texture.unwrap_or(shadow.texture);
         let (vox_color, vox_light) = light.mirror.map_or((shadow.texture, shadow.texture), |m| (m.voxels.color, m.voxels.light));
         let (flow, ripple) = light.water.map_or((shadow.texture, shadow.texture), |w| (w.flow, w.ripple));
         let is_gl = matches!(ctx.info().backend, miniquad::Backend::OpenGl);
-        for (is_water, pipeline, items) in
-            [(false, &self.opaque, opaque), (true, &self.water, water)]
-        {
-            if items.is_empty() {
+        // Saydamlik kesmesi: opakta delikli doku (cam), suda yok
+        let (pipeline, behind) = match layer {
+            ChunkPass::Opaque => (&self.opaque, None),
+            ChunkPass::Water { behind, near, far } => {
+                uniforms.light.w = 0.0;
+                if behind.is_some() {
+                    uniforms.deep = vec4(near, far, 1.0 / size.0.max(1) as f32, 1.0 / size.1.max(1) as f32);
+                }
+                (&self.water, behind)
+            }
+        };
+        let behind = behind.unwrap_or(shadow.texture);
+        ctx.apply_pipeline(pipeline);
+        ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
+        // Ayni mesh'in araliklari arka arkaya: tampon sadece degisince baglanir.
+        // NOT: mesh basina kendi VAO'su (glBindVertexArray) denendi; NVIDIA
+        // surucusunde attribute'lari yeniden baglamaktan YAVAS cikti.
+        let mut rest = items;
+        while let Some(first) = rest.first() {
+            // Ayni mesh'in arka arkaya gelen araliklari bir grup
+            let n = rest.iter().take_while(|i| std::ptr::eq(i.mesh, first.mesh)).count();
+            let (group, tail) = rest.split_at(n);
+            rest = tail;
+            let Some(buffers) = first.mesh.buffers else {
                 continue;
+            };
+            ctx.apply_bindings_from_slice(&[buffers.0], buffers.1, &[tex, shadow.texture, clouds, vox_color, vox_light, flow, ripple, behind]);
+            // [World-RAM] vertex konumlari mesh kokune gore
+            // Kokler tam sayi (16'nin katlari), `rel` de tam sayi: fark kayipsiz
+            let o = [first.mesh.origin[0] - rel.x, first.mesh.origin[1] - rel.y, first.mesh.origin[2] - rel.z];
+            if self.origin_loc >= 0 && is_gl {
+                // Ayni program bagli: sadece Origin (matris ve Inset degismez)
+                unsafe { miniquad::gl::glUniform4f(self.origin_loc, o[0], o[1], o[2], 0.0) };
+            } else {
+                uniforms.origin = vec4(o[0], o[1], o[2], 0.0);
+                ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
             }
-            ctx.apply_pipeline(pipeline);
-            // Su: derinlik testi acik (arazinin arkasinda kalsin), ama derinlige
-            // yazmaz (arkasindaki esyalar/oyuncular suyun icinden gorunsun).
-            if is_water && is_gl {
-                unsafe { miniquad::gl::glDepthMask(0) };
-            }
-            // Saydamlik kesmesi: opakta delikli doku (cam), suda yok
-            uniforms.light.w = if is_water { 0.0 } else { 0.5 };
-            ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
-            // Ayni mesh'in araliklari arka arkaya: tampon sadece degisince baglanir.
-            // NOT: mesh basina kendi VAO'su (glBindVertexArray) denendi; NVIDIA
-            // surucusunde attribute'lari yeniden baglamaktan YAVAS cikti.
-            let mut rest = items;
-            while let Some(first) = rest.first() {
-                // Ayni mesh'in arka arkaya gelen araliklari bir grup
-                let n = rest.iter().take_while(|i| std::ptr::eq(i.mesh, first.mesh)).count();
-                let (group, tail) = rest.split_at(n);
-                rest = tail;
-                let Some(buffers) = first.mesh.buffers else {
-                    continue;
-                };
-                ctx.apply_bindings_from_slice(&[buffers.0], buffers.1, &[tex, shadow.texture, clouds, vox_color, vox_light, flow, ripple]);
-                // [World-RAM] vertex konumlari mesh kokune gore
-                // Kokler tam sayi (16'nin katlari), `rel` de tam sayi: fark kayipsiz
-                let o = [first.mesh.origin[0] - rel.x, first.mesh.origin[1] - rel.y, first.mesh.origin[2] - rel.z];
-                if self.origin_loc >= 0 && is_gl {
-                    // Ayni program bagli: sadece Origin (matris ve Inset degismez)
-                    unsafe { miniquad::gl::glUniform4f(self.origin_loc, o[0], o[1], o[2], 0.0) };
-                } else {
-                    uniforms.origin = vec4(o[0], o[1], o[2], 0.0);
-                    ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
-                }
-                // NOT: glMultiDrawElements (grup basina tek cagri) denendi; NVIDIA'da
-                // islemci suresi azalmadi, sadece bekleme yer degistirdi.
-                for item in group {
-                    ctx.draw(item.start as i32, item.count as i32, 1);
-                }
-            }
-            if is_water && is_gl {
-                // Geri ac: yoksa sonraki karede derinlik tamponu temizlenmez
-                unsafe { miniquad::gl::glDepthMask(1) };
+            // NOT: glMultiDrawElements (grup basina tek cagri) denendi; NVIDIA'da
+            // islemci suresi azalmadi, sadece bekleme yer degistirdi.
+            for item in group {
+                ctx.draw(item.start as i32, item.count as i32, 1);
             }
         }
         ctx.end_render_pass();

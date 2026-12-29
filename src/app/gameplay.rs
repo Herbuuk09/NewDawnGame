@@ -125,9 +125,10 @@ impl App {
         // Tum esyalar (elde tutulan dahil) cesette kalir. Tek oyunculu: hemen yerel olarak. Cok oyunculu: asagidaki TEK
         // olum mesajiyla (host dogrular, herkese Corpse gonderir).
         let stacks = g.inventory.drain_all();
-        let (corpse, rest) = Corpse::new(at, g.body_yaw, &self.settings.player_name, super::net::local_skin(), stacks);
+        let (mut corpse, rest) = Corpse::new(at, g.body_yaw, &self.settings.player_name, super::net::local_skin(), stacks);
         let (yaw, slots) = (corpse.yaw, corpse.chest.to_net());
         if self.net.session.is_none() {
+            corpse.start = (!in_void).then(|| super::draw::last_moment(g));
             push_corpse(&mut g.world.corpses, corpse);
         }
         // Cesede sigmayan yere duser
@@ -216,7 +217,7 @@ impl App {
         self.last_mouse = f.mouse;
 
         // Hareket ve fizik (menu acikken girdi yok ama yercekimi isler)
-        let input = if input_blocked {
+        let mut input = if input_blocked {
             MoveInput::default()
         } else {
             MoveInput::read(&self.settings)
@@ -227,7 +228,12 @@ impl App {
         if bench_survival {
             g.god_mode = false;
         }
+        if !g.god_mode && !bench_survival && !g.energy.can_sprint() {
+            input.sprint = false;
+            g.player.sprinting = false;
+        }
         let moved = g.player.update(&g.world, input, g.god_mode || bench_survival, g.spawn, f.dt);
+        g.energy.tick(f.dt, g.player.sprinting && !g.god_mode && !bench_survival);
         if let Some(nth) = self.bench.as_mut().and_then(|b| b.fell_now()) {
             let c = cell_of(g.spawn);
             if let Some((x, h, z)) = find_tree(c.0, c.2, g.world.terrain(), nth) {
@@ -296,6 +302,8 @@ impl App {
             }
         }
         // Cizilen konumla: tikler (20 Hz) arasinda da ayaklar yere sabit kalsin
+        g.player_anim.sprinting = Some(g.player.sprinting);
+        g.player_anim.turn_head(g.player.yaw, g.player.pitch, f.dt);
         g.player_anim.update(g.player.render_pos(), g.player.on_ground, f.dt);
         g.player_anim.crawl_to(g.player.crawling, f.dt);
         // Govde yonu: birinci sahiste bakisa kilitli (F5'e basinca hizali baslar),
@@ -306,7 +314,7 @@ impl App {
         } else {
             g.player.yaw
         };
-        g.player_anim.step_feet(g.body_yaw, g.player.on_ground, f.dt);
+        g.player_anim.step_feet(g.body_yaw, g.player.on_ground, f.dt, g.player.pos.y, &|p| crate::world::floor_near(&g.world, p));
         // Olum nedeni: bu karede olduren hasarin kaynagi
         let mut cause = DeathCause::Other;
         if bench_survival {
@@ -707,6 +715,7 @@ impl App {
         let mut corpses = std::mem::take(&mut world.corpses);
         for c in &mut corpses {
             active = true;
+            c.go_limp(world);
             c.tick(world, f.dt);
             if c.crumble() > 0.0 {
                 self.game.particles.dust(f.dt, |along, side| c.body_point(along, side));

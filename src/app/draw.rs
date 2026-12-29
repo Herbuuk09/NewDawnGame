@@ -22,7 +22,7 @@ fn shadow_size(world: &World, feet: Vec3) -> f32 {
 fn draw_corpses(corpses: &[Corpse], camera: Vec3, tint: &dyn Fn(Vec3) -> Color) {
     for c in corpses.iter().filter(|c| (c.pos - camera).length() < 96.0) {
         crate::character::set_light_tint(tint(c.pos + vec3(0.0, 0.5, 0.0)));
-        crate::character::draw_corpse(c.pos, c.yaw, c.fallen(), c.is_skeleton(), c.crumble(), &look_from_skin(&c.skin));
+        crate::character::draw_corpse(c.pos, c.yaw, c.fallen(), c.is_skeleton(), c.crumble(), &look_from_skin(&c.skin), c.doll.as_ref());
     }
 }
 
@@ -32,7 +32,7 @@ fn own_pose(g: &Game, held: Option<u8>) -> Pose {
     Pose {
         body_yaw: g.body_yaw,
         feet: g.player_anim.feet(g.body_yaw),
-        hips: g.player_anim.hips,
+        hips: g.player_anim.hips(),
         jump,
         lead,
         head_yaw: head_yaw_for(g.body_yaw, g.player.yaw),
@@ -40,6 +40,8 @@ fn own_pose(g: &Game, held: Option<u8>) -> Pose {
         walk_phase: g.player_anim.phase,
         walk_amount: g.player_anim.amount,
         run: g.player_anim.run,
+        tread: g.player_anim.tread(),
+        push: g.player_anim.push(g.body_yaw),
         swing: g.player_anim.swing_progress(),
         axe: g.player_anim.axe,
         crouch: g.player.crouching,
@@ -49,6 +51,11 @@ fn own_pose(g: &Game, held: Option<u8>) -> Pose {
         held,
         ..Default::default()
     }
+}
+
+/// Olen yerel oyuncunun son ani: ayak yeri, durusu ve hizi (blok / sn)
+pub(super) fn last_moment(g: &Game) -> (Vec3, Pose, Vec3) {
+    (g.player.render_pos(), own_pose(g, None), g.player.vel / crate::player::TICK)
 }
 
 /// Oyuncular, hayvanlar, esyalar ve kapilar da golge haritasina cizilir
@@ -226,11 +233,9 @@ impl App {
         };
         // Gece karartmasi artik isikta (chunk shader'i ve isikla boyanan
         // varliklar: bkz. SceneLight); mesale geceleri de aydinlatir
-        let world = &self.game.world;
-        // Su alti efekti
-        let ec = cell_of(f.eye);
-        if self.settings.water_quality > 0 && world.get(ec.0, ec.1, ec.2) == WATER {
-            full_screen(Color::new(0.1, 0.3, 0.7, 0.35));
+        // Su alti sisi son islemdedir (postfx.rs `Water`); son islem kapaliysa duz renk
+        if self.gfx.under_water && !self.gfx.scene_target.hdr() {
+            full_screen(Color::new(0.06, 0.22, 0.42, 0.6));
         }
         // Ekran kenarlarinin kararmasi (ayarlar: vinyet %)
         sky::draw_vignette(self.settings.vignette);
@@ -311,6 +316,10 @@ impl App {
         }
         let open = (sky::smooth_light(&g.world, camera_position).0 / 3.0).min(1.0);
         gfx.sky_open += (open - gfx.sky_open) * (1.0 - (-f.dt * 4.0).exp());
+        // Sis altimizdaki yere oturur; ucurumun kenarinda birden dusmesin
+        let c = cell_of(camera_position);
+        let ground = crate::world::terrain_height(c.0, c.2, g.world.terrain()).max(crate::blocks::SEA) as f32;
+        gfx.fog_ground = if (gfx.fog_ground - ground).abs() > 60.0 { ground } else { gfx.fog_ground + (ground - gfx.fog_ground) * (1.0 - (-f.dt * 0.8).exp()) };
         gfx.post_frame = Some(crate::render::PostFrame {
             settings: crate::render::PostSettings { volumetric: s.volumetric && map.is_some(), ..s.post() },
             camera: Camera3D { render_target: None, ..render_camera },
@@ -323,8 +332,9 @@ impl App {
             light: Default::default(),
             voxels,
             tones,
+            water: Vec4::ZERO,
             sunlit: map.is_some(),
-            fog: sky::fog(g.world.time_of_day, get_time() as f32, camera_position.y),
+            fog: sky::fog(g.world.time_of_day, get_time() as f32, camera_position.y, gfx.fog_ground),
             dt: f.dt,
             flames: if s.glow {
                 sky::visible_flames(&g.world, &mut gfx.flame_fade, camera_position, f.front, rel, get_time() as f32, f.dt)
@@ -368,7 +378,9 @@ impl App {
         gfx.scene_light = scene_light;
         // Otomatik pozlama kapaliyken: goz, bulundugu yerin isigina yaklasik
         // bir saniyede alisir (acikken postfx.rs ekrandan olcer)
-        let ec = cell_of(f.eye);
+        // Su altinda olcu yuzeyin isigidir: daldikca pozlama artip goruntuyu bozmasin
+        let under = g.world.water_surface(camera_position).filter(|&y| y > camera_position.y);
+        let ec = cell_of(under.map_or(f.eye, |y| vec3(camera_position.x, y + 0.6, camera_position.z)));
         let l = g.world.light_at(ec.0, ec.1, ec.2);
         let seen = scene_light.tint(crate::world::light::sky_of(l) as f32, crate::world::light::block_of(l) as f32);
         let target = crate::render::exposure_for(seen.r.max(seen.g));
@@ -380,7 +392,11 @@ impl App {
         if let Some(p) = gfx.post_frame.as_mut() {
             p.exposure = gfx.exposure;
             p.light = scene_light;
+            if let Some(y) = under.filter(|_| s.water_quality > 0) {
+                p.enter_water(vec3(seen.r, seen.g, seen.b), y - camera_position.y);
+            }
         }
+        gfx.under_water = under.is_some() && s.water_quality > 0;
         let occlusion_started = Instant::now();
         gfx.occlusion.update(
             self.settings.occlusion_culling,
@@ -395,7 +411,7 @@ impl App {
         }
         gfx.view_proj = camera.matrix();
         let draw_started = Instant::now();
-        gfx.render_stats = draw_chunks(
+        let (stats, water) = draw_chunks(
             &g.world,
             &gfx.chunk_renderer,
             &gfx.textures.atlas,
@@ -416,6 +432,7 @@ impl App {
             &scene_light,
             &shadow,
         );
+        gfx.render_stats = stats;
         // Mesale ve kapilar (ince geometri: ayri cizilir)
         sky::draw_special_blocks(&g.world, &gfx.textures.blocks, camera_position, &scene_light);
         if let Some(b) = self.bench.as_mut() {
@@ -434,7 +451,7 @@ impl App {
         // comelme / kol vurusu / eldeki esya agdan; kendi gorunumleriyle.
         // Olu oyuncu cizilmez.
         for r in self.net.remotes.values_mut().filter(|r| r.visible()) {
-            r.avatar.tick(f.dt);
+            r.avatar.tick(f.dt, &|p| crate::world::floor_near(&g.world, p));
             crate::character::set_light_tint(sky::tint_at(&g.world, &scene_light, r.avatar.pos + vec3(0.0, 1.2, 0.0)));
             let hand = draw_character(r.avatar.pos, &r.avatar.pose(), &r.look, 1.0);
             if let Some(id) = r.avatar.held() {
@@ -464,6 +481,24 @@ impl App {
         if let Some((hit, _)) = f.target {
             let fixed = bench_outline.then_some(bench::OUTLINE_BREAK_PROGRESS);
             draw_target_box(g, hit, camera_position, fixed);
+        }
+
+        // Su en son: icinde kalan govde, esya ve bloklari orter; alttan
+        // bakinca da gokyuzu ve bulutlar onun arkasinda kalir
+        if !water.is_empty() {
+            let behind = gfx.scene_target.copy_depth();
+            gfx.chunk_renderer.draw(
+                gfx.scene_target.pass(),
+                gfx.scene_target.size(),
+                render_camera.matrix(),
+                rel,
+                &gfx.textures.atlas,
+                &water,
+                crate::render::ChunkPass::Water { behind, near: camera.z_near, far: camera.z_far },
+                &scene_light,
+                &shadow,
+                camera_position - rel,
+            );
         }
 
         unsafe {

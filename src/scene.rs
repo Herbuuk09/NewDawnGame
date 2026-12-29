@@ -1,6 +1,6 @@
 //! 3B dunya sahnesinin cizimi: gorunen chunk'larin secilmesi (culling),
 //! siralanmasi ve GPU'da cizilmesi.
-use super::render::{BlockAtlas, ChunkRenderer, DrawItem, Frustum, GpuMesh, ShadowFrame};
+use super::render::{BlockAtlas, ChunkPass, ChunkRenderer, DrawItem, Frustum, GpuMesh, ShadowFrame};
 use super::world::{chunk_face_hidden, compute_occlusion, region_span, FastSet, World, SPRIG_DIR};
 use macroquad::miniquad;
 use macroquad::prelude::*;
@@ -80,9 +80,10 @@ impl OcclusionCache {
 ///   arkasindaki pikselleri (derinlik testiyle) boyamadan atar.
 /// * Her chunk'in geometrisi tek tamponda; gorunen yonler arka arkaya geliyorsa
 ///   tek cagriyla cizilir (tampon chunk basina bir kez baglanir).
-/// * Su UZAKTAN YAKINA cizilir (seffaf katmanlar dogru sirada karissin).
-pub fn draw_chunks(
-    world: &World,
+/// * Su burada CIZILMEZ, uzaktan yakina sirali doner: icindeki karakter, esya
+///   ve bloklarin ustunu ortmesi icin onlardan sonra cizilir (bkz. app/draw.rs).
+pub fn draw_chunks<'a>(
+    world: &'a World,
     renderer: &ChunkRenderer,
     atlas: &BlockAtlas,
     pass: Option<miniquad::RenderPass>,
@@ -96,7 +97,7 @@ pub fn draw_chunks(
     occluded: &FastSet<(i32, i32)>,
     light: &crate::render::SceneLight,
     shadow: &ShadowFrame,
-) -> RenderStats {
+) -> (RenderStats, Vec<DrawItem<'a>>) {
     let mut stats = RenderStats::default();
     let frustum = Frustum::from_matrix(view_proj);
     let radius_sq = radius * radius;
@@ -214,8 +215,8 @@ pub fn draw_chunks(
     }
     stats.vertices = visible.iter().map(|v| v.3.vertex_count).sum();
     // Gorunurluk mutlak matrisle; cizim kameraya yakin koke gore (bkz. ChunkRenderer::draw)
-    renderer.draw(pass, target_size, render.0, render.1, atlas, &opaque, &water, light, shadow, camera - render.1);
-    stats
+    renderer.draw(pass, target_size, render.0, render.1, atlas, &opaque, ChunkPass::Opaque, light, shadow, camera - render.1);
+    (stats, water)
 }
 
 /// Golge haritasinin kapsadigi butun mesh'ler (kamera arkasindakiler ve

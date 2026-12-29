@@ -9,7 +9,7 @@ use crate::character::{head_yaw_for, Pose};
 use crate::render::BlockAtlas;
 use crate::survival::{
     recipes, slot_accepts, xp_level, Chest, Corpse, CraftPick, Furnace, Inventory, SortMode, Stack, HOTBAR_SLOTS,
-    INVENTORY_SLOTS, MAX_FOOD, MAX_HEALTH, SMELT_TIME,
+    INVENTORY_SLOTS, MAX_ENERGY, MAX_HEALTH, SMELT_TIME,
 };
 use crate::world::block_name;
 use macroquad::prelude::*;
@@ -31,7 +31,7 @@ const MISSING: Color = Color::new(0.96, 0.50, 0.46, 1.0);
 #[derive(Clone, Copy)]
 pub struct PlayerStats {
     pub hp: i32,
-    pub food: i32,
+    pub energy: f32,
     /// Toplam tecrube puani
     pub xp: u32,
     /// Hayatta kalma modunda mi (yaratici modda can ve enerji bitmez)
@@ -168,12 +168,12 @@ fn draw_left_panel(l: &Layout, held: Option<u8>, textures: &HashMap<(u8, u8), Te
         }
     }
     let endless = (!stats.survival).then_some("Sonsuz");
-    let (hp, food) = if stats.survival { (stats.hp, stats.food) } else { (MAX_HEALTH, MAX_FOOD) };
+    let (hp, energy) = if stats.survival { (stats.hp, stats.energy) } else { (MAX_HEALTH, MAX_ENERGY as f32) };
     let (heart, bolt) = (l.at(38.0, 510.0), l.at(402.0, 510.0));
+    draw_stat_bar(l.pen, BarKind::Health, l.rect(Rect::new(38.0, 496.0, 174.0, 28.0)), hp as f32, MAX_HEALTH, endless, false);
+    draw_stat_bar(l.pen, BarKind::Energy, l.rect(Rect::new(228.0, 496.0, 174.0, 28.0)), energy, MAX_ENERGY, endless, false);
     l.pen.sprite(Sprite::Heart, heart.x, heart.y, WHITE);
     l.pen.sprite(Sprite::Bolt, bolt.x, bolt.y, WHITE);
-    draw_stat_bar(l.pen, BarKind::Health, l.rect(Rect::new(62.0, 496.0, 150.0, 28.0)), hp, MAX_HEALTH, endless, 0.0, false);
-    draw_stat_bar(l.pen, BarKind::Energy, l.rect(Rect::new(228.0, 496.0, 150.0, 28.0)), food, MAX_FOOD, endless, 0.0, false);
     // Kendi render hedefine cizilir: 2B cizimler bir kez bosaltilir, en sonda
     let inset = 2.0 * l.pen.p;
     draw_character_preview(l.pen, Rect::new(area.x + inset, area.y + inset, area.w - 2.0 * inset, area.h - 2.0 * inset), held, textures, mouse);

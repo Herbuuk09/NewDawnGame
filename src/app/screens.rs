@@ -60,6 +60,7 @@ impl App {
                         if let Some(pack) = self.gfx.packs.get(i) {
                             self.gfx.selected_pack_idx = i;
                             self.gfx.textures = load_pack_textures(pack).await;
+                            self.game.world.remesh_all();
                             self.settings.selected_pack = pack.folder.clone();
                             self.settings.request_save();
                         }
@@ -175,6 +176,7 @@ impl App {
         if reload || self.active_pack_folder() != before {
             if let Some(pack) = self.gfx.packs.get(self.gfx.selected_pack_idx) {
                 self.gfx.textures = load_pack_textures(pack).await;
+                self.game.world.remesh_all();
             }
         }
     }
@@ -201,6 +203,7 @@ impl App {
                 if let Some(i) = self.gfx.packs.iter().position(|p| p.folder == folder) {
                     self.gfx.selected_pack_idx = i;
                     self.gfx.textures = load_pack_textures(&self.gfx.packs[i]).await;
+                    self.game.world.remesh_all();
                     self.settings.selected_pack = folder;
                     self.settings.request_save();
                 }
@@ -218,11 +221,13 @@ impl App {
         if g.health.dead {
             draw_hotbar(&g.inventory, &self.gfx.textures.atlas, g.selected, 0.0);
             draw_health_bar(0, 0.0);
-            draw_energy_bar(g.hunger.food, None);
+            draw_energy_bar(g.energy.level());
+            draw_hunger_icon(g.hunger.food);
             if draw_death_screen(f.mouse, f.clicked) {
                 // Yeniden dog: dogus noktasinda, tam can ve toklukla, bos envanterle
                 g.health.reset();
                 g.hunger.reset();
+                g.energy = Energy::new();
                 g.breath.reset();
                 g.player.place(g.spawn);
                 self.grab_mouse();
@@ -248,7 +253,8 @@ impl App {
             draw_hotbar(&g.inventory, &self.gfx.textures.atlas, g.selected, g.name_timer);
             if !g.god_mode {
                 draw_health_bar(g.health.hp, g.health.hurt_flash);
-                draw_energy_bar(g.hunger.food, g.hunger.eat_progress());
+                draw_energy_bar(g.energy.level());
+                draw_hunger_icon(g.hunger.food);
                 if g.breath.visible() {
                     draw_air_bar(g.breath.bubbles());
                 }
@@ -280,7 +286,7 @@ impl App {
                 g.open_corpse.and_then(|id| g.world.corpses.iter().find(|c| c.id == id)),
                 PlayerStats {
                     hp: g.health.hp,
-                    food: g.hunger.food,
+                    energy: g.energy.level(),
                     xp: g.xp,
                     survival: !g.god_mode,
                 },
@@ -386,7 +392,8 @@ impl App {
                 draw_top_hud(biome_name(pc.0, pc.2, g.world.terrain()), g.world.time_of_day, g.world.day);
                 draw_hotbar(&g.inventory, &self.gfx.textures.atlas, g.selected, g.name_timer);
                 draw_health_bar(g.health.hp, 0.0);
-                draw_energy_bar(g.hunger.food, None);
+                draw_energy_bar(g.energy.level());
+                draw_hunger_icon(g.hunger.food);
                 self.chat.draw();
             }
         }

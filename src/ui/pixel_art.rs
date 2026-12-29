@@ -8,6 +8,8 @@ use std::collections::HashMap;
 /// Ust simge seridi: dunya, safak, gunduz, alacakaranlik, gece (32x32)
 const TOP_ICONS: &[u8] = include_bytes!("../../assets/ui/hud_icons.png");
 const TOP_SRC: usize = 32;
+/// Dunya, gunun dort evresi, dort aclik hali (tools/doku/aclik.py)
+const TOP_COUNT: usize = 9;
 /// Piksel simgeler (28x28), `Sprite` sirasiyla
 const SPRITES: &[u8] = include_bytes!("../../assets/ui/pixel_icons.png");
 const SPRITE: usize = 28;
@@ -452,20 +454,16 @@ impl Pen {
         stamp(Key::Hexagon(lit, n), || paint_hexagon(lit, n), None, Rect::new(at.x, at.y, size.x, size.y), WHITE);
     }
 
-    /// Dolan cubuk; `value` 0..1, `gain`: yerken dolacak kisim (soluk)
-    pub fn bar(&self, kind: BarKind, r: Rect, value: f32, gain: f32, flash: bool) {
+    /// Dolan cubuk; `value` 0..1
+    pub fn bar(&self, kind: BarKind, r: Rect, value: f32, flash: bool) {
         self.draw_box(if flash { Style::BarFlash } else { Style::Bar }, r);
         let (w, h) = (self.count(r.w) - 3, self.count(r.h).max(5) - 4);
         let w = w.saturating_sub(1).max(1);
-        let cells = |v: f32| (w as f32 * v.clamp(0.0, 1.0)).round();
-        let (full, grown) = (cells(value), cells(value + gain));
+        let full = (w as f32 * value.clamp(0.0, 1.0)).round();
         let (x, y) = (r.x.round() + 2.0 * self.p, r.y.round() + 2.0 * self.p);
-        for (from, to, alpha) in [(0.0, full, 1.0), (full, grown, 0.45)] {
-            if to > from {
-                let dest = Rect::new(x + from * self.p, y, (to - from) * self.p, h as f32 * self.p);
-                let part = Rect::new(from, 0.0, to - from, h as f32);
-                stamp(Key::Fill(kind, w, h), || paint_fill(kind, w, h), Some(part), dest, Color::new(1.0, 1.0, 1.0, alpha));
-            }
+        if full >= 1.0 {
+            let dest = Rect::new(x, y, full * self.p, h as f32 * self.p);
+            stamp(Key::Fill(kind, w, h), || paint_fill(kind, w, h), Some(Rect::new(0.0, 0.0, full, h as f32)), dest, WHITE);
         }
         if full >= 1.0 && full < w as f32 {
             self.fill(x + (full - 1.0) * self.p, y, self.p, h as f32 * self.p, Color::new(1.0, 1.0, 1.0, 0.4));
@@ -473,11 +471,15 @@ impl Pen {
     }
 }
 
-/// Ust bilgi simgesi: 0 dunya, 1 + gunun evresi (daytime::phase) gokyuzu
+/// Ust bilgi simgesi: 0 dunya, 1 + gunun evresi (daytime::phase) gokyuzu,
+/// 5 + aclik hali (0 tok .. 3 cok ac)
 pub fn top_icon(index: usize, x: f32, y: f32, size: f32) {
-    let (index, n) = (index.min(4), size.max(1.0) as usize);
-    let make = || resample(&read(TOP_ICONS, TOP_SRC * 5, TOP_SRC), index * TOP_SRC, 0, TOP_SRC, n);
-    stamp(Key::Top(index, n), make, None, Rect::new(x.round(), y.round(), n as f32, n as f32), WHITE);
+    let (index, n) = (index.min(TOP_COUNT - 1), size.max(1.0) as usize);
+    let make = || resample(&read(TOP_ICONS, TOP_SRC * TOP_COUNT, TOP_SRC), index * TOP_SRC, 0, TOP_SRC, n);
+    let at = Rect::new(x.round(), y.round(), n as f32, n as f32);
+    // Golge simgenin kendi bicimiyle: saydam koseleri dolmasin
+    stamp(Key::Top(index, n), make, None, at.offset(vec2(2.0, 3.0)), Color::new(0.0, 0.0, 0.0, 0.25));
+    stamp(Key::Top(index, n), make, None, at, WHITE);
 }
 
 /// Kodla cizilen esya simgesi
@@ -517,7 +519,7 @@ mod tests {
         let filled = |i: usize| (0..SPRITE * SPRITE).any(|k| pixel(&img, (i * SPRITE + k % SPRITE) as i32, (k / SPRITE) as i32)[3] > 0);
         assert!((0..SPRITE_COUNT).all(filled));
         let top = read(TOP_ICONS, 1, 1);
-        assert_eq!((top.width as usize, top.height as usize), (TOP_SRC * 5, TOP_SRC));
+        assert_eq!((top.width as usize, top.height as usize), (TOP_SRC * TOP_COUNT, TOP_SRC));
     }
 
     #[test]

@@ -44,7 +44,7 @@ fn planted_foot_does_not_slide() {
         let step = vec3((yaw + side).cos(), 0.0, (yaw + side).sin()) * speed * dt;
         let mut pos = Vec3::ZERO;
         let foot = |a: &Animator, pos: Vec3, i: usize| {
-            let pose = Pose { body_yaw: yaw, feet: a.feet(yaw), hips: a.hips, ..Default::default() };
+            let pose = Pose { body_yaw: yaw, feet: a.feet(yaw), hips: a.hips(), ..Default::default() };
             let part = def.part(["shin_left", "shin_right"][i]).unwrap();
             let hip = def.parts[def.part(["leg_left", "leg_right"][i]).unwrap()].pivot;
             player_mats(&def, pos, &pose)[part].transform_point3(vec3(hip.x, 0.0, hip.z))
@@ -54,7 +54,7 @@ fn planted_foot_does_not_slide() {
             let before = [0, 1].map(|i| (a.feet[i], foot(&a, pos, i)));
             pos += step;
             a.update(pos, true, dt);
-            a.step_feet(yaw, true, dt);
+            a.step_feet(yaw, true, dt, 0.0, &|_| None);
             if n < 60 {
                 continue;
             }
@@ -70,14 +70,54 @@ fn planted_foot_does_not_slide() {
         }
         assert!(planted > 90, "hiz {speed}: {planted}");
         // Adim sayisi gercek hizla eslesir
-        let want = 3.0 * speed / step_length(speed);
+        let want = 3.0 * speed / step_length(speed, running(speed));
         assert!((steps as f32 - want).abs() <= 1.6, "hiz {speed}: {steps} adim, beklenen {want}");
         for _ in 0..90 {
             a.update(pos, true, dt);
-            a.step_feet(yaw, true, dt);
+            a.step_feet(yaw, true, dt, 0.0, &|_| None);
         }
         for f in a.feet(yaw).unwrap() {
             assert!(f.length() < 0.1, "durunca ayak {f:?}");
+        }
+    }
+}
+
+/// Yarim blokluk basamaklarda (cikarken ve inerken, basamaga capraz da
+/// gidilse) iki ayak ayni yolu izler: basan ayak bulundugu yerin yuksekligindedir,
+/// biri ustte oteki altta yurumeye devam etmez; ayak basamaga gomulmez, govde ziplamaz
+#[test]
+fn both_feet_climb_steps_together() {
+    let dt = 1.0 / 60.0;
+    // Her 3 blokta bir yarim blok; x'te 9'dan sonra geri iner
+    let height = |x: f32| ((x / 3.0).floor().clamp(0.0, 6.0) - 3.0).abs() * -0.5 + 1.5;
+    for (speed, turn) in [(2.0f32, 0.0f32), (4.3, 0.0), (5.4, 0.0), (5.6, 0.0), (4.3, 0.6)] {
+        let mut a = Animator::default();
+        a.sprinting = Some(speed > 5.5);
+        let dir = vec2(turn.cos(), turn.sin());
+        let (mut stair, mut last_top, mut last_base, mut apart) = (0.0f32, 0.0f32, None::<f32>, 0);
+        for n in 0..(20.0 / dir.x / speed / dt) as i32 {
+            let at = dir * (speed * dt * n as f32);
+            // Oyuncu gibi: kutunun on kenari basamaga degince cikar, arkasi ayrilinca iner
+            let top = height(at.x - 0.3).max(height(at.x + 0.3));
+            stair = (stair + top - last_top) * (-12.0 * dt).exp();
+            last_top = top;
+            let pos = vec3(at.x, top - stair, at.y);
+            a.update(pos, true, dt);
+            a.step_feet(turn, true, dt, top, &|p| Some(height(p.x)));
+            if n < 40 {
+                continue;
+            }
+            let base = pos.y + a.hips() - a.hips;
+            if let Some(last) = last_base.replace(base) {
+                assert!((base - last).abs() < 0.075, "hiz {speed}: govde sicradi {last} {base}");
+            }
+            for f in a.feet {
+                // Ayak ortasinin altindaki zemin
+                assert!(f.level + f.y > height(f.at.x) - 0.12, "hiz {speed}: ayak basamagin icinde {:?} {}", f.at, f.level + f.y);
+            }
+            let planted = a.feet.iter().filter(|f| f.swing.is_none()).count();
+            apart = if planted == 2 && (a.feet[0].level - a.feet[1].level).abs() > 0.3 { apart + 1 } else { 0 };
+            assert!(apart < 9, "hiz {speed}: ayaklar ayri basamakta kaldi");
         }
     }
 }
@@ -94,7 +134,7 @@ fn jump_moves_limbs_toward_the_jump() {
             pos += dir * 5.0 * dt;
             pos.y = y;
             a.update(pos, y <= 0.0, dt);
-            a.step_feet(yaw, y <= 0.0, dt);
+            a.step_feet(yaw, y <= 0.0, dt, 0.0, &|_| None);
         };
         for _ in 0..60 {
             go(&mut a, 0.0);
@@ -134,7 +174,7 @@ fn jumps_alternate_legs() {
                 pos.y = (8.4 * t - 14.5 * t * t).max(0.0);
                 let grounded = i > 0 && pos.y <= 0.0;
                 a.update(pos, grounded, dt);
-                a.step_feet(0.0, grounded, dt);
+                a.step_feet(0.0, grounded, dt, 0.0, &|_| None);
                 if i == 32 {
                     let feet = a.feet(0.0).unwrap();
                     assert!((feet[0].z - feet[1].z).abs() > 0.08, "hiz {speed}: {feet:?}");
@@ -166,13 +206,85 @@ fn running_leans_forward() {
     assert!(run.0 > 0.18 && run.0 < 0.32 && run.1 > 0.08, "kosarken {run:?}");
 }
 
+/// Yururken adimlar seyrek, iki ayak birden yalnizca bir an havada ve agirlik
+/// basan ayaktadir, yurume hizi ayardan artirilsa da; bas yururken de kosarken de yumusakca oynar, durunca durur
+#[test]
+fn walking_shifts_weight_onto_the_planted_foot() {
+    let dt = 1.0 / 60.0;
+    // Yurume hizi 1 ve 1.25 iken
+    for walk in [4.32f32, 5.4] {
+        let mut a = Animator::default();
+        let mut pos = Vec3::ZERO;
+        let mut last = Vec2::ZERO;
+        let (mut floating, mut steps, mut was_up) = (0, 0, false);
+        let mut range = [(Vec2::ZERO, Vec2::ZERO); 5];
+        for n in 0..900 {
+            let part = n / 180;
+            let speed = [0.0, walk, 5.61, walk, 0.0][part];
+            pos.x += speed * dt;
+            a.sprinting = Some(part == 2);
+            a.turn_head(0.0, 0.0, dt);
+            a.update(pos, true, dt);
+            a.step_feet(0.0, true, dt, 0.0, &|_| None);
+            let (eye, roll, nod) = a.head_step();
+            assert!((eye - last).length() < 0.012 && roll.abs() < 0.005 && nod.abs() < 0.003, "{n}: {eye} {last}");
+            last = eye;
+            if n % 180 < 90 {
+                continue;
+            }
+            range[part] = (range[part].0.min(eye), range[part].1.max(eye));
+            if part == 1 || part == 3 {
+                assert!(a.tread() > 0.95, "{n}: yuruyus kosu sayildi");
+                let up = a.feet.map(|f| f.swing.is_some());
+                floating += (up[0] && up[1]) as i32;
+                steps += (was_up && !up[0]) as i32;
+                was_up = up[0];
+                let side = weight(a.phase).0;
+                if up[0] != up[1] {
+                    assert!(if up[1] { side > 0.0 } else { side < 0.0 }, "{n}: {side} {up:?}");
+                }
+            }
+        }
+        // 3 saniyede sol ayak: saniyede en cok 4 adim (iki ayakla)
+        assert!((4..=6).contains(&steps) && floating < 180 * 3 / 10, "{walk}: {steps} {floating}");
+        for (part, (low, high)) in range.into_iter().enumerate() {
+            let moved = high - low;
+            if (1..4).contains(&part) {
+                assert!(moved.x > 0.03 && moved.y > 0.025, "{part}: {moved}");
+            } else {
+                assert!(moved.length() < 0.002, "{part}: {moved}");
+            }
+        }
+    }
+}
+
+/// Bas cevrilince goz ve el savrulur, durunca bir kez karsiya salinip durur;
+/// kare hizindan bagimsiz
+#[test]
+fn turning_the_head_sways_then_settles() {
+    for fps in [30.0f32, 60.0, 240.0] {
+        let dt = 1.0 / fps;
+        let mut a = Animator::default();
+        let (mut yaw, mut most, mut back) = (0.0f32, 0.0f32, 0.0f32);
+        for n in 0..(fps * 2.0) as usize {
+            let turning = n as f32 * dt < 0.5;
+            yaw += if turning { 4.0 * dt } else { 0.0 };
+            a.turn_head(yaw, 0.0, dt);
+            most = most.max(a.turn.x);
+            back = back.min(a.turn.x);
+        }
+        assert!(most > 0.75 && most < 1.2 && back < -0.05 && back > -0.4, "{fps}: {most} {back}");
+        assert!(a.turn.length() < 0.01, "{fps}: {}", a.turn);
+    }
+}
+
 /// Yere yatarken hicbir parca bir anda sicramaz, govde yere girmez
 #[test]
 fn lying_down_is_smooth() {
     let def = player_def();
     let mut a = Animator::default();
     a.update(Vec3::ZERO, true, 0.016);
-    a.step_feet(0.0, true, 0.016);
+    a.step_feet(0.0, true, 0.016, 0.0, &|_| None);
     let mats = |c: f32| player_mats(&def, Vec3::ZERO, &Pose { crawl: c, feet: a.feet(0.0), ..Default::default() });
     let at = |m: &[Mat4]| -> Vec<Vec3> { m.iter().zip(&def.parts).map(|(m, p)| m.transform_point3(p.pivot)).collect() };
     let mut last = at(&mats(0.0));
@@ -255,11 +367,11 @@ fn front_for(yaw: f32, pitch: f32) -> Vec3 {
 fn remote_head_follows_network_look_while_standing() {
     let pos = vec3(5.0, 20.0, 5.0);
     let mut avatar = RemoteAvatar::new(pos);
-    avatar.update(pos, Some((0.0, 0.0)), 1.0 / 60.0);
+    avatar.update(pos, Some((0.0, 0.0)), 1.0 / 60.0, &|_| None);
     // Yerinde durup arkasina (ve asagi) bakiyor: kafa tam o yone donmeli
     for &(yaw, pitch) in &[(2.5f32, -0.6f32), (-2.0, 0.9), (8.0, 0.3)] {
         for _ in 0..90 {
-            avatar.update(pos, Some((yaw, pitch)), 1.0 / 60.0);
+            avatar.update(pos, Some((yaw, pitch)), 1.0 / 60.0, &|_| None);
         }
         let pose = avatar.pose();
         let face = head_front(&pose);
@@ -278,7 +390,7 @@ fn remote_walking_backward_does_not_flip_body() {
     let mut avatar = RemoteAvatar::new(pos);
     for _ in 0..180 {
         pos += back * (4.0 / 60.0);
-        avatar.update(pos, Some((look, 0.0)), 1.0 / 60.0);
+        avatar.update(pos, Some((look, 0.0)), 1.0 / 60.0, &|_| None);
         let body = avatar.pose().body_yaw;
         assert!(wrap_angle(look - body).abs() <= HEAD_TURN_LIMIT + 1e-3, "govde dondu: {body}");
     }
@@ -295,7 +407,7 @@ fn remote_state_crouch_held_and_swing_once_per_seq() {
     let mut avatar = RemoteAvatar::new(Vec3::ZERO);
     let s = PlayerStateData { p: [10.0, 20.0, 5.0], swing_seq: 200, crouch: true, held: 3, ..Default::default() };
     avatar.apply_state(&s);
-    avatar.tick(dt);
+    avatar.tick(dt, &|_| None);
     // Ilk durum: model hemen orada, vurus yok (eski sayac degeri vurus degil)
     assert_eq!(avatar.pos, vec3(10.0, 20.0, 5.0));
     assert_eq!(avatar.pose().swing, 0.0);
@@ -303,24 +415,24 @@ fn remote_state_crouch_held_and_swing_once_per_seq() {
     assert_eq!(avatar.held(), Some(3));
     // Ayni sayac tekrar gelince vurus baslamaz
     avatar.apply_state(&s);
-    avatar.tick(dt);
+    avatar.tick(dt, &|_| None);
     assert_eq!(avatar.pose().swing, 0.0);
     // Sayac degisince (sarmali: 255 -> 0 da) tek vurus
     let s2 = PlayerStateData { swing_seq: 201, crouch: false, held: 0, ..s };
     avatar.apply_state(&s2);
-    avatar.tick(dt);
+    avatar.tick(dt, &|_| None);
     assert!(avatar.pose().swing > 0.0);
     assert!(!avatar.pose().crouch);
     assert_eq!(avatar.held(), None);
     for _ in 0..30 {
         avatar.apply_state(&s2);
-        avatar.tick(dt);
+        avatar.tick(dt, &|_| None);
     }
     assert_eq!(avatar.pose().swing, 0.0, "vurus bitti, yenisi baslamadi");
     let mut wrap = RemoteAvatar::new(Vec3::ZERO);
     wrap.apply_state(&PlayerStateData { swing_seq: 255, ..s });
     wrap.apply_state(&PlayerStateData { swing_seq: 0, ..s });
-    wrap.tick(dt);
+    wrap.tick(dt, &|_| None);
     assert!(wrap.pose().swing > 0.0);
 }
 
@@ -341,7 +453,7 @@ fn remote_without_look_faces_movement() {
     let mut avatar = RemoteAvatar::new(pos);
     for _ in 0..120 {
         pos.z += 4.0 / 60.0;
-        avatar.update(pos, None, 1.0 / 60.0);
+        avatar.update(pos, None, 1.0 / 60.0, &|_| None);
     }
     assert!(wrap_angle(FRAC_PI_2 - avatar.pose().body_yaw).abs() < 0.05);
 }

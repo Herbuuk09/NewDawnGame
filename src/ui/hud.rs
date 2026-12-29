@@ -6,7 +6,7 @@ use super::serif::{self, Weight};
 use super::slots::{draw_slots, SlotView};
 use super::widgets::{button, centered_text};
 use crate::render::BlockAtlas;
-use crate::survival::{Inventory, AIR_BUBBLES, HOTBAR_GROUPS, HOTBAR_SLOTS, MAX_FOOD, MAX_HEALTH};
+use crate::survival::{Inventory, AIR_BUBBLES, HOTBAR_GROUPS, HOTBAR_SLOTS, MAX_ENERGY, MAX_HEALTH};
 use crate::theme;
 use crate::world::block_name;
 use macroquad::prelude::*;
@@ -84,16 +84,16 @@ impl Layout {
     /// genisligini paylasir; simgeler dis kenarlarda durur.
     fn stat(&self, index: usize) -> (Vec2, Rect) {
         let (left, right) = self.group_edges(1);
-        // Simge 20 cizim pikseli genis
-        let (icon, gap, h) = (22.0 * self.pen.p, (12.0 * self.k).round(), self.pen.snap(28.0 * self.k));
+        // Simge 20 cizim pikseli genis; cubuk tam ortasinin altindan cikar
+        let (icon, gap, h) = (ICON_HALF * self.pen.p, (12.0 * self.k).round(), self.pen.snap(28.0 * self.k));
         let half = ((right - left - gap) / 2.0).floor();
         // Kutu piksel katina yuvarlanir: tasmasin diye asagi
         let w = ((half - icon) / self.pen.p).floor() * self.pen.p;
         let (y, mid) = (self.bars_y(), self.bars_y() + h / 2.0);
         if index == 0 {
-            (vec2(left + 10.0 * self.pen.p, mid), Rect::new(left + icon, y, w, h))
+            (vec2(left + ICON_HALF * self.pen.p, mid), Rect::new(left + icon, y, w, h))
         } else {
-            (vec2(right - 10.0 * self.pen.p, mid), Rect::new(right - icon - w, y, w, h))
+            (vec2(right - ICON_HALF * self.pen.p, mid), Rect::new(right - icon - w, y, w, h))
         }
     }
 
@@ -130,8 +130,6 @@ pub fn draw_top_hud(biome: &str, hour: f32, day: u32) {
     let x = ((screen_width() - (icon * 2.0 + pad * 2.0 + bw + cw + 44.0 * l.k)) / 2.0).round();
     let x2 = (x + icon + pad + bw + 44.0 * l.k).round();
     for (index, x) in [(0, x), (1 + crate::daytime::phase(hour), x2)] {
-        // Acik gokyuzunde de secilsin
-        l.pen.fill(x + 2.0, y + 3.0, icon, icon, Color::new(0.0, 0.0, 0.0, 0.18));
         top_icon(index, x, y, icon);
     }
     for (s, at) in [(biome, x), (clock.as_str(), x2)] {
@@ -186,17 +184,29 @@ pub fn draw_hotbar(inventory: &Inventory, atlas: &BlockAtlas, selected: usize, n
     }
 }
 
-/// Dusuk can ya da aclikta cubugun titremesi
+/// Dusuk canda ya da enerji bitince cubugun titremesi
 fn shake(on: bool) -> f32 {
     if on { ((get_time() * 30.0).sin() * 1.5) as f32 } else { 0.0 }
 }
 
-/// Icinde "8/10" yazan can / enerji cubugu
-pub(super) fn draw_stat_bar(pen: Pen, kind: BarKind, r: Rect, value: i32, max: i32, label: Option<&str>, gain: f32, flash: bool) {
-    pen.bar(kind, r, value as f32 / max as f32, gain, flash);
-    let own = format!("{}/{}", value.max(0), max);
+/// Can ve enerji simgelerinin yari eni (cizim pikseli)
+const ICON_HALF: f32 = 10.0;
+
+/// Icinde "8/10" yazan can / enerji cubugu. Bir ucu simgesinin altindadir
+/// (canda sol, enerjide sag): deger ve yazi gorunen kisma gore yerlesir.
+pub(super) fn draw_stat_bar(pen: Pen, kind: BarKind, r: Rect, value: f32, max: i32, label: Option<&str>, flash: bool) {
+    let (part, hidden) = (value / max as f32, ICON_HALF * pen.p);
+    let cover = hidden / r.w;
+    let (fill, shift) = match kind {
+        BarKind::Health if part > 0.0 => (cover + (1.0 - cover) * part, hidden),
+        BarKind::Energy if part < 1.0 => ((1.0 - cover) * part, 0.0),
+        BarKind::Health => (0.0, hidden),
+        BarKind::Energy => (1.0, 0.0),
+    };
+    pen.bar(kind, r, fill, flash);
+    let own = format!("{}/{}", value.ceil().max(0.0), max);
     let (text, px) = (label.unwrap_or(&own), (r.h * 0.65).max(11.0));
-    let x = r.x + (r.w - serif::width(text, px, Weight::Bold)) / 2.0;
+    let x = r.x + shift + (r.w - hidden - serif::width(text, px, Weight::Bold)) / 2.0;
     serif::draw(text, x, r.y + r.h / 2.0, px, Weight::Bold, WHITE, 1.0);
 }
 
@@ -207,19 +217,35 @@ pub fn draw_health_bar(hp: i32, flash: f32) {
     let (icon, mut bar) = l.stat(0);
     let dy = shake(hp <= crate::survival::HEALTH_STEP);
     bar.y += dy;
+    draw_stat_bar(l.pen, BarKind::Health, bar, hp as f32, MAX_HEALTH, None, blink);
     l.pen.sprite(Sprite::Heart, icon.x, icon.y + dy, WHITE);
-    draw_stat_bar(l.pen, BarKind::Health, bar, hp, MAX_HEALTH, None, 0.0, blink);
 }
 
-/// Enerji (tokluk) cubugu: sag yari, simsegi saginda. `eating` (0..1):
-/// yerken dolacak kisim soluk gorunur.
-pub fn draw_energy_bar(food: i32, eating: Option<f32>) {
+/// Enerji cubugu: sag yari, simsegi saginda
+pub fn draw_energy_bar(energy: f32) {
     let l = Layout::screen();
     let (icon, mut bar) = l.stat(1);
-    let dy = shake(food <= 0);
+    let dy = shake(energy <= 0.0);
     bar.y += dy;
+    draw_stat_bar(l.pen, BarKind::Energy, bar, energy, MAX_ENERGY, None, false);
     l.pen.sprite(Sprite::Bolt, icon.x, icon.y + dy, WHITE);
-    draw_stat_bar(l.pen, BarKind::Energy, bar, food, MAX_FOOD, None, eating.map_or(0.0, |p| 0.2 * p.clamp(0.0, 1.0)), false);
+}
+
+/// Aclik simgesinin hali: 0 tok, 1 normal, 2 ac, 3 cok ac
+fn hunger_level(food: i32) -> usize {
+    match food {
+        8.. => 0,
+        4..=7 => 1,
+        1..=3 => 2,
+        _ => 3,
+    }
+}
+
+/// Sag ustte, biyom ve saatin hizasinda aclik simgesi
+pub fn draw_hunger_icon(food: i32) {
+    let l = Layout::screen();
+    let size = l.icon();
+    top_icon(5 + hunger_level(food), screen_width() - size - l.top(), l.top(), size);
 }
 
 /// Nefes satiri (kafa suyun altindayken): sag grubun ustunde, cubuklarin
@@ -372,10 +398,15 @@ mod tests {
             let ((heart, health), (bolt, energy)) = (l.stat(0), l.stat(1));
             let reach = 10.0 * l.pen.p; // simgeler 20 piksel genis
             assert!(heart.x - reach >= left - 1.0 && bolt.x + reach <= right + 1.0, "{w}x{h}");
-            assert!(heart.x + reach <= health.x + 2.0 && energy.right() <= bolt.x - reach + 2.0, "{w}x{h}");
+            assert!((health.x - heart.x).abs() < 1.0 && (energy.right() - bolt.x).abs() < 1.0, "{w}x{h}");
             assert!(health.right() < energy.x && health.bottom() < l.y, "{w}x{h}");
             assert!((health.w - energy.w).abs() < 0.1);
         }
+    }
+
+    #[test]
+    fn hunger_levels_follow_food() {
+        assert_eq!([10, 8, 7, 4, 3, 1, 0].map(hunger_level), [0, 0, 1, 1, 2, 2, 3]);
     }
 
     #[test]

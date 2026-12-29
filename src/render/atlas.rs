@@ -41,10 +41,45 @@ pub fn mip_levels_for(setting: usize, tile_px: u32) -> u32 {
 /// okunur, `sync_mipmaps` ile guncellenir.
 static WANTED_MIPMAP: AtomicU32 = AtomicU32::new(0);
 
-/// Atlas izgarasi: grid x grid dokuluk yer. Oyunun kendi bloklarina 16x16
-/// yeter (42 blok); modlar blok ekledikce 32x32'ye cikar. Son kare hep beyaz.
+/// Yan yana dizilince tekrari goze batan bloklar: her yuzunun atlasta
+/// `VARIANTS` dokusu vardir, hangisinin cizilecegini shader blogun yerinden
+/// secer (render.rs `varied_uv`).
+pub const VARIED: [u8; 11] = {
+    use crate::blocks::*;
+    [GRASS, STONE, DIRT, SAND, WOOD, LEAVES, SNOW, PLANKS, COAL_ORE, COBBLESTONE, IRON_ORE]
+};
+pub const VARIANTS: usize = 4;
+
+/// Etkin pakette varyanti olan bloklar (`VARIED` sirasiyla bitler). Varyantsiz
+/// paketin dokusu dondurulmez: deseni yonlu olabilir.
+static WITH_VARIANTS: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_varied_blocks(blocks: &[u8]) {
+    let bits = VARIED.iter().enumerate().filter(|(_, b)| blocks.contains(b)).map(|(i, _)| 1 << i).sum();
+    WITH_VARIANTS.store(bits, Ordering::Relaxed);
+}
+
+/// Yuzun degisme bicimi: 0 sabit, 1 yalniz varyant, 2 + yatay ayna, 3 + dondurme
+pub fn vary_style(block: u8, dir: u8) -> u8 {
+    use crate::blocks::*;
+    let on = VARIED.iter().position(|&b| b == block).is_some_and(|i| WITH_VARIANTS.load(Ordering::Relaxed) >> i & 1 == 1);
+    let side = dir >= 2;
+    match block {
+        _ if !on => 0,
+        // Derzler ve kabuk komsu blokta surer
+        COBBLESTONE => 1,
+        WOOD if side => 1,
+        PLANKS => 2,
+        // Catlaklarin golgesi yanlarda hep asagi duser
+        STONE | COAL_ORE | IRON_ORE if side => 2,
+        _ => 3,
+    }
+}
+
+/// Atlas izgarasi: grid x grid dokuluk yer. Son kare hep beyaz.
 pub fn atlas_grid() -> usize {
-    let slots = crate::mods::registry().atlas_blocks().len() * ATLAS_FACES + 1;
+    let blocks = crate::mods::registry().atlas_blocks().len();
+    let slots = (blocks + VARIED.len() * (VARIANTS - 1)) * ATLAS_FACES + 1;
     if slots <= 64 {
         8
     } else if slots <= 256 {
@@ -54,10 +89,18 @@ pub fn atlas_grid() -> usize {
     }
 }
 
-/// (blok, yuz) -> atlastaki doku numarasi (sira mod kaydindan gelir)
+/// (blok, yuz) -> atlastaki doku numarasi. Once varyantli bloklar: her yuzun
+/// dokulari ayni satirda yan yana (izgara `VARIANTS`in kati), donen numara
+/// ilkinindir. Otekiler mod kaydinin sirasiyla.
 pub fn atlas_slot(key: (u8, u8)) -> Option<usize> {
-    let block = crate::mods::registry().atlas_index(key.0)?;
-    Some(block * ATLAS_FACES + (key.1 as usize).min(ATLAS_FACES - 1))
+    let reg = crate::mods::registry();
+    let index = reg.atlas_index(key.0)?;
+    let face = (key.1 as usize).min(ATLAS_FACES - 1);
+    if let Some(i) = VARIED.iter().position(|&b| b == key.0) {
+        return Some((i * ATLAS_FACES + face) * VARIANTS);
+    }
+    let before = VARIED.iter().filter(|&&b| reg.atlas_index(b).is_some_and(|i| i < index)).count();
+    Some((VARIED.len() * VARIANTS + index - before) * ATLAS_FACES + face)
 }
 
 /// Atlastaki dokunun izgara hucresi (sutun, satir). Vertex'e 2 bayt olarak
@@ -148,7 +191,8 @@ fn extract_tiles(atlas: &Image, grid: usize, tile: u32, padded: bool) -> Vec<Ima
 impl BlockAtlas {
     /// Paket resimlerinden atlas kurar. Farkli boyuttaki dokular en buyuk
     /// boya (2'nin kuvvetine yuvarlanir, en fazla 256) en-yakin-komsu ile olceklenir.
-    pub fn build(images: &[((u8, u8), Image)]) -> BlockAtlas {
+    /// Her resim, girecegi yuvalarla verilir.
+    pub fn build(images: &[(Vec<usize>, Image)]) -> BlockAtlas {
         let grid = atlas_grid();
         let setting = WANTED_MIPMAP.load(Ordering::Relaxed) as usize;
         let padded = setting > 0;
@@ -162,7 +206,7 @@ impl BlockAtlas {
             .clamp(16, cap)
             .next_power_of_two()
             .min(cap);
-        let slots = images.iter().filter_map(|(key, img)| Some((atlas_slot(*key)?, img)));
+        let slots = images.iter().flat_map(|(slots, img)| slots.iter().map(move |&s| (s, img)));
         let atlas = compose_atlas(slots, grid, tile, padded);
         let levels = mip_levels_for(setting, tile);
         let (texture, mip_levels) = upload_atlas(&atlas, tile, padded, levels);
@@ -444,6 +488,21 @@ pub fn new_chunk_shader(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Hicbir iki yuz ayni yuvaya dusmez; varyantlar satir sonunda bolunmez
+    #[test]
+    fn atlas_slots_never_overlap() {
+        let mut seen = std::collections::HashSet::new();
+        for &b in crate::mods::registry().atlas_blocks() {
+            let n = if VARIED.contains(&b) { VARIANTS } else { 1 };
+            for face in 0..ATLAS_FACES as u8 {
+                let slot = atlas_slot((b, face)).unwrap();
+                assert!((slot..slot + n).all(|s| seen.insert(s)), "{b} {face}");
+                assert_eq!(slot / atlas_grid(), (slot + n - 1) / atlas_grid());
+            }
+        }
+        assert!(seen.iter().all(|&s| s < atlas_grid() * atlas_grid() - 1));
+    }
 
     /// 2x2 dokuluk atlas, her doku tek renk: her seviyede her piksel kendi
     /// dokusunun rengi olmali (komsu doku sizmaz).

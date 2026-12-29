@@ -48,10 +48,11 @@ pub fn take_drawn() -> bool {
     DRAWN.with(|d| d.replace(false))
 }
 
-/// Mesale alevi: distaki turuncu ve icteki acik kup. `at` alevin merkezi.
-pub fn add_flame(batch: &mut CubeBatch, m: &Mat4, at: Vec3, size: f32) {
-    batch.color_cube(m, at, Vec3::splat(size), Color::new(1.0, 0.80, 0.30, 1.0));
-    batch.color_cube(m, at + vec3(0.0, size * 0.19, 0.0), Vec3::splat(size * 0.7), Color::new(1.0, 0.97, 0.75, 1.0));
+/// Mesale alevi: distaki turuncu ve icteki acik kup. `at` alevin merkezi,
+/// `shine`: parlaklik (1 tam; 0,5'in altinda bloom'a yetmez)
+pub fn add_flame(batch: &mut CubeBatch, m: &Mat4, at: Vec3, size: f32, shine: f32) {
+    batch.color_cube(m, at, Vec3::splat(size), Color::new(shine, 0.80 * shine, 0.30 * shine, 1.0));
+    batch.color_cube(m, at + vec3(0.0, size * 0.19, 0.0), Vec3::splat(size * 0.7), Color::new(shine, 0.97 * shine, 0.75 * shine, 1.0));
 }
 
 /// `add_flame` ile doldurulan biriktiriciyi cizer (HDR sahnede parlak)

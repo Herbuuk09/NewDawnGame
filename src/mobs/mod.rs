@@ -175,6 +175,8 @@ pub struct Mob {
     pub attack_timer: f32,
     /// Gece kendiliginden dogdu: gun dogunca olur
     pub night_born: bool,
+    /// Olunce yigildi: kendisi degil `Mobs::bodies`teki govdesi cizilir
+    limp: bool,
     /// Yuvasi (x, z): cevresinde otlar, gece doner
     pub home: Vec2,
     /// Serbest mi (bkz. store::can_leave)
@@ -215,6 +217,7 @@ impl Mob {
             flee_from: pos,
             attack_timer: 0.0,
             night_born: false,
+            limp: false,
             home: vec2(pos.x, pos.z),
             roams: false,
             lag: 0.0,
@@ -324,6 +327,8 @@ pub struct Mobs {
     pub players_buf: Vec<Vec3>,
     pub snaps_buf: Vec<MobSnap>,
     corpses: Vec<Corpse>,
+    /// Olen zombilerin yerde kalan govdeleri (bkz. render.rs)
+    bodies: Vec<render::Body>,
     /// Zombilerin kovalayabilecegi oyuncular (her karede oyun doldurur)
     pub prey: Vec<Prey>,
     bites: Vec<zombie::Bite>,
@@ -357,6 +362,7 @@ impl Mobs {
             players_buf: Vec::new(),
             snaps_buf: Vec::new(),
             corpses: Vec::new(),
+            bodies: Vec::new(),
             prey: Vec::new(),
             bites: Vec::new(),
             cand_buf: Vec::new(),
@@ -375,6 +381,7 @@ impl Mobs {
         self.refresh_timer = 0.0;
         self.dirty = false;
         self.corpses.clear();
+        self.bodies.clear();
         self.bites.clear();
         self.pending_kill = None;
         self.spawn_timer = 1.0;

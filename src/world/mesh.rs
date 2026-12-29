@@ -22,10 +22,13 @@ pub fn pack_geometry(output: MeshOutput) -> PackedGeometry {
         debug_assert!(raw.vertices.len().is_multiple_of(4), "mesh dortgenlerden olusmali");
         let cell = atlas_cell(raw.tex);
         let material = crate::render::translucency(raw.tex.0);
+        let style = crate::render::vary_style(raw.tex.0, raw.tex.1);
         let start = index_of(vertices.len());
         vertices.extend(raw.vertices.iter().map(|v| {
             let mut out = ChunkVertex::encode(v, origin, is_water, cell);
-            out.light[2] = material;
+            // Dal cubuklari blok izgarasinda durmaz: dokulari sabit
+            let stick = raw.tex.0 == WOOD && v.tex[2] == crate::render::FINE_UV;
+            out.light[2] += material + if stick { 0 } else { style * 4 };
             out
         }));
         start
@@ -127,6 +130,10 @@ impl MeshBuilder {
             self.v.push(v);
         }
     }
+    /// Son dortgen suya bakiyor
+    fn mark_wet(&mut self, wet: bool) {
+        self.v.iter_mut().rev().take(4).for_each(|v| v.tex[3] = wet as u8);
+    }
     pub(super) fn finish(self) -> Vec<MeshVertex> {
         self.v
     }
@@ -180,6 +187,8 @@ pub(super) type CornerLight = [[u8; 2]; 4];
 struct Face {
     block: u8,
     light: CornerLight,
+    /// Onundeki hucre su: shader dogrudan isigi ve golgeyi derinlikle soldurur
+    wet: bool,
 }
 
 impl Face {
@@ -343,7 +352,7 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
             [((sky * 4 + n / 2) / n) as u8, ((blk * 4 + n / 2) / n) as u8]
         })
     };
-    let key = |block: u8, light: CornerLight| Face { block, light };
+    let key = |block: u8, light: CornerLight, front: u8| Face { block, light, wet: front == WATER };
     // Yan yuz maskesi: (max_y + 1) satir, butun dilimlerde tekrar kullanilir
     // (greedy_mask her seferinde bosaltir)
     let mut side_mask = vec![[None::<Face>; 16]; (max_y + 1) as usize];
@@ -363,7 +372,7 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
                 for x in 0..16 {
                     let b = v.get(x, y, z);
                     if visible(b, v.get(x, y + normal_y, z)) && !rotated(x, y, z) {
-                        mask[z as usize][x as usize] = Some(key(b, corners([x, y + normal_y, z], 0, 2)));
+                        mask[z as usize][x as usize] = Some(key(b, corners([x, y + normal_y, z], 0, 2), v.get(x, y + normal_y, z)));
                     }
                 }
             }
@@ -377,10 +386,9 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
                 let quad = [[x0, yv, z0], [x0, yv, z1], [x1, yv, z1], [x1, yv, z0]];
                 let (tw, td) = (width as f32, depth as f32);
                 let uv = [[0.0, 0.0], [0.0, td], [tw, td], [tw, 0.0]];
-                builders
-                    .entry((b, face as u8))
-                    .or_insert_with(MeshBuilder::new)
-                    .quad_uv_lit(quad, uv, Color::new(shade[face], shade[face], shade[face], 1.0), l);
+                let builder = builders.entry((b, face as u8)).or_insert_with(MeshBuilder::new);
+                builder.quad_uv_lit(quad, uv, Color::new(shade[face], shade[face], shade[face], 1.0), l);
+                builder.mark_wet(k.wet);
             });
         }
     }
@@ -397,7 +405,7 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
                 for z in 0..16 {
                     let b = v.get(bx, y, z);
                     if visible(b, v.get(bx + normal_x, y, z)) && !rotated(bx, y, z) {
-                        mask[y as usize][z as usize] = Some(key(b, corners([bx + normal_x, y, z], 2, 1)));
+                        mask[y as usize][z as usize] = Some(key(b, corners([bx + normal_x, y, z], 2, 1), v.get(bx + normal_x, y, z)));
                     }
                 }
             }
@@ -414,11 +422,9 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
                 } else {
                     [[xv, y0, z1], [xv, y1, z1], [xv, y1, z0], [xv, y0, z0]]
                 };
-                builders
-                    .entry((b, face as u8))
-                    .or_insert_with(MeshBuilder::new)
-                    .quad_uv_lit(quad, side_uv(width, height), Color::new(shade[face], shade[face], shade[face], 1.0), l);
-
+                let builder = builders.entry((b, face as u8)).or_insert_with(MeshBuilder::new);
+                builder.quad_uv_lit(quad, side_uv(width, height), Color::new(shade[face], shade[face], shade[face], 1.0), l);
+                builder.mark_wet(k.wet);
             });
         }
     }
@@ -435,7 +441,7 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
                 for x in 0..16 {
                     let b = v.get(x, y, bz);
                     if visible(b, v.get(x, y, bz + normal_z)) && !rotated(x, y, bz) {
-                        mask[y as usize][x as usize] = Some(key(b, corners([x, y, bz + normal_z], 0, 1)));
+                        mask[y as usize][x as usize] = Some(key(b, corners([x, y, bz + normal_z], 0, 1), v.get(x, y, bz + normal_z)));
                     }
                 }
             }
@@ -452,11 +458,9 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
                 } else {
                     [[x0, y0, zv], [x0, y1, zv], [x1, y1, zv], [x1, y0, zv]]
                 };
-                builders
-                    .entry((b, face as u8))
-                    .or_insert_with(MeshBuilder::new)
-                    .quad_uv_lit(quad, side_uv(width, height), Color::new(shade[face], shade[face], shade[face], 1.0), l);
-
+                let builder = builders.entry((b, face as u8)).or_insert_with(MeshBuilder::new);
+                builder.quad_uv_lit(quad, side_uv(width, height), Color::new(shade[face], shade[face], shade[face], 1.0), l);
+                builder.mark_wet(k.wet);
             });
         }
     }
@@ -465,22 +469,41 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
 
     // Su yuzeyleri (ayri, seffaf cizilir). Blok basina bir dortgen: dalga
     // kose noktalarini oynatir (render.rs CHUNK_VERTEX), birlestirilmez.
+    // Yanlar ve alt yalnizca arkasi gorunen komsuda (cam, kapi, hava): camdan
+    // bakinca su yok gibi gorunmesin.
     let mut water_builder = MeshBuilder::new();
+    let ends = |n: u8| n != WATER && shows_behind(n);
     for y in 0..=max_y {
         for z in 0..16 {
             for x in 0..16 {
-                if v.get(x, y, z) != WATER || v.get(x, y + 1, z) != AIR {
+                if v.get(x, y, z) != WATER {
                     continue;
                 }
-                let l = key(WATER, corners([x, y + 1, z], 0, 2)).light;
-                let (x0, yy, z0) = ((base_x + x) as f32 - 0.5, y as f32 + 0.4, (base_z + z) as f32 - 0.5);
-                let (x1, z1) = (x0 + 1.0, z0 + 1.0);
-                water_builder.quad_uv_lit(
-                    [[x0, yy, z0], [x0, yy, z1], [x1, yy, z1], [x1, yy, z0]],
-                    [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]],
-                    WHITE,
-                    l,
-                );
+                let (x0, y1, z0) = ((base_x + x) as f32 - 0.5, y as f32 + 0.4, (base_z + z) as f32 - 0.5);
+                let (x1, y0, z1) = (x0 + 1.0, (y - 1) as f32 + 0.4, z0 + 1.0);
+                if ends(v.get(x, y + 1, z)) {
+                    water_builder.quad_uv_lit(
+                        [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]],
+                        [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]],
+                        WHITE,
+                        corners([x, y + 1, z], 0, 2),
+                    );
+                }
+                for (face, (dx, dy, dz)) in [(1, (0, -1, 0)), (2, (1, 0, 0)), (3, (-1, 0, 0)), (4, (0, 0, 1)), (5, (0, 0, -1))] {
+                    if !ends(v.get(x + dx, y + dy, z + dz)) {
+                        continue;
+                    }
+                    let quad = match face {
+                        1 => [[x0, y0, z0], [x0, y0, z1], [x1, y0, z1], [x1, y0, z0]],
+                        2 => [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
+                        3 => [[x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [x0, y0, z0]],
+                        4 => [[x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [x0, y0, z1]],
+                        _ => [[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]],
+                    };
+                    let l = lit(x + dx, y + dy, z + dz);
+                    let l = [light::sky_of(l) * 4, light::block_of(l) * 4];
+                    water_builder.quad_uv_lit(quad, side_uv(1, 1), shade_color(face), [l; 4]);
+                }
             }
         }
     }
@@ -526,10 +549,9 @@ pub fn build_full_mesh_facing(vol: &[u8], cx: i32, cz: i32, max_y: i32, facing: 
             let (u, w) = [(0, 2), (2, 1), (0, 1)][face / 2];
             let l = corners([x + n.0, y + n.1, z + n.2], u, w);
             let l = if face == 3 || face == 4 { mirrored(l) } else { l };
-            rot_builders
-                .entry((b, face as u8, tex))
-                .or_insert_with(MeshBuilder::new)
-                .quad_uv_lit(quad, uv, Color::new(shade[face], shade[face], shade[face], 1.0), l);
+            let builder = rot_builders.entry((b, face as u8, tex)).or_insert_with(MeshBuilder::new);
+            builder.quad_uv_lit(quad, uv, Color::new(shade[face], shade[face], shade[face], 1.0), l);
+            builder.mark_wet(v.get(x + n.0, y + n.1, z + n.2) == WATER);
         }
     }
     // Dallar: yatay cubuk ve ortasindan 45 derece cikan kucuk dal
@@ -671,6 +693,38 @@ pub(super) fn shade_color(face: usize) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Suyun ustu, camdan gorunen yani ve altindaki yuzlerin su isareti
+    #[test]
+    fn water_faces_and_wet_blocks() {
+        let mut vol = vec![AIR; (PAD * PAD * 24) as usize];
+        let mut set = |x: i32, y: i32, z: i32, b: u8| vol[pidx(x, y, z)] = b;
+        for (x, z) in (-1..=16).flat_map(|x| (-1..=16).map(move |z| (x, z))) {
+            set(x, 0, z, STONE);
+        }
+        // Tas zeminde iki su blogu; +x yaninda cam, digerlerinde tas
+        for (x, y, z) in [(5, 1, 4), (5, 1, 6), (4, 1, 5), (5, 2, 4), (5, 2, 6), (4, 2, 5)] {
+            set(x, y, z, STONE);
+        }
+        (1..=2).for_each(|y| set(5, y, 5, WATER));
+        (1..=2).for_each(|y| set(6, y, 5, GLASS));
+        let count = |vol: &[u8]| {
+            let out = build_full_mesh(vol, 0, 0, 10);
+            let wet = out.opaque.iter().flat_map(|m| &m.vertices).filter(|v| v.tex[3] != 0).count() / 4;
+            (out.water.iter().map(|m| m.vertices.len() / 4).sum::<usize>(), wet)
+        };
+        // Ust yuz + camdan gorunen iki yan; suya bakan: zemin 1, tas 3 x 2, cam 2
+        assert_eq!(count(&vol).0, 3);
+        assert!(count(&vol).1 >= 4, "{}", count(&vol).1);
+        // Ustu camla kapali suyun yuzu yine cizilir, tasla kapalininki cizilmez
+        vol[pidx(5, 3, 5)] = GLASS;
+        assert_eq!(count(&vol).0, 3);
+        vol[pidx(5, 3, 5)] = STONE;
+        assert_eq!(count(&vol).0, 2);
+        // Susuz ayni cukurda isaretli yuz yok
+        (1..=2).for_each(|y| vol[pidx(5, y, 5)] = AIR);
+        assert_eq!(count(&vol), (0, 0));
+    }
 
     #[test]
     fn full_mesh_is_one_buffer_with_direction_ranges() {

@@ -10,7 +10,7 @@ use super::*;
 pub const VERTEX_LIGHT: u8 = 60;
 
 /// Mesh uretimindeki vertex (sadece iscide / testlerde, GPU'ya bu gitmez):
-/// dunya koordinati, `tex` = [u + 128, v + 128, `FINE_UV`, 0] ve golge. UV'ler tam sayidir (birlestirilmis yuzde doku blok basina tekrar eder)
+/// dunya koordinati, `tex` = [u + 128, v + 128, `FINE_UV`, suya bakar mi] ve golge. UV'ler tam sayidir (birlestirilmis yuzde doku blok basina tekrar eder)
 /// ve -128..127 araligindadir.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MeshVertex {
@@ -52,8 +52,8 @@ impl MeshVertex {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ChunkVertex {
     pub packed: [u16; 4],
-    /// Isik: [gokyuzu, blok, malzeme, ince konum] (isik 0..60; malzeme: `translucency`).
-    /// Shader'da `light` niteligi.
+    /// Isik: [gokyuzu, blok, malzeme, ince konum] (isik 0..60; malzeme: `translucency`
+    /// + 4 * `vary_style` + 16 * suya bakan yuz). Shader'da `light` niteligi.
     pub light: [u8; 4],
 }
 
@@ -104,7 +104,7 @@ impl ChunkVertex {
         .map(|p| (p / FINE as u32, p % FINE as u32));
         let fine_uv = (v.tex[2] == FINE_UV) as u32;
         ChunkVertex {
-            light: [v.light[0].min(VERTEX_LIGHT), v.light[1].min(VERTEX_LIGHT), 0, (fx | fy << 3 | (fz & 3) << 6) as u8],
+            light: [v.light[0].min(VERTEX_LIGHT), v.light[1].min(VERTEX_LIGHT), (v.tex[3] != 0) as u8 * 16, (fx | fy << 3 | (fz & 3) << 6) as u8],
             packed: [
                 (x | shade << 11 | (water as u32) << 13 | (fz >> 2) << 14 | fine_uv << 15) as u16,
                 (y | col << 11) as u16,

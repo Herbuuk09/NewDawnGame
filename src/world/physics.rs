@@ -54,6 +54,18 @@ pub fn solid_top(world: &World, p: Vec3) -> Option<f32> {
     (p.y < top && steps_in(world, c) >> quarter & 1 == 1).then_some(top)
 }
 
+/// Yururken basilacak zemin: `feet`in en cok bir basamak ustunde ya da altinda.
+/// Onu duvar ya da ucurumsa None.
+pub fn floor_near(world: &World, feet: Vec3) -> Option<f32> {
+    const PROBE: f32 = 0.04;
+    let half = super::steps::HEIGHT;
+    let probe = |y: f32| solid_top(world, vec3(feet.x, y, feet.z));
+    if probe(feet.y + half + PROBE).is_some() {
+        return None;
+    }
+    [half - PROBE, -PROBE, -half - PROBE].into_iter().find_map(|d| probe(feet.y + d))
+}
+
 /// Kutu hucredeki arazi basamagina giriyor mu
 fn hits_step(world: &World, c: Cell, lo: Vec3, hi: Vec3) -> bool {
     if lo.y >= c.1 as f32 - 0.5 + super::steps::HEIGHT {
@@ -63,6 +75,27 @@ fn hits_step(world: &World, c: Cell, lo: Vec3, hi: Vec3) -> bool {
     let half = |i: i32, at: f32, lo: f32, hi: f32| if i == 0 { lo < at } else { hi > at };
     let mask = steps_in(world, c);
     (0..4).any(|i| mask >> i & 1 == 1 && half(i & 1, x, lo.x, hi.x) && half(i >> 1, z, lo.z, hi.z))
+}
+
+/// Verilen araliktaki kati kutular (blok, arazi basamagi, ince dal): en kucuk ve
+/// en buyuk kose
+pub fn solid_boxes(world: &World, lo: Vec3, hi: Vec3, out: &mut Vec<(Vec3, Vec3)>) {
+    out.clear();
+    let (a, b) = (cell_of(lo), cell_of(hi));
+    for (x, y, z) in (a.0..=b.0).flat_map(|x| (a.1..=b.1).flat_map(move |y| (a.2..=b.2).map(move |z| (x, y, z)))) {
+        let block = world.get(x, y, z);
+        let at = vec3(x as f32, y as f32, z as f32);
+        if is_solid(block) || is_branch(block) {
+            let half = if is_branch(block) { branch_size(block) * 0.5 } else { Vec3::splat(0.5) };
+            out.push((at - half, at + half));
+            continue;
+        }
+        let mask = steps_in(world, (x, y, z));
+        for i in (0..4).filter(|i| mask >> i & 1 == 1) {
+            let lo = at + vec3((i & 1) as f32 * 0.5 - 0.5, -0.5, (i >> 1) as f32 * 0.5 - 0.5);
+            out.push((lo, lo + vec3(0.5, super::steps::HEIGHT, 0.5)));
+        }
+    }
 }
 
 /// Kutu kati bir bloga, arazi basamagina ya da ince bir dala giriyor mu

@@ -27,17 +27,18 @@ pub const PLAYER_NAME: &str = "player";
 pub const SKELETON_NAME: &str = "skeleton";
 /// Dosyasi olmayan kurulumlar icin gomulu kopya
 const SKELETON_FILE: &[u8] = include_bytes!("../../assets/models/skeleton.bbmodel");
-/// Oyunun kendi modelleri: diskte 0.20.0 ve oncesinin dagitilan dosyasi
+/// Oyunun kendi modelleri: diskte eski bir surumun dagitilan dosyasi
 /// duruyorsa (launcher var olan modele dokunmaz) onun yerine bunlar kullanilir
 const CURRENT_MODELS: [(&str, &[u8]); 3] = [
     ("player", include_bytes!("../../assets/models/player.bbmodel")),
     ("cow", include_bytes!("../../assets/models/cow.bbmodel")),
     ("sheep", include_bytes!("../../assets/models/sheep.bbmodel")),
 ];
-/// 0.14.0 - 0.20.0 ile dagitilan model ve dokular: (uzunluk, FNV-1a)
-const OLD_RELEASED: [(usize, u64); 7] = [
+/// 0.14.0 - 0.28.0 ile dagitilan, sonra degisen model ve dokular: (uzunluk, FNV-1a)
+const OLD_RELEASED: [(usize, u64); 8] = [
     (10990, 0xb07ec7afa367d4fc), // cow.bbmodel
     (19037, 0x938d40f9dd604fac), // player.bbmodel
+    (41936, 0x7c2d1da771bdb13a), // player.bbmodel (0.21 - 0.28)
     (6696, 0x356a7d177ca03afc),  // sheep.bbmodel (0.14 - 0.16)
     (8471, 0x3c61a793b97d96d5),  // sheep.bbmodel
     (112, 0x55325dd0d16ac448),   // textures/cow.png

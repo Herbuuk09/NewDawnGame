@@ -207,12 +207,15 @@ impl App {
         f.camera = super::camera::camera_setup(g.camera_view, g.camera_eye, f.front, solid);
         if !f.camera.draw_model {
             // Duvara sikisti: birinci sahis, gecikmesiz
-            // Nefes: goz ~1 cm iner kalkar, bakis belli belirsiz oynar. Nisan (f.eye,
-            // f.front) sabit kalir: secilen blok nefesle degismez
+            // Nefes: goz ~1 cm iner kalkar, bakis belli belirsiz oynar; yururken bas
+            // adimlarla oynar. Nisan (f.eye, f.front) sabit kalir: secilen blok degismez
             let breath = if g.health.dead { 0.0 } else { g.player_anim.breath(0.0) };
-            let up = f.front.cross(Vec3::Y).cross(f.front).normalize_or_zero();
-            let front = (f.front + up * (breath * 0.0022)).normalize_or_zero();
-            f.camera = CameraSetup::first_person(f.eye + Vec3::Y * (breath * 0.011), front);
+            let (step, roll, nod) = if g.health.dead { Default::default() } else { g.player_anim.head_step() };
+            let right = f.front.cross(Vec3::Y).normalize_or_zero();
+            let up = right.cross(f.front).normalize_or_zero();
+            let front = (f.front + up * (breath * 0.0022 - nod)).normalize_or_zero();
+            f.camera = CameraSetup::first_person(f.eye + Vec3::Y * (breath * 0.011 + step.y) + right * step.x, front);
+            f.camera.up = (Vec3::Y + right * roll).normalize();
         }
         f.camera = super::camera::zoom_out(f.camera, &mut g.camera_zoom, g.camera_view, f.eye, f.front, f.dt);
         if let Some(t) = g.intro.as_ref().filter(|_| self.state == State::Intro).and_then(|i| i.wake_time()) {

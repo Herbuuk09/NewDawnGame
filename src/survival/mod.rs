@@ -6,12 +6,14 @@ use serde::{Deserialize, Serialize};
 mod breath;
 pub mod corpse;
 pub mod crafting;
+mod energy;
 pub mod hunger;
 mod inventory;
 mod items;
 
 pub use breath::{Breath, AIR_BUBBLES};
 pub use corpse::{push_corpse, Corpse};
+pub use energy::{Energy, MAX_ENERGY};
 pub use hunger::{Activity as HungerActivity, Hunger, MAX_FOOD, REGEN_EXHAUST};
 
 pub use inventory::{click_slot, take_output, Inventory, SortMode, Stack};

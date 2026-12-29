@@ -37,6 +37,10 @@ const AIR_DRAG: f32 = 0.91;
 const WATER_DRAG: f32 = 0.8;
 /// Suda tik basina batma ivmesi
 const WATER_SINK: f32 = 0.02;
+/// Ziplama tusuyla yuzeyde yuzerken ayaklarin derinligi: burada kaldirma
+/// kuvveti biter, FLOAT_EASE blok altinda tamdir (goz suyun ustunde kalir)
+const FLOAT_DEPTH: f32 = 0.85;
+const FLOAT_EASE: f32 = 0.6;
 /// Tik basina ivme
 /// (yerde: son hiz Minecraft'inkiyle ayni kalsin diye surtunmeye gore olcekli)
 const WALK_ACCEL: f32 = 0.1 * (1.0 - GROUND_DRAG) / (1.0 - 0.546);
@@ -465,7 +469,16 @@ impl Player {
             }
         } else if in_water {
             if input.jump_down {
-                self.vel.y += WATER_SINK + WATER_SINK * ease;
+                let depth = world.water_depth(self.pos + vec3(0.0, 0.4, 0.0)) + 0.4;
+                if self.on_ground && depth < FLOAT_DEPTH + FLOAT_EASE {
+                    // Sig suda dipten ziplanir
+                    if self.rest == 0 && !self.crawling {
+                        self.vel.y = JUMP * t.jump_power;
+                    }
+                } else {
+                    // Yuzeye yaklasinca kuvvet azalir: suya girip cikarak titremez
+                    self.vel.y += (WATER_SINK + WATER_SINK * ease) * ((depth - FLOAT_DEPTH) / FLOAT_EASE).clamp(0.0, 1.0);
+                }
             }
             // Akinti surukler: birakilan oyuncu suyun hizina ulasir
             let flow = world.flow_at(self.pos + vec3(0.0, 0.4, 0.0)) * (TICK * (1.0 - WATER_DRAG));
@@ -545,7 +558,7 @@ impl Player {
 
         // Karaya cikis: suda, kafa disarida ve bir kenara dayaniyorsan sicra
         if in_water && input.jump_down && blocked {
-            let hc = cell_of(self.pos + vec3(0.0, 1.2, 0.0));
+            let hc = cell_of(self.pos + vec3(0.0, 1.7, 0.0));
             if world.get(hc.0, hc.1, hc.2) != WATER {
                 self.vel.y = JUMP * crate::tuning::get().jump_power;
             }
@@ -554,7 +567,10 @@ impl Player {
         np = self.pos;
         np.y += self.vel.y;
         let mut landed = false;
-        if self.blocked(world, np) {
+        // `blocked` ayaktan 0.05 yukari bakar. Suda batis bundan yavas: ayak her
+        // tikte zemine gomulup geri itilir, karakter titrerdi
+        let skin = if in_water && self.vel.y < 0.0 { 0.05 } else { 0.0 };
+        if self.blocked(world, np - Vec3::Y * skin) {
             if self.vel.y < 0.0 {
                 // Zemine tam otur (ust yuzey: blokta hucre + 0.5, arazi
                 // basamaginda hucre + 0). Ayak tam yuzeyde: eskiden 0.049 blok gomuluyordu
@@ -1108,6 +1124,57 @@ mod tests {
         };
         let (top, deep) = (swim(29.5), swim(15.5));
         assert!(top > 1.0 && (0.5..0.7).contains(&(deep / top)), "{top} {deep}");
+    }
+
+    /// Suda titreme yok: dipte ayak zeminden oynamaz; yuzeyde ziplama tusuyla
+    /// govde suda, goz disarida sakince yuzer
+    #[test]
+    fn water_does_not_shake_the_player() {
+        let mut world = World::new(0);
+        world.accept_generated(0, 0, vec![crate::AIR; gen_chunk_data(0, 0, 0.into()).blocks.len()]);
+        for (x, z) in (0..256).map(|i| (i % 16, i / 16)) {
+            world.set(x, 9, z, crate::STONE);
+            (10..=20).for_each(|y| world.set(x, y, z, WATER));
+        }
+        let range = |jump: bool, y: f32| {
+            let mut p = Player::new();
+            p.place(vec3(8.0, y, 8.0));
+            let input = MoveInput { jump_down: jump, ..Default::default() };
+            let mut seen = Vec::new();
+            for i in 0..600 {
+                p.update(&world, input, false, Vec3::ZERO, TICK);
+                if i >= 300 {
+                    seen.push(p.pos.y);
+                }
+            }
+            (seen.iter().copied().fold(f32::MAX, f32::min), seen.iter().copied().fold(f32::MIN, f32::max))
+        };
+        assert_eq!(range(false, 9.6), (9.5, 9.5), "dipte");
+        let (low, high) = range(true, 18.0);
+        assert!(high - low < 0.01, "yuzeyde {low}..{high}");
+        let submerged = 20.4 - low;
+        assert!((1.0..1.45).contains(&submerged), "{submerged}");
+    }
+
+    /// Bir blokluk sudan ziplayarak, derin sudan kiyiya dayanarak cikilir
+    #[test]
+    fn player_climbs_out_of_water() {
+        for depth in [1, 5] {
+            let mut world = World::new(0);
+            world.accept_generated(0, 0, vec![crate::AIR; gen_chunk_data(0, 0, 0.into()).blocks.len()]);
+            for (x, z) in (0..256).map(|i| (i % 16, i / 16)) {
+                for y in 5..=20 {
+                    world.set(x, y, z, if x < 8 && y > 20 - depth { WATER } else { crate::STONE });
+                }
+            }
+            let mut p = Player::new();
+            p.place(vec3(4.0, 20.5 - depth as f32, 8.0));
+            p.yaw = 0.0;
+            for _ in 0..200 {
+                p.update(&world, MoveInput { jump_down: true, ..input(true, false, false, false) }, false, Vec3::ZERO, TICK);
+            }
+            assert!(p.pos.x > 8.0 && p.pos.y > 20.4, "derinlik {depth}: {}", p.pos);
+        }
     }
 
     #[test]

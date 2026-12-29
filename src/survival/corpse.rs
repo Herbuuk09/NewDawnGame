@@ -1,6 +1,7 @@
 //! Olen oyuncunun cesedi: esyalari icinde kalir, bir oyun gunu sonra iskelete
 //! doner. Sandik gibi acilir (E). Iskelet bir gun sonra icindekilerle tozlasir.
 use super::{Chest, Stack};
+use crate::character::{Pose, Ragdoll};
 use crate::protocol::{corpse_to_evict, new_corpse_id, CorpseData, SkinData, CORPSE_GONE_SECS, CORPSE_SKELETON_SECS, CORPSE_SLOT_COUNT};
 use crate::world::{cell_of, solid_top, World, REACH};
 use macroquad::prelude::*;
@@ -25,6 +26,9 @@ pub struct Corpse {
     pub age: f32,
     pub chest: Chest,
     fall_speed: f32,
+    /// Yigilan govde (bkz. `go_limp`) ve olum anindaki ayak yeri, durus, hiz
+    pub doll: Option<Ragdoll>,
+    pub start: Option<(Vec3, Pose, Vec3)>,
 }
 
 impl Corpse {
@@ -33,7 +37,7 @@ impl Corpse {
     pub fn new(pos: Vec3, yaw: f32, name: &str, skin: SkinData, stacks: Vec<Stack>) -> (Corpse, Vec<Stack>) {
         let mut chest = Chest::sized(CORPSE_SLOT_COUNT);
         let rest = stacks.into_iter().filter_map(|s| chest.insert(s)).collect();
-        let corpse = Corpse { id: new_corpse_id(), pos, yaw, name: name.to_string(), skin, age: 0.0, chest, fall_speed: 0.0 };
+        let corpse = Corpse { id: new_corpse_id(), pos, yaw, name: name.to_string(), skin, age: 0.0, chest, fall_speed: 0.0, doll: None, start: None };
         (corpse, rest)
     }
 
@@ -47,6 +51,8 @@ impl Corpse {
             age: d.age,
             chest: Chest::from_net_sized(&d.slots, CORPSE_SLOT_COUNT),
             fall_speed: 0.0,
+            doll: None,
+            start: None,
         }
     }
 
@@ -87,12 +93,40 @@ impl Corpse {
         t * t
     }
 
+    /// Govdeyi gevsetir. Yeni olen, olum anindaki durusundan ve hiziyla yigilir;
+    /// kayittan ya da agdan gelen eski ceset yattigi yere birakilir.
+    pub fn go_limp(&mut self, world: &World) {
+        let c = cell_of(self.pos);
+        if self.doll.is_some() || !world.chunks.contains_key(&(c.0.div_euclid(16), c.2.div_euclid(16))) {
+            return;
+        }
+        let fresh = self.age < 1.0;
+        let (feet, pose, speed) = self.start.take().filter(|_| fresh).unwrap_or_else(|| {
+            let pose = Pose { body_yaw: self.yaw, lying: if fresh { 0.0 } else { 1.0 }, ..Default::default() };
+            (self.pos, pose, Vec3::ZERO)
+        });
+        self.doll = Ragdoll::player(feet, &pose);
+        if let Some(d) = self.doll.as_mut().filter(|_| fresh) {
+            // Dururken olen one dogru yigilir
+            let ahead = vec3(pose.body_yaw.cos(), 0.0, pose.body_yaw.sin());
+            let speed = speed.clamp_length_max(8.0);
+            d.throw(speed * 0.7, speed + ahead * 0.9);
+        }
+    }
+
     /// Yaslanma ve dusme (altindaki blok kazilirsa iner; ustune blok konursa
     /// blogun ustune cikar). Yuklenmemis chunk'ta yerinde bekler.
     pub fn tick(&mut self, world: &World, dt: f32) {
         self.age = (self.age + dt).min(CORPSE_GONE_SECS);
         let c = cell_of(self.pos);
         if !world.chunks.contains_key(&(c.0.div_euclid(16), c.2.div_euclid(16))) {
+            return;
+        }
+        if let Some(d) = &mut self.doll {
+            // Acilma ve nisan yeri govdeyi izler
+            d.tick(world, dt);
+            self.pos = d.ground_center();
+            self.yaw = d.yaw().unwrap_or(self.yaw);
             return;
         }
         self.fall_speed = (self.fall_speed + 24.0 * dt).min(30.0);

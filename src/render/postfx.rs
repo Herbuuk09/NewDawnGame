@@ -86,7 +86,28 @@ pub struct PostFrame {
     /// Golge haritasi bu karede cizildi mi
     pub sunlit: bool,
     pub fog: FogFrame,
+    /// Kamera su altindaysa derin suyun rengi (dogrusal), w: blok basina
+    /// yogunluk; degilse 0 (bkz. `enter_water`)
+    pub water: Vec4,
 }
+
+impl PostFrame {
+    /// Kamera su altinda, yuzeyden `depth` blok asagida. `surface`: yuzeye
+    /// dusen isik. Havanin sisi ve pusu suda yoktur, huzmeler zayiflar.
+    pub fn enter_water(&mut self, surface: Vec3, depth: f32) {
+        self.water = water_fog(surface, depth, &mut self.fog);
+        self.open *= 0.35;
+    }
+}
+
+fn water_fog(surface: Vec3, depth: f32, air: &mut FogFrame) -> Vec4 {
+    (air.density, air.far) = (0.0, 0.0);
+    ((WATER_FOG * surface).powf(2.2) * (-depth.max(0.0) * 0.05).exp().max(0.15)).extend(WATER_DENSITY)
+}
+
+/// Su altinda uzagin rengi (gunduz, ekran uzayinda) ve blok basina yogunluk
+const WATER_FOG: Vec3 = vec3(0.10, 0.31, 0.50);
+const WATER_DENSITY: f32 = 0.075;
 
 /// Bu karenin sisi
 #[derive(Clone, Copy, Debug, Default)]
@@ -148,6 +169,7 @@ struct CompositeUniforms {
     haze_far: Vec4,
     view: Vec4,
     to_sun: Vec4,
+    water: Vec4,
 }
 
 /// Goz uyumunun durumu: sirayla yazilan iki 1x1 doku (biri onceki kare)
@@ -286,6 +308,7 @@ impl PostFx {
                 U::new("HazeFar", Float4),
                 U::new("View", Float4),
                 U::new("ToSun", Float4),
+                U::new("Water", Float4),
             ],
             Default::default(),
         )?;
@@ -440,7 +463,7 @@ impl PostFx {
         // Isiga ve karanliga alisma goz uyumunun parcalari
         let uniforms = [
             vec4(frame.dt.clamp(0.0, 0.1), on(first), on(s.eye_adaptation), on(s.light_adaptation)),
-            vec4(on(s.eye_adaptation && s.dark_adaptation), 0.0, 0.0, 0.0),
+            vec4(on(s.eye_adaptation && s.dark_adaptation), frame.water.truncate().dot(vec3(0.2126, 0.7152, 0.0722)), 0.0, 0.0),
         ];
         let ctx = unsafe { get_internal_gl() }.quad_context;
         self.quad.images = vec![scene, previous];
@@ -506,7 +529,7 @@ impl PostFx {
             let strength = if frame.sunlit { frame.sky.strength } else { 0.0 };
             let day = l.daylight.max(l.min);
             let modes = vec4(on(s.gi), on(s.ssgi), on(s.contact_shadows), 1.0 / tan);
-            let fog_sky = frame.tones.far.lerp(frame.tones.top, 0.35).powf(2.2) * (0.35 + 0.65 * day);
+            let fog_sky = frame.tones.far.lerp(frame.tones.sun, 0.35).lerp(frame.tones.top, 0.35).powf(2.2) * (0.35 + 0.65 * day);
             let jobs = [
                 (s.bounce(), self.bounce.as_ref(), [modes, Vec4::ZERO], true),
                 (s.fog, self.fog.as_ref(), [vec4(frame.fog.density, frame.fog.base, frame.fog.time, strength * day), fog_sky.extend(frame.fog.far)], false),
@@ -586,7 +609,7 @@ impl PostFx {
                 drawn[1] as u8 as f32,
                 (drawn[0] && s.contact_shadows) as u8 as f32,
             ),
-            haze_sun: frame.tones.sun.powf(2.2).extend(if s.scattering { HAZE } else { 0.0 }),
+            haze_sun: frame.tones.sun.powf(2.2).extend(if s.scattering && frame.water.w <= 0.0 { HAZE } else { 0.0 }),
             haze_far: frame.tones.far.powf(2.2).extend(frame.air),
             view: {
                 let tan = (cam.fovy * 0.5).tan();
@@ -595,9 +618,10 @@ impl PostFx {
             to_sun: {
                 let front = (cam.target - cam.position).normalize();
                 let right = front.cross(cam.up).normalize_or_zero();
-                let side = vec3(frame.sky.dir.x, 0.0, frame.sky.dir.z).normalize_or_zero();
+                let side = frame.tones.side;
                 vec4(side.dot(right), side.dot(right.cross(front)), side.dot(front), 0.0)
             },
+            water: if depth.is_some() { frame.water } else { Vec4::ZERO },
         };
         // Yarim gecis yoksa okunmaz; yine de gecerli bir doku baglanmali
         let gather = half.map_or(frame.shadow.texture, |((_, g, _), _)| g);
@@ -621,7 +645,21 @@ impl PostFx {
 
 #[cfg(test)]
 mod tests {
-    use super::exposure_for;
+    use super::*;
+
+    /// Suda renk derine indikce koyulasir ama kararmaz; hava sisi susar
+    #[test]
+    fn water_fog_gets_darker_with_depth_but_never_black() {
+        let at = |depth: f32| {
+            let mut fog = FogFrame { density: 0.02, far: 0.01, ..Default::default() };
+            let color = water_fog(Vec3::ONE, depth, &mut fog);
+            assert_eq!((fog.density, fog.far), (0.0, 0.0));
+            color
+        };
+        let (top, mid, deep) = (at(0.0), at(8.0), at(200.0));
+        assert!(top.z > mid.z && mid.z > deep.z && deep.z > top.z * 0.1);
+        assert!(top.z > top.y && top.y > top.x && top.w == deep.w && top.w > 0.0);
+    }
 
     #[test]
     fn exposure_rises_in_the_dark_and_stays_bounded() {

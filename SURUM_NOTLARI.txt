@@ -5,6 +5,25 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.29.0 ===
+
+Yeni
+- Ayaklar zemine basar: basamak cikarken iki ayak da ayni basamaga sirayla basar, govde onlarla birlikte yukselir.
+- Ragdoll: olen oyuncu ve zombi oldugu andaki hizi ve durusuyla yigilir, basamaklardan ve bloklardan sarkar.
+- Arazi basamaklari: dogal yukseltilerin kiminde yarim blokluk basamak durur, ziplamadan cikilir.
+- Yeni envanter: tarif karti ve Uret dugmesi, zirh ve taki yerleri, canta duzenleme.
+- Yeni gosterge: can ve enerji cubugu yan yana, aclik simgesi sag ustte. Enerji kostukca azalir, dinlenince dolar.
+- Yeni 32x32 blok dokulari.
+- Pikselli su. Dibi derinlestikce kaybolur, su altinda mavi sis var.
+- Uzaktaki hayvanlar da yasamayi surdurur: gezer, gece yuvalarina doner.
+- Yurumek kosmaktan ayri: agirlik her adimda basan ayaga gecer, kamera adimlarla ve bakis dondukce hafifce oynar.
+
+Duzeltme
+- Yeni gun baslarken ve su kenarinda isigin birden degismesi.
+- Mesale yokken gorunen kizil isik, yururken cikan siyah lekeler.
+- Suda karakterin titremesi, suya atilan esyanin batmamis gorunmesi.
+- Dar dere agzinda akinti hizlanir. Bulutlar suya daha az yansir.
+
 === Pre-Alpha v0.28.0 ===
 
 Yeni
