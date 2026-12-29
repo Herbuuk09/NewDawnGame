@@ -22,8 +22,8 @@ use std::f32::consts::TAU;
 pub const ACTIVE_CAP: usize = 256;
 /// Fiziksel / haritada ayriminin yenilenme araligi (sn)
 pub const REFRESH_INTERVAL: f32 = 0.25;
-/// Haritada yasanan yaricap (blok): 512 chunk
-pub const MAP_RADIUS: f32 = 8192.0;
+/// Haritada yasanan yaricap (blok)
+pub const MAP_RADIUS: f32 = 1000.0;
 /// Haritanin tamaminin gozden gecirilme suresi (sn; her karede bir parcasi)
 const SWEEP_SECS: f32 = 2.0;
 /// Haritada bir yuruyusun en uzunu (blok) ve hizi (blok / sn)

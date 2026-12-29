@@ -87,8 +87,8 @@ const MAX_VIEW_DISTANCE: i32 = 256;
 const MIN_LOD_DISTANCE: i32 = 1;
 const MAX_LOD_DISTANCE: i32 = 256;
 /// Varlik (hayvan) mesafesi, chunk
-const MIN_ENTITY_DISTANCE: i32 = 1;
-const MAX_ENTITY_DISTANCE: i32 = 256;
+const MIN_MOB_RADIUS: i32 = 30;
+const MAX_MOB_RADIUS: i32 = 400;
 const FPS_SLIDER_MAX: f32 = 241.0;
 const CHUNK_LOADING_NAMES: [&str; 3] = ["Düşük", "Orta", "Yüksek"];
 const QUALITY_NAMES: [&str; 3] = ["Performans", "Dengeli", "Kalite"];

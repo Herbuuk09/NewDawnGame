@@ -44,6 +44,8 @@ pub struct Bench {
     frame_cpu: f64,
     cpu_frames: u32,
     shot_taken: bool,
+    /// --bench-mobs verilmedi
+    wild: bool,
     /// --bench-shot outline: test blogu dunyaya kondu mu
     pub outline_ready: bool,
     /// --bench-shot water: sahnenin yeri (x, z) ve kuruldu mu
@@ -80,6 +82,7 @@ pub struct Report<'a> {
 impl Bench {
     pub fn new(args: BenchArgs) -> Self {
         Bench {
+            wild: args.mobs.is_none(),
             args,
             started: None,
             last: None,
@@ -145,6 +148,11 @@ impl Bench {
     }
 
     /// `--bench-survival`: yaratici mod kapali gorunur (can cubugu), hasar alinmaz
+    /// `--bench-shot mobs`: --bench-mobs verilmediyse dogal suruler cekilir
+    pub fn wild_mobs(&self) -> bool {
+        self.wild && self.args.shot == BenchShot::Mobs
+    }
+
     pub fn survival(&self) -> bool {
         self.args.survival
     }

@@ -1,5 +1,5 @@
 use super::{
-    MAX_ENTITY_DISTANCE, MAX_FPS_LIMIT, MAX_LOD_DISTANCE, MAX_VIEW_DISTANCE, MIN_ENTITY_DISTANCE,
+    MAX_MOB_RADIUS, MAX_FPS_LIMIT, MAX_LOD_DISTANCE, MAX_VIEW_DISTANCE, MIN_MOB_RADIUS,
     MIN_FPS_LIMIT, MIN_LOD_DISTANCE, MIN_VIEW_DISTANCE,
 };
 use macroquad::prelude::*;
@@ -28,7 +28,7 @@ pub struct Settings {
     pub fps_limit: u32,
     pub view_distance: i32,
     /// Hayvanlarin cizildigi / islendigi yaricap (chunk)
-    pub entity_distance: i32,
+    pub mob_radius: i32,
     pub chunk_loading: usize,
     pub particles: bool,
     pub leaf_quality: usize,
@@ -111,7 +111,7 @@ impl Settings {
             vsync: false,
             fps_limit: 60,
             view_distance: 8,
-            entity_distance: 8,
+            mob_radius: crate::mobs::DEFAULT_ACTIVE_RADIUS as i32,
             chunk_loading: 1,
             particles: true,
             leaf_quality: 1,
@@ -193,9 +193,9 @@ impl Settings {
                                 };
                             }
                         }
-                        "entity_distance" => {
+                        "mob_radius" => {
                             if let Ok(n) = v.parse::<i32>() {
-                                s.entity_distance = n.clamp(MIN_ENTITY_DISTANCE, MAX_ENTITY_DISTANCE);
+                                s.mob_radius = n.clamp(MIN_MOB_RADIUS, MAX_MOB_RADIUS);
                             }
                         }
                         "view_distance" => {
@@ -485,8 +485,8 @@ impl Settings {
             key_name(self.drop)
         ));
         text.push_str(&format!(
-            "voice_volume={}\nmic_sensitivity={}\nentity_distance={}\n",
-            self.voice_volume, self.mic_sensitivity, self.entity_distance
+            "voice_volume={}\nmic_sensitivity={}\nmob_radius={}\n",
+            self.voice_volume, self.mic_sensitivity, self.mob_radius
         ));
         text.push_str(&format!(
             "anti_aliasing={}\nmipmap={}\nfont={}\ninteract={}\nvignette={}\n",

@@ -91,6 +91,8 @@ impl MobMapScreen {
     pub fn show(&mut self, player: Vec3, terrain: Terrain) {
         self.open = true;
         self.center = vec2(player.x, player.z);
+        // Butun harita yaricapi ekrana sigar
+        self.zoom = screen_height() / (MAP_RADIUS * 2.2);
         self.drag = None;
         let (ask, jobs) = channel::<TileKey>();
         let (done, ready) = channel();

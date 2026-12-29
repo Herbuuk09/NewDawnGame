@@ -1,6 +1,5 @@
 //! Hayvan kaydi, saklama / etkinlestirme, varlik mesafesi ve yogunluk testleri
 use super::save::{decode, encode, MAX_SAVED_MOBS};
-use super::spawn::{LOCAL_CAP, LOCAL_RADIUS};
 use super::store::ACTIVE_CAP;
 use super::tests::{flat_world, run, GROUND};
 use super::*;
@@ -13,7 +12,7 @@ fn saved(kind: MobKind, x: f32, z: f32, hp: i32) -> SavedMob {
 fn save_load_roundtrip_keeps_animals_and_ids_unique() {
     let world = flat_world();
     let mut mobs = Mobs::new();
-    mobs.set_entity_distance(2);
+    mobs.active_radius = 32.0;
     let player = vec3(0.0, GROUND, 0.0);
     let a = mobs.spawn(MobKind::Cow, vec3(5.0, GROUND, 0.0), 1.0);
     mobs.spawn(MobKind::Sheep, vec3(45.0, GROUND, 0.0), -1.0);
@@ -36,7 +35,7 @@ fn save_load_roundtrip_keeps_animals_and_ids_unique() {
     loaded.bind_world(42);
     assert_eq!(loaded.stored_len(), 2);
     assert!(!loaded.take_dirty());
-    loaded.set_entity_distance(4);
+    loaded.active_radius = 64.0;
     run(&mut loaded, &world, 0.1, &[player], false);
     assert_eq!(loaded.list.len(), 2, "menzilde: etkin");
     let new_id = loaded.spawn(MobKind::Cow, vec3(0.0, GROUND, 9.0), 0.0);
@@ -96,46 +95,23 @@ fn corrupt_or_missing_animal_file_never_crashes() {
 }
 
 #[test]
-fn density_cap_counts_stored_animals() {
-    let world = flat_world();
-    let player = vec3(8.0, GROUND, 8.0);
-    // Menzil 1 chunk: dogan hayvanlar (20-40 blok) hemen saklanir
-    let mut mobs = Mobs::new();
-    mobs.set_entity_distance(1);
-    run(&mut mobs, &world, 120.0, &[player], true);
-    let total = mobs.list.len() + mobs.stored_len();
-    assert!(total > 0, "dogmali");
-    assert!(total <= LOCAL_CAP + 2, "saklananlar da sayilir: {}", total);
-    // Alan saklananlarla doluysa hic dogmaz
-    let mut full = Mobs::new();
-    full.set_entity_distance(1);
-    let herd: Vec<SavedMob> = (0..LOCAL_CAP)
-        .map(|i| saved(MobKind::Sheep, player.x + 30.0, player.z + i as f32 * 2.0 - 10.0, 3))
-        .collect();
-    assert!(herd.iter().all(|m| (m.pos - player).length() <= LOCAL_RADIUS));
-    full.load_saved(1, herd);
-    run(&mut full, &world, 60.0, &[player], true);
-    assert_eq!(full.list.len() + full.stored_len(), LOCAL_CAP);
-}
-
-#[test]
 fn entity_radius_limits_activation_and_drawing() {
     let world = flat_world();
     let player = vec3(0.0, GROUND, 0.0);
     let mut mobs = Mobs::new();
     mobs.load_saved(1, vec![saved(MobKind::Cow, 10.0, 0.0, 4), saved(MobKind::Cow, 30.0, 0.0, 4)]);
-    mobs.set_entity_distance(1);
+    mobs.active_radius = 16.0;
     run(&mut mobs, &world, 0.1, &[player], false);
     assert_eq!(mobs.list.len(), 1);
     assert_eq!(mobs.stored_len(), 1);
-    mobs.set_entity_distance(2);
+    mobs.active_radius = 32.0;
     run(&mut mobs, &world, 0.3, &[player], false);
     assert_eq!(mobs.list.len(), 2);
     // Cizim: kameraya varlik mesafesinden yakinlar
     let drawn = |mobs: &Mobs, cam: Vec3| render::visible(&mobs.list, cam, mobs.active_radius).count();
     assert_eq!(drawn(&mobs, player), 2);
     assert_eq!(drawn(&mobs, vec3(-10.0, GROUND, 0.0)), 1);
-    mobs.set_entity_distance(256);
+    mobs.active_radius = 4096.0;
     assert_eq!(mobs.active_radius, 4096.0);
     assert_eq!(drawn(&mobs, vec3(-1000.0, GROUND, 0.0)), 2);
 }
@@ -152,7 +128,7 @@ fn active_count_is_capped_to_nearest() {
     }
     let mut mobs = Mobs::new();
     mobs.load_saved(1, list);
-    mobs.set_entity_distance(8);
+    mobs.active_radius = 128.0;
     run(&mut mobs, &world, 0.05, &[player], false);
     assert_eq!(mobs.list.len(), ACTIVE_CAP);
     assert_eq!(mobs.stored_len(), 150);

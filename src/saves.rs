@@ -10,7 +10,7 @@
 //! ilk acilista otomatik olarak yeni formata cevrilir ve silinir. Cevirme kayipsizdir:
 //! uretilen haliyle birebir ayni olan chunk'lar zaten seed'den yeniden olusur.
 use crate::daytime;
-use crate::mobs::{SavedMob, ANIMALS_FILE};
+use crate::mobs::ANIMALS_FILE;
 use crate::survival::{Furnace, INVENTORY_LAYOUT, MAX_FOOD, MAX_HEALTH};
 use crate::world::{gen_chunk_data, rle_decode_chunk, rle_encode, Terrain, World, GEN_VOLUME};
 use macroquad::prelude::Vec3;
@@ -249,7 +249,8 @@ pub struct LoadedWorld {
     /// Bu oyuncunun kaydi; None: bu ad bu dunyada yeni (bos envanter, dogus noktasi)
     pub player: Option<PlayerState>,
     /// Kayitli hayvanlar (dosya yok / bozuk: bos)
-    pub animals: Vec<SavedMob>,
+    /// Hayvan dosyasi (Mobs::load_bytes)
+    pub animals: Vec<u8>,
 }
 
 /// Eski kaydi bir kez yeni bicime cevirir (bkz. META_VERSION)
@@ -1145,9 +1146,7 @@ pub fn load_world(summary: &SaveSummary, player_name: &str) -> Result<LoadedWorl
     }
     world.day = meta.day.max(1);
     // Hayvanlar (eski kayitlarda yok: hayvansiz)
-    let animals = std::fs::read(dir.join(ANIMALS_FILE))
-        .map(|b| crate::mobs::decode_saved(&b))
-        .unwrap_or_default();
+    let animals = std::fs::read(dir.join(ANIMALS_FILE)).unwrap_or_default();
     let player = claim_player(&dir, &mut meta, &player_key(player_name))
         .map(|p| player_from_save(&p, meta.god_mode));
     Ok(LoadedWorld {

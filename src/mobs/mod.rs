@@ -40,8 +40,8 @@ pub const HURT_TIME: f32 = 0.35;
 pub const DEATH_TIME: f32 = 0.6;
 /// Tanri modunda tek vurusta oldurur
 pub const GOD_DAMAGE: i32 = 100;
-/// Varsayilan varlik mesafesi (blok): 8 chunk
-pub const DEFAULT_ACTIVE_RADIUS: f32 = 128.0;
+/// Varsayilan varlik mesafesi (blok): bundan yakindaki canlinin bedeni olur
+pub const DEFAULT_ACTIVE_RADIUS: f32 = 100.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MobKind {
@@ -300,7 +300,7 @@ pub struct Mobs {
     /// Sonraki sese kalan sure (sn)
     voice_timer: f32,
     /// Varlik mesafesi (blok, yatay): hayvanlar oyunculara bu kadar yakinsa
-    /// etkin, kameraya bu kadar yakinsa cizilir (Settings.entity_distance * 16)
+    /// etkin, kameraya bu kadar yakinsa cizilir (Settings.mob_radius)
     pub active_radius: f32,
     /// Etkin / saklanan ayriminin yenilenmesine kalan sure (sn)
     refresh_timer: f32,
@@ -310,8 +310,8 @@ pub struct Mobs {
     rng: u32,
     /// Sonraki dogurma denemesine kalan sure (sn)
     spawn_timer: f32,
-    /// Sirayla hangi oyuncunun cevresine dogurulacak
-    spawn_turn: usize,
+    /// Suru konmus kareler ve bakildiklari son gun (bkz. spawn.rs)
+    cells: HashMap<(i32, i32), u32>,
     /// Host: hayvan listesini gonderme zamanlayicisi
     pub snap_timer: f32,
     /// Hayvanlarin ait oldugu dunya (World::id); dunya degisince silinir
@@ -349,7 +349,7 @@ impl Mobs {
             next_id: 1,
             rng: 0x2545_F491,
             spawn_timer: 1.0,
-            spawn_turn: 0,
+            cells: HashMap::new(),
             snap_timer: 0.0,
             world_id: None,
             pending_kill: None,
@@ -371,6 +371,7 @@ impl Mobs {
         self.stored_count = 0;
         self.clock = None;
         self.sweep.clear();
+        self.cells.clear();
         self.refresh_timer = 0.0;
         self.dirty = false;
         self.corpses.clear();
@@ -385,10 +386,6 @@ impl Mobs {
         std::mem::take(&mut self.dirty)
     }
 
-    /// Varlik mesafesi (chunk) -> etkinlik / cizim yaricapi (blok)
-    pub fn set_entity_distance(&mut self, chunks: i32) {
-        self.active_radius = (chunks.max(1) * 16) as f32;
-    }
 
     /// Dunya degistiyse (baska World nesnesi) eski hayvanlari sil
     pub fn bind_world(&mut self, world_id: u32) {
@@ -521,13 +518,15 @@ impl Mobs {
         self.refresh_timer -= dt;
         if self.refresh_timer <= 0.0 {
             self.refresh_timer = REFRESH_INTERVAL;
+            if allow_spawn {
+                self.populate(world, players);
+            }
             self.refresh_active(world, players);
         }
         if allow_spawn {
             self.spawn_timer -= dt;
             if self.spawn_timer <= 0.0 {
                 self.spawn_timer = self.rand_range(2.0, 3.0);
-                spawn::try_spawn(self, world, players);
                 self.try_spawn_zombie(world, players);
             }
         }

@@ -46,8 +46,7 @@ fn mapped_mobs_keep_living_without_bodies() {
     let (center, list) = herd(&world, 40);
     let mut mobs = Mobs::new();
     mobs.load_saved(1, list);
-    // Oyuncu 300 chunk uzakta
-    let players = [center + vec3(4800.0, 60.0, 0.0)];
+    let players = [center + vec3(700.0, 60.0, 0.0)];
     pass(&mut mobs, &mut world, 0.1, &players);
     let spots = |m: &Mobs| -> HashMap<u64, Vec3> { m.stored_iter().map(|s| (s.id, s.pos_at(m.now()))).collect() };
     let before = spots(&mobs);
@@ -73,7 +72,7 @@ fn herd_rests_near_home_at_night() {
     let (center, list) = herd(&world, 40);
     let mut mobs = Mobs::new();
     mobs.load_saved(1, list);
-    let players = [center + vec3(2000.0, 60.0, 0.0)];
+    let players = [center + vec3(700.0, 60.0, 0.0)];
     world.time_of_day = 9.0;
     pass(&mut mobs, &mut world, 5.0, &players);
     let still: Vec<Vec3> = mobs.stored_iter().map(|s| s.pos_at(mobs.now())).collect();
@@ -90,7 +89,7 @@ fn time_away_from_the_map_is_made_up_on_return() {
     let mut mobs = Mobs::new();
     mobs.load_saved(1, list.clone());
     let far = [center + vec3(MAP_RADIUS + 1500.0, 60.0, 0.0)];
-    let near = [center + vec3(1000.0, 60.0, 0.0)];
+    let near = [center + vec3(700.0, 60.0, 0.0)];
     // Numaralar yukleme sirasiyla verilir
     let gone = |m: &Mobs, from: &[SavedMob]| -> Vec<f32> {
         m.stored_iter().map(|s| flat(s.pos_at(m.now())).distance(flat(from[s.id as usize - 1].pos))).collect()
@@ -119,7 +118,7 @@ fn clock_set_back_does_not_freeze_the_map() {
     let (center, list) = herd(&world, 20);
     let mut mobs = Mobs::new();
     mobs.load_saved(1, list);
-    let players = [center + vec3(1000.0, 60.0, 0.0)];
+    let players = [center + vec3(700.0, 60.0, 0.0)];
     world.time_of_day = 8.0;
     pass(&mut mobs, &mut world, 0.2, &players);
     world.time_of_day = 1.0;
@@ -161,7 +160,7 @@ fn penned_mobs_stay_in_their_pen() {
     let mut mobs = Mobs::new();
     let id = mobs.spawn(MobKind::Cow, vec3(0.0, GROUND, 0.0), 0.0);
     pass(&mut mobs, &mut world, 0.05, &[Vec3::ZERO]);
-    let far = [vec3(3000.0, 60.0, 0.0)];
+    let far = [vec3(700.0, 60.0, 0.0)];
     pass(&mut mobs, &mut world, 0.02, &far);
     let at = mobs.stored_iter().next().expect("haritada").pos;
     skip(&mut world, 2);
@@ -204,7 +203,7 @@ fn zombies_left_behind_die_at_dawn() {
     let mut mobs = Mobs::new();
     mobs.spawn(MobKind::Zombie, vec3(0.0, GROUND, 0.0), 0.0);
     mobs.list[0].night_born = true;
-    let far = [vec3(1000.0, 60.0, 0.0)];
+    let far = [vec3(700.0, 60.0, 0.0)];
     pass(&mut mobs, &mut world, 0.1, &far);
     assert_eq!(mobs.stored_len(), 1, "gece haritada");
     assert!(mobs.saved().is_empty(), "kaydedilmez");
@@ -229,6 +228,55 @@ fn far_bodies_are_ticked_less_but_walk_as_far() {
     };
     let (near, far) = (walk(vec3(-20.0, GROUND, 3.0)), walk(vec3(60.0, GROUND, 40.0)));
     assert!(near > 10.0 && (near - far).abs() < 0.4, "{near} {far}");
+}
+
+/// Haritadaki butun karelere bakilacak kadar bekler
+fn settle_all(mobs: &mut Mobs, world: &World, players: &[Vec3]) {
+    for _ in 0..200 {
+        mobs.tick(world, 0.1, players, true);
+    }
+}
+
+#[test]
+fn far_country_is_full_of_herds() {
+    let world = World::new(0);
+    let (center, _) = herd(&world, 1);
+    let mut mobs = Mobs::new();
+    settle_all(&mut mobs, &world, &[center]);
+    let far = |lo: f32, hi: f32| {
+        mobs.dots(&[center]).filter(|d| (lo..hi).contains(&flat(d.pos).distance(flat(center)))).count()
+    };
+    let (mid, edge) = (far(100.0, 500.0), far(500.0, MAP_RADIUS));
+    assert!(mid > 40 && edge > 150, "{mid} {edge}");
+    assert!(mobs.stored_len() < 2000, "{}", mobs.stored_len());
+    assert!(mobs.stored_iter().all(|s| terrain_height(s.pos.x.round() as i32, s.pos.z.round() as i32, world.terrain()) >= SEA));
+    // Uzaklasinca yeni yer de doludur
+    let there = center + vec3(1500.0, 0.0, 0.0);
+    settle_all(&mut mobs, &world, &[there]);
+    let near = mobs.dots(&[there]).filter(|d| flat(d.pos).distance(flat(there)) < MAP_RADIUS).count();
+    assert!(near > 150, "{near}");
+}
+
+#[test]
+fn hunted_herds_do_not_return_on_reload_but_over_days() {
+    let mut world = World::new(0);
+    let (center, _) = herd(&world, 1);
+    let mut mobs = Mobs::new();
+    settle_all(&mut mobs, &world, &[center]);
+    let full = mobs.stored_len();
+    mobs.stored.clear();
+    mobs.stored_count = 0;
+    let bytes = mobs.save_bytes();
+    let mut back = Mobs::new();
+    back.load_bytes(1, &bytes);
+    settle_all(&mut back, &world, &[center]);
+    assert_eq!(back.stored_len(), 0, "yeniden giriste geri gelmez");
+    for _ in 0..40 {
+        skip(&mut world, 1);
+        settle_all(&mut back, &world, &[center]);
+    }
+    let again = back.stored_len();
+    assert!(again > full / 5 && again < full * 2, "{again} / {full}");
 }
 
 #[test]

@@ -162,7 +162,7 @@ impl App {
                         g.pvp = loaded.pvp;
                         start_player = loaded.player;
                         // Hayvanlar yeni World'e baglanir: bind_world silmez
-                        g.mobs.load_saved(g.world.id, loaded.animals);
+                        g.mobs.load_bytes(g.world.id, &loaded.animals);
                         let dir = crate::saves::saves_dir().join(&save.folder);
                         saved_items = std::fs::read(dir.join(DROPPED_ITEMS_FILE)).ok();
                         // Yonlu bloklar (dosya yok / bozuk: hepsi donmemis)

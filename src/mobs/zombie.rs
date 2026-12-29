@@ -222,7 +222,8 @@ mod tests {
         assert_eq!(count(&mobs), 0, "gunduz dogmaz");
         world.time_of_day = NIGHT;
         run(&mut mobs, &world, 90.0, &players, true);
-        assert!((1..=CAP).contains(&count(&mobs)), "{}", count(&mobs));
+        // CAP yalnizca oyuncunun yakinini sayar: uzaga yuruyenler fazladandir
+        assert!((1..=2 * CAP).contains(&count(&mobs)), "{}", count(&mobs));
         assert!(mobs.saved().iter().all(|m| m.kind != MobKind::Zombie));
         world.time_of_day = crate::daytime::START_HOUR;
         // Elle cagrilan gunduz de kalir

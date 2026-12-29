@@ -20,7 +20,7 @@ impl App {
         let g = &mut self.game;
         g.mobs.bind_world(g.world.id);
         // Varlik mesafesi: etkinlik (host'ta tum oyuncularin cevresi) ve cizim
-        g.mobs.set_entity_distance(self.settings.entity_distance);
+        g.mobs.active_radius = self.settings.mob_radius as f32;
         if !self.world_ticking(f) {
             return;
         }
@@ -57,7 +57,7 @@ impl App {
         g.mobs.prey.extend(self.net.remotes.iter().filter_map(|(id, r)| {
             r.state.filter(|s| !s.dead && !s.god).map(|s| Prey { id: Some(*id), feet: Vec3::from_array(s.p) })
         }));
-        let allow_spawn = self.bench.is_none();
+        let allow_spawn = self.bench.as_ref().is_none_or(|b| b.wild_mobs());
         g.mobs.tick(&g.world, f.dt, &players, allow_spawn);
         g.mobs.players_buf = players;
         if let Some(b) = self.bench.as_mut() {

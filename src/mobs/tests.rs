@@ -1,8 +1,7 @@
-use super::spawn::{find_spawn_surface, LOCAL_CAP, LOCAL_RADIUS};
 use super::*;
 use crate::protocol::MOB_FLAG_DYING;
 use crate::world::{idx, GEN_VOLUME};
-use crate::{GRASS, LEAVES, SAND, STONE, WATER, WOOD};
+use crate::{GRASS, STONE};
 
 /// Duz dunya: y 0..9 tas, y 10 cimen; chunk -3..=3 (x, z: -48..63) yuklu
 pub(super) fn flat_world() -> World {
@@ -82,7 +81,7 @@ fn cow_and_sheep_die_after_right_hits_and_drop_meat() {
 fn far_mobs_are_stored_and_come_back() {
     let world = flat_world();
     let mut mobs = Mobs::new();
-    mobs.set_entity_distance(2);
+    mobs.active_radius = 32.0;
     assert_eq!(mobs.active_radius, 32.0);
     let player = vec3(0.0, GROUND, 0.0);
     let near = mobs.spawn(MobKind::Cow, vec3(20.0, GROUND, 0.0), 0.0);
@@ -100,49 +99,6 @@ fn far_mobs_are_stored_and_come_back() {
     run(&mut mobs, &world, 0.3, &[], false);
     assert!(mobs.list.is_empty());
     assert_eq!(mobs.stored_len(), 2);
-}
-
-#[test]
-fn spawn_surface_needs_grass_with_headroom_in_loaded_chunk() {
-    let mut world = flat_world();
-    assert_eq!(find_spawn_surface(&world, 1, 1), Some(10));
-    world.set(2, 10, 2, SAND);
-    assert_eq!(find_spawn_surface(&world, 2, 2), None, "kum");
-    world.set(3, 11, 3, WOOD);
-    assert_eq!(find_spawn_surface(&world, 3, 3), None, "ustunde agac");
-    world.set(4, 12, 4, LEAVES);
-    assert_eq!(find_spawn_surface(&world, 4, 4), None, "1 blok bosluk yetmez");
-    world.set(5, 10, 5, WATER);
-    assert_eq!(find_spawn_surface(&world, 5, 5), None, "su");
-    // Yuklenmemis chunk (World::get orayi tas sayar): kullanilmaz
-    assert_eq!(find_spawn_surface(&world, 1000, 1000), None);
-}
-
-#[test]
-fn spawning_fills_area_up_to_cap_on_grass_only() {
-    let world = flat_world();
-    let mut mobs = Mobs::new();
-    let player = vec3(8.0, GROUND, 8.0);
-    run(&mut mobs, &world, 120.0, &[player], true);
-    assert!(!mobs.list.is_empty(), "hayvan dogmali");
-    // Sayilan alanda (LOCAL_RADIUS) en fazla LOCAL_CAP dogar (saklananlar dahil)
-    assert!(mobs.list.len() + mobs.stored_len() <= 40);
-    let near = mobs
-        .list
-        .iter()
-        .filter(|m| vec2(m.pos.x - player.x, m.pos.z - player.z).length() <= LOCAL_RADIUS)
-        .count();
-    assert!(near <= LOCAL_CAP + 3, "{}", near);
-    for m in &mobs.list {
-        let d = vec2(m.pos.x - player.x, m.pos.z - player.z).length();
-        assert!(d <= mobs.active_radius);
-        assert!((m.pos.y - GROUND).abs() < 0.01, "cimenin ustunde durur: {:?}", m.pos);
-        assert!(!ai::collides(&world, m.pos, m.kind));
-    }
-    // Olcum modu gibi dogurma kapaliysa hic dogmaz
-    let mut none = Mobs::new();
-    run(&mut none, &world, 10.0, &[player], false);
-    assert!(none.list.is_empty());
 }
 
 #[test]

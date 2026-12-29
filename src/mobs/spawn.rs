@@ -1,91 +1,118 @@
-//! Hayvan dogurma: oyuncularin cevresinde, cimen ustunde, suru halinde.
-//! Yogunluk siniri saklanan hayvanlari da sayar: geri donulen yere yeni suru
-//! eklenip durmaz.
-use super::store::{horizontal_d2, ACTIVE_CAP};
-use super::{ai, MobKind, Mobs};
-use crate::world::{World, LAYER};
-use crate::blocks::is_plant;
-use crate::{AIR, CH, GRASS};
+//! Suruler: gizli harita karelere bolunur, bir kare ilk kez MAP_RADIUS icine
+//! girince uzerine cimene suru konur. Boylece uzaklar da doludur ve hicbir
+//! hayvan oyuncunun gozunun onunde dogmaz. Hangi karelere bakildigi kaydedilir:
+//! avlanan suru dunyaya her giriste geri gelmez, azalan yere gunler icinde
+//! yenisi gelir.
+use super::store::{horizontal_d2, StoredMob, MAP_RADIUS};
+use super::{MobKind, Mobs};
+use crate::world::{hash2, map_surface, terrain_height, World};
+use crate::GRASS;
 use macroquad::prelude::*;
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
-/// Bir oyuncunun cevresinde sayilan alan (yatay blok) ve oradaki en fazla
-/// hayvan (etkin + saklanan)
-pub const LOCAL_RADIUS: f32 = 48.0;
-pub const LOCAL_CAP: usize = 10;
-/// Oyuncudan dogma uzakligi (yatay blok)
-const SPAWN_MIN: f32 = 20.0;
-const SPAWN_MAX: f32 = 40.0;
-/// Hicbir oyuncuya bundan yakin dogmaz (baska oyuncunun dibinde belirmesin)
-const SPAWN_CLEAR: f32 = 16.0;
+/// Karenin kenari (blok)
+pub const CELL: i32 = 64;
+/// Yeni karede suru olma olasiligi
+const HERD_CHANCE: f32 = 0.45;
+/// Bosalan kareye bir gunde yeni suru gelme olasiligi
+const RETURN_CHANCE: f32 = 0.2;
+/// Cevrede (yatay blok) bundan cok hayvan varken yenisi gelmez
+const CROWD_RADIUS: f32 = 160.0;
+const CROWD: usize = 12;
+/// Bir kerede bakilan en fazla yeni kare
+const CELLS_AT_ONCE: usize = 150;
+/// Yeni suru fiziksel alandan en az bu kadar uzakta belirir (blok)
+const OUT_OF_SIGHT: f32 = 60.0;
 
-/// (x, z) sutununda hayvan dogabilecek cimen blogunun y'si: sutunun en ustteki
-/// blogu CIMEN, ustunde 2 blok bos (hava ya da ot). Chunk'in blok verisi bellekte degilse
-/// (yuklenmemis / uzak chunk) None: World::get orayi duvar sayar, kullanilmaz.
-pub fn find_spawn_surface(world: &World, x: i32, z: i32) -> Option<i32> {
-    let chunk = world.chunks.get(&(x.div_euclid(16), z.div_euclid(16)))?;
-    if !chunk.is_full() {
-        return None;
-    }
-    let open = |y: i32| {
-        let b = world.get(x, y, z);
-        b == AIR || is_plant(b)
-    };
-    let top = ((chunk.blocks.len() / LAYER) as i32 - 1).min(CH - 3);
-    for y in (1..=top).rev() {
-        let b = world.get(x, y, z);
-        if b == AIR || is_plant(b) {
-            continue;
-        }
-        // Su, yaprak, kum...: burada dogmaz
-        return (b == GRASS && open(y + 1) && open(y + 2)).then_some(y);
-    }
-    None
+fn middle(cell: (i32, i32)) -> Vec3 {
+    vec3((cell.0 as f32 + 0.5) * CELL as f32, 0.0, (cell.1 as f32 + 0.5) * CELL as f32)
 }
 
-/// Siradaki oyuncunun cevresinde hayvan azsa 1-3 hayvanlik bir suru dogurmayi dene
-pub fn try_spawn(mobs: &mut Mobs, world: &World, players: &[Vec3]) {
-    if players.is_empty() || mobs.list.len() >= ACTIVE_CAP {
-        return;
-    }
-    mobs.spawn_turn = (mobs.spawn_turn + 1) % players.len();
-    let center = players[mobs.spawn_turn];
-    let local = mobs
-        .list
-        .iter()
-        .filter(|m| m.kind != MobKind::Zombie && horizontal_d2(m.pos, center) <= LOCAL_RADIUS * LOCAL_RADIUS)
-        .count()
-        + mobs.stored_near(center, LOCAL_RADIUS).filter(|(kind, _)| *kind != MobKind::Zombie).count();
-    if local >= LOCAL_CAP {
-        return;
-    }
-    let angle = mobs.rand() * TAU;
-    let dist = SPAWN_MIN + (SPAWN_MAX - SPAWN_MIN) * mobs.rand();
-    let x = (center.x + angle.cos() * dist).round() as i32;
-    let z = (center.z + angle.sin() * dist).round() as i32;
-    let kind = if mobs.rand() < 0.5 { MobKind::Cow } else { MobKind::Sheep };
-    let herd = 1 + (mobs.rand() * 3.0) as usize;
-    let herd = herd.min(LOCAL_CAP - local).min(ACTIVE_CAP - mobs.list.len());
-    for i in 0..herd {
-        // Ilki secilen yerde, digerleri 2 blok cevresinde
-        let (ox, oz) = if i == 0 {
-            (0, 0)
-        } else {
-            ((mobs.rand() * 5.0) as i32 - 2, (mobs.rand() * 5.0) as i32 - 2)
-        };
-        let (sx, sz) = (x + ox, z + oz);
-        let Some(y) = find_spawn_surface(world, sx, sz) else {
-            continue;
-        };
-        let pos = vec3(sx as f32, y as f32 + 0.5, sz as f32);
-        let near_player = players
-            .iter()
-            .any(|p| horizontal_d2(pos, *p) < SPAWN_CLEAR * SPAWN_CLEAR);
-        let taken = mobs.list.iter().any(|m| m.pos.distance_squared(pos) < 1.0);
-        if near_player || taken || ai::collides(world, pos, kind) {
-            continue;
+impl Mobs {
+    /// Oyuncularin haritasina giren karelere suru yerlestirir
+    pub(super) fn populate(&mut self, world: &World, players: &[Vec3]) {
+        let around = (MAP_RADIUS / CELL as f32).ceil() as i32;
+        let mut left = CELLS_AT_ONCE;
+        for p in players {
+            let center = ((p.x as i32).div_euclid(CELL), (p.z as i32).div_euclid(CELL));
+            for z in center.1 - around..=center.1 + around {
+                for x in center.0 - around..=center.0 + around {
+                    let cell = (x, z);
+                    if self.cells.get(&cell) == Some(&world.day) || horizontal_d2(middle(cell), *p) > MAP_RADIUS * MAP_RADIUS {
+                        continue;
+                    }
+                    if left == 0 {
+                        return;
+                    }
+                    left -= 1;
+                    self.visit(cell, world, players);
+                }
+            }
         }
-        let yaw = mobs.rand() * TAU - std::f32::consts::PI;
-        mobs.spawn(kind, pos, yaw);
+    }
+
+    fn visit(&mut self, cell: (i32, i32), world: &World, players: &[Vec3]) {
+        let known = self.cells.insert(cell, world.day).is_some();
+        let chance = if known { RETURN_CHANCE } else { HERD_CHANCE };
+        let day = if known { world.day } else { 0 };
+        if hash2(cell.0, cell.1, world.seed ^ day.wrapping_mul(0x9E37_79B9) ^ 0x5EED) >= chance {
+            return;
+        }
+        let at = middle(cell);
+        if known {
+            let clear = self.active_radius + OUT_OF_SIGHT;
+            let bodies = self.list.iter().filter(|m| horizontal_d2(m.pos, at) < CROWD_RADIUS * CROWD_RADIUS).count();
+            let seen = players.iter().any(|p| horizontal_d2(at, *p) < clear * clear);
+            if seen || bodies + self.stored_near(at, CROWD_RADIUS).count() >= CROWD {
+                return;
+            }
+        } else {
+            // Eski kayitlarda kare bilgisi yok: hayvani olan kare dolu sayilir
+            let half = CELL as f32 * 0.5;
+            let inside = |p: Vec3| (p.x - at.x).abs() <= half && (p.z - at.z).abs() <= half;
+            if self.list.iter().any(|m| inside(m.pos)) || self.stored_near(at, CELL as f32).any(|(_, p)| inside(p)) {
+                return;
+            }
+        }
+        self.settle(at, world);
+    }
+
+    /// Karenin icinde ayni turden 2-4 hayvanlik suru
+    fn settle(&mut self, at: Vec3, world: &World) {
+        let room = CELL as f32 * 0.7;
+        let spot = at + vec3((self.rand() - 0.5) * room, 0.0, (self.rand() - 0.5) * room);
+        let kind = if self.rand() < 0.5 { MobKind::Cow } else { MobKind::Sheep };
+        let now = self.now();
+        for _ in 0..2 + (self.rand() * 3.0) as usize {
+            let (a, d) = (self.rand() * TAU, 1.0 + 5.0 * self.rand());
+            let p = spot + vec3(a.cos() * d, 0.0, a.sin() * d);
+            let (x, z) = (p.x.round() as i32, p.z.round() as i32);
+            if map_surface(x, z, world.terrain(), 1) != GRASS {
+                continue;
+            }
+            let pos = vec3(p.x, terrain_height(x, z, world.terrain()) as f32 + 0.5, p.z);
+            let id = self.next_id;
+            self.next_id += 1;
+            // Hepsi ayni anda yurumeye baslamasin
+            let until = now + (self.rand() * 0.3) as f64;
+            let home = vec2(spot.x, spot.z);
+            let yaw = a - PI;
+            self.put(StoredMob {
+                id,
+                kind,
+                pos,
+                to: pos,
+                start: now,
+                arrive: now,
+                until,
+                yaw,
+                hp: kind.max_hp(),
+                home,
+                roams: true,
+                moved: true,
+                night_born: false,
+            });
+            self.dirty = true;
+        }
     }
 }

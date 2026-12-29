@@ -5,16 +5,18 @@
 //!   kayit: tur u8 | x f32 | y f32 | z f32 | yaw f32 | can u8   (surum 1: 18 bayt)
 //!          | yuva x f32 | yuva z f32 | islenmeyeli f32 (oyun saati)
 //!          | bayrak u8 (1 serbest, 2 haritada yurudu)          (surum 2: 31 bayt)
+//!   surum 3, kayitlardan sonra: kare sayisi u32 | x i32 | z i32 | gun u32 (bkz. spawn.rs)
 //! Numaralar yazilmaz: yuklenince yeniden verilir (sayac devam eder).
 //! Bozuk / eksik dosya: hayvansiz (ya da gecerli bastaki kayitlar), cokmez.
 use super::store::StoredMob;
 use super::{MobKind, Mobs};
 use crate::protocol::valid_position;
 use macroquad::prelude::*;
+use std::collections::HashMap;
 
 pub const ANIMALS_FILE: &str = "hayvanlar.bin";
 const MAGIC: &[u8; 4] = b"NDHV";
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 const HEADER: usize = 9;
 const RECORD_V1: usize = 18;
 const RECORD: usize = 31;
@@ -80,7 +82,7 @@ pub fn decode(bytes: &[u8]) -> Vec<SavedMob> {
     }
     let record = match bytes[4] {
         1 => RECORD_V1,
-        VERSION => RECORD,
+        2 | VERSION => RECORD,
         _ => return Vec::new(),
     };
     let count = u32::from_le_bytes([bytes[5], bytes[6], bytes[7], bytes[8]]) as usize;
@@ -118,6 +120,17 @@ pub fn decode(bytes: &[u8]) -> Vec<SavedMob> {
     out
 }
 
+/// Suru konmus kareler (surum 3 oncesinde yok)
+fn decode_cells(bytes: &[u8]) -> HashMap<(i32, i32), u32> {
+    if bytes.len() < HEADER || &bytes[..4] != MAGIC || bytes[4] != VERSION {
+        return HashMap::new();
+    }
+    let int = |b: &[u8], at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    let from = (int(bytes, 5) as usize).saturating_mul(RECORD).saturating_add(HEADER + 4);
+    let cells = bytes.get(from..).unwrap_or(&[]);
+    cells.chunks_exact(12).map(|c| ((int(c, 0) as i32, int(c, 4) as i32), int(c, 8))).collect()
+}
+
 impl Mobs {
     /// Kaydedilecek hayvanlar: etkinler (olmekte olanlar haric) ve saklananlar
     pub fn saved(&self) -> Vec<SavedMob> {
@@ -141,7 +154,20 @@ impl Mobs {
 
     /// Kayit dosyasinin icerigi
     pub fn save_bytes(&self) -> Vec<u8> {
-        encode(&self.saved())
+        let mut out = encode(&self.saved());
+        out.extend_from_slice(&(self.cells.len() as u32).to_le_bytes());
+        for (&(x, z), day) in &self.cells {
+            out.extend_from_slice(&x.to_le_bytes());
+            out.extend_from_slice(&z.to_le_bytes());
+            out.extend_from_slice(&day.to_le_bytes());
+        }
+        out
+    }
+
+    /// Dunyaya giris: kayit dosyasindan (bkz. load_saved)
+    pub fn load_bytes(&mut self, world_id: u32, bytes: &[u8]) {
+        self.load_saved(world_id, decode(bytes));
+        self.cells = decode_cells(bytes);
     }
 
     /// Dunyaya giris: eski hayvanlar silinir, kayittakiler gizli haritaya
