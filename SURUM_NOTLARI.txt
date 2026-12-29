@@ -5,6 +5,19 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.32.0 ===
+
+Yeni
+- Kenara tutunma: havadayken yeniden Bosluk, onundeki kenara (en cok 3 blok yuksek) tutundurur. Bir daha Bosluk yukari cikarir, Ctrl ya da egilme birakir.
+- Asiliyken A ve D kenar boyunca kaydirir; koseleri doner, caprazdaki ve yandaki bloga gecirir.
+- Asiliyken baska bir kenara bakip Bosluk'a basinca oraya atlayip tutunursun.
+- Blogun kosesinde egilirken Bosluk asagi sarkitip o kenara tutundurur.
+- Ustun kapaliysa acik tarafa bakip Bosluk'a bas: oraya kayip cikarsin.
+
+Degisiklik
+- Ziplamak, tutunmak, asili durmak, kaymak, atlamak ve cikmak enerji harcar. Enerji bitince eller birakir.
+- Cok oyunculuda herkesin bu surumde olmasi gerekir.
+
 === Pre-Alpha v0.31.0 ===
 
 Yeni
