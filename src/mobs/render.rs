@@ -12,33 +12,34 @@ use std::f32::consts::FRAC_PI_2;
 const SHADOW_RADIUS: f32 = 64.0;
 /// Bundan uzakta kulak ve kuyruk cizilmez (blok)
 const DETAIL_RADIUS: f32 = 48.0;
-/// Olen zombinin govdesi yerde bu kadar kalir, sonunda kuculup kaybolur (sn)
+/// Olen canlinin govdesi yerde bu kadar kalir, sonunda kuculup kaybolur (sn)
 const BODY_SECS: f32 = 8.0;
 const BODY_FADE: f32 = 0.7;
 /// Ayni anda en fazla govde
 const MAX_BODIES: usize = 12;
 
-/// Olen zombinin yigilan govdesi
+/// Olen canlinin yigilan govdesi
 pub(super) struct Body {
+    /// Modelin kayittaki yeri
+    model: u8,
     doll: Ragdoll,
     age: f32,
 }
 
 impl Mobs {
-    /// Yeni olen zombiler vurusun yonunde yigilir; eski govdeler kaybolur.
+    /// Yeni olen canlilar vurusun yonunde yigilir; eski govdeler kaybolur.
     /// Her karede bir kez, `tick` ya da `tick_mirror`dan sonra.
     pub fn tick_bodies(&mut self, world: &World, dt: f32) {
-        for m in self.list.iter_mut().filter(|m| m.kind == MobKind::Zombie && !m.alive() && !m.limp) {
-            let Some(mut doll) = go_limp(m) else { continue };
+        for m in self.list.iter_mut().filter(|m| !m.alive() && !m.limp) {
+            let Some((model, mut doll)) = go_limp(m) else { continue };
             // Vurulmadan (gun dogunca) ya da istemcide yon bilinmez: geriye yigilir
             let push = if m.knock.length() > 0.5 { m.knock } else { vec3(-m.yaw.cos(), 0.0, -m.yaw.sin()) };
-            let up = Vec3::Y * m.vel.y.clamp(0.0, 2.5);
-            doll.throw(push * 0.4 + up, push * 1.3 + up);
+            doll.knock(push, m.vel.y.clamp(0.0, 2.5), m.id % 2 == 0);
             m.limp = true;
             if self.bodies.len() >= MAX_BODIES {
                 self.bodies.remove(0);
             }
-            self.bodies.push(Body { doll, age: 0.0 });
+            self.bodies.push(Body { model, doll, age: 0.0 });
         }
         for b in &mut self.bodies {
             b.age += dt;
@@ -79,13 +80,10 @@ impl Mobs {
 
     fn draw_bodies(&self, batch: &mut CubeBatch, camera: Vec3, radius: f32, frustum: &Frustum, origin: Vec3, tint: Option<&dyn Fn(Vec3) -> Color>) {
         let reg = models::registry();
-        let Some(index) = models::index_in(&reg, models::ZOMBIE_NAME) else {
-            return;
-        };
-        let def = &reg[index as usize];
         for b in &self.bodies {
+            let Some(def) = reg.get(b.model as usize) else { continue };
             let at = b.doll.ground_center();
-            let reach = Vec3::splat(1.6);
+            let reach = Vec3::splat(1.8);
             if at.distance(camera) > radius || !frustum.aabb_visible(at - origin - reach, at - origin + reach) {
                 continue;
             }
@@ -95,17 +93,35 @@ impl Mobs {
             let size = ((BODY_SECS - b.age) / BODY_FADE).clamp(0.0, 1.0);
             let mats: Vec<Option<Mat4>> = b.doll.mats(def).into_iter().enumerate().map(|(i, m)| Some(m * shrink(def, i, size))).collect();
             let red = (1.0 - b.age / HURT_TIME).clamp(0.0, 1.0);
-            models::add_seen_parts(batch, index, &mats, red, 1.0, None, tint.is_some().then_some(camera));
+            models::add_seen_parts(batch, b.model, &mats, red, 1.0, None, tint.is_some().then_some(camera));
         }
     }
 }
 
-/// Zombinin o anki durusundan gevsek govde
-fn go_limp(m: &Mob) -> Option<Ragdoll> {
+/// Canlinin o anki durusundan gevsek govde ve modeli
+fn go_limp(m: &Mob) -> Option<(u8, Ragdoll)> {
     let reg = models::registry();
-    let def = &reg[models::index_in(&reg, models::ZOMBIE_NAME)? as usize];
-    let pose = MobPose { phase: m.walk_phase, amount: m.walk_amount, time: idle_clock(m), zombie: true, ..Default::default() };
-    Ragdoll::new(def, &models::pose_parts(def, &(root_matrix(m) * def.anchor()), |n| part_pose(n, &pose)))
+    let index = model_of(&reg, m.kind)?;
+    let def = reg.get(index as usize)?;
+    let pose = MobPose { phase: m.walk_phase, amount: m.walk_amount, time: idle_clock(m), ..Default::default() }.of(m.kind, def);
+    let mats = models::pose_parts(def, &placed(m, def), |n| part_pose(n, &pose));
+    Some((index, Ragdoll::new(def, &mats)?))
+}
+
+/// Canlinin modeli (assets/models); silindiyse None
+fn model_of(reg: &[models::ModelDef], kind: MobKind) -> Option<u8> {
+    match kind {
+        MobKind::Cow => models::index_in(reg, models::COW_NAME),
+        MobKind::Sheep => models::index_in(reg, models::SHEEP_NAME),
+        MobKind::Zombie => models::index_in(reg, models::ZOMBIE_NAME),
+        MobKind::Custom(i) => Some(i),
+    }
+}
+
+/// Modelin dunyadaki yeri. Inek / koyun / zombi: Blockbench'teki (0, 0, 0) ayak ortasi
+fn placed(m: &Mob, def: &models::ModelDef) -> Mat4 {
+    let root = root_matrix(m);
+    if matches!(m.kind, MobKind::Custom(_)) { root } else { root * def.anchor() }
 }
 
 /// Bosta hareketlerin saati (sn): her hayvanda kayik
@@ -150,6 +166,15 @@ struct MobPose {
     graze: f32,
     bird: bool,
     zombie: bool,
+}
+
+impl MobPose {
+    /// Turun kendi hareketleri: kus gagalar, zombi kollarini uzatir
+    fn of(self, kind: MobKind, def: &models::ModelDef) -> Self {
+        let zombie = kind == MobKind::Zombie;
+        let bird = matches!(kind, MobKind::Custom(_)) && def.part("wing_left").is_some();
+        MobPose { bird, zombie, graze: if zombie { 0.0 } else { self.graze }, ..self }
+    }
 }
 
 /// Dururken arada bir otlar: 0..1, yurumeye baslayinca hemen kalkar
@@ -222,29 +247,14 @@ fn draw_mob(batch: &mut CubeBatch, m: &Mob, eye: Option<Vec3>) {
     draw_with(batch, m, pose, eye);
 }
 
-fn draw_with(batch: &mut CubeBatch, m: &Mob, mut pose: MobPose, eye: Option<Vec3>) {
+fn draw_with(batch: &mut CubeBatch, m: &Mob, pose: MobPose, eye: Option<Vec3>) {
     let red = (m.hurt_flash / HURT_TIME).clamp(0.0, 1.0);
-    let root = root_matrix(m);
-    if m.kind == MobKind::Zombie {
-        pose.zombie = true;
-        pose.graze = 0.0;
-    }
     let reg = models::registry();
-    // Inek / koyun modeli (assets/models); silindiyse cizilmez
-    let index = match m.kind {
-        MobKind::Cow => models::index_in(&reg, models::COW_NAME),
-        MobKind::Sheep => models::index_in(&reg, models::SHEEP_NAME),
-        MobKind::Zombie => models::index_in(&reg, models::ZOMBIE_NAME),
-        MobKind::Custom(i) => {
-            pose.bird = reg.get(i as usize).is_some_and(|d| d.part("wing_left").is_some());
-            Some(i)
-        }
-    };
-    let Some((index, def)) = index.and_then(|i| Some((i, reg.get(i as usize)?))) else {
+    let Some((index, def)) = model_of(&reg, m.kind).and_then(|i| Some((i, reg.get(i as usize)?))) else {
         return;
     };
-    // Inek / koyun / zombi: Blockbench'teki (0, 0, 0) ayak ortasi
-    let root = if matches!(m.kind, MobKind::Custom(_)) { root } else { root * def.anchor() };
+    let pose = pose.of(m.kind, def);
+    let root = placed(m, def);
     let far = eye.is_some_and(|eye| eye.distance_squared(m.pos) > DETAIL_RADIUS * DETAIL_RADIUS);
     let mats = models::pose_parts(def, &root, |n| part_pose(n, &pose));
     let parts: Vec<Option<Mat4>> = def.parts.iter().zip(mats).map(|(p, mat)| (!far || !tiny(&p.name)).then_some(mat)).collect();
