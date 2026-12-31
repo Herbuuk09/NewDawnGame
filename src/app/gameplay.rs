@@ -276,7 +276,7 @@ impl App {
                     if g.world.corpses.is_empty() {
                         let stacks = (0..38).map(|i| Stack::new([COBBLESTONE, IRON_INGOT, TORCH, COOKED_MUTTON, STONE_PICKAXE][i % 5], 1)).collect();
                         let (mut c, _) = Corpse::new(g.player.pos, 0.0, "Oyuncu", super::net::local_skin(), stacks);
-                        c.age = protocol::CORPSE_SKELETON_SECS;
+                        c.age = protocol::CORPSE_SKELETON_SECS * 0.5;
                         g.open_corpse = Some(c.id);
                         g.world.corpses.push(c);
                     }

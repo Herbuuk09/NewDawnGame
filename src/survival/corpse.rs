@@ -1,5 +1,5 @@
 //! Olen oyuncunun cesedi: esyalari icinde kalir, bir oyun gunu sonra iskelete
-//! doner. Sandik gibi acilir (E). Iskelet bir gun sonra icindekilerle tozlasir.
+//! doner. Sandik gibi acilir (E); iskelet acilmaz, bir gun sonra icindekilerle tozlasir.
 use super::{Chest, Stack};
 use crate::character::{Pose, Ragdoll};
 use crate::protocol::{corpse_to_evict, new_corpse_id, CorpseData, SkinData, CORPSE_GONE_SECS, CORPSE_SKELETON_SECS, CORPSE_SLOT_COUNT};
@@ -110,11 +110,13 @@ impl Corpse {
     /// Govdeyi gevsetir. Yeni olen, olum anindaki durusundan ve hiziyla yigilir;
     /// kayittan ya da agdan gelen eski ceset yattigi yere birakilir.
     pub fn go_limp(&mut self, world: &World) {
-        let c = cell_of(self.pos);
-        if self.doll.is_some() || !world.chunks.contains_key(&(c.0.div_euclid(16), c.2.div_euclid(16))) {
+        if self.doll.is_some() || !ground_loaded(world, self.pos) {
             return;
         }
         let fresh = self.age < 1.0;
+        if !fresh {
+            self.pos.y = floor_under(world, self.pos);
+        }
         let (feet, pose, speed) = self.start.take().filter(|_| fresh).unwrap_or_else(|| {
             let pose = Pose { body_yaw: self.yaw, lying: if fresh { 0.0 } else { 1.0 }, ..Default::default() };
             (self.pos, pose, Vec3::ZERO)
@@ -132,10 +134,10 @@ impl Corpse {
     /// blogun ustune cikar). Yuklenmemis chunk'ta yerinde bekler.
     pub fn tick(&mut self, world: &World, dt: f32) {
         self.age = (self.age + dt).min(CORPSE_GONE_SECS);
-        let c = cell_of(self.pos);
-        if !world.chunks.contains_key(&(c.0.div_euclid(16), c.2.div_euclid(16))) {
+        if !ground_loaded(world, self.pos) {
             return;
         }
+        let c = cell_of(self.pos);
         self.under_water = world.get(c.0, c.1, c.2) == crate::WATER;
         if let Some(d) = &mut self.doll {
             // Acilma ve nisan yeri govdeyi izler
@@ -156,8 +158,11 @@ impl Corpse {
     }
 
     /// Oyuncu (`feet` ayaklari) cesedi acacak kadar yakin mi: govdenin en yakin
-    /// yerine en cok OPEN_GAP kadar bosluk. `slack`: ek pay
+    /// yerine en cok OPEN_GAP kadar bosluk. `slack`: ek pay. Iskelet acilmaz.
     pub fn within_open_range(&self, feet: Vec3, slack: f32) -> bool {
+        if self.is_skeleton() {
+            return false;
+        }
         let to = feet - self.pos;
         let along = vec2(self.yaw.cos(), self.yaw.sin());
         let to_flat = vec2(to.x, to.z);
@@ -180,6 +185,22 @@ impl Corpse {
             .filter(|t| *t <= REACH)
             .min_by(f32::total_cmp)
     }
+}
+
+/// Cesedin uzandigi butun chunk'larin bloklari bellekte mi. Bloklari olmayan
+/// (yalnizca uzak goruntusu duran) chunk duvar sayilir: ceset onun tepesine
+/// itilir, oyuncu yaklasinca gokten duserdi.
+fn ground_loaded(world: &World, pos: Vec3) -> bool {
+    let reach = HALF_LEN + 1.0;
+    let (a, b) = (cell_of(pos - reach), cell_of(pos + reach));
+    (a.0.div_euclid(16)..=b.0.div_euclid(16)).all(|cx| (a.2.div_euclid(16)..=b.2.div_euclid(16)).all(|cz| world.is_full(cx, cz)))
+}
+
+/// `pos`un altindaki zeminin yuksekligi: havada kalmis eski ceset dogrudan yerine iner
+fn floor_under(world: &World, pos: Vec3) -> f32 {
+    let x_z = |y: f32| vec3(pos.x, y, pos.z);
+    let down = (0..).map(|i| pos.y - i as f32 * 0.5).take_while(|y| *y > 0.0);
+    down.filter_map(|y| solid_top(world, x_z(y - 0.01))).next().unwrap_or(pos.y)
 }
 
 /// Listeye ekler (ayni numara varsa yerine gecer); liste doluysa eskisi gider
@@ -205,6 +226,8 @@ mod tests {
         let near = |x: f32, y: f32, z: f32| c.within_open_range(vec3(x, 20.5 + y, z), 0.0);
         assert!(near(0.0, 0.0, 0.0) && near(0.0, 0.0, 1.5) && near(2.2, 0.0, 0.0) && near(0.0, 1.0, 1.0));
         assert!(!near(0.0, 0.0, 2.0) && !near(3.0, 0.0, 0.0) && !near(0.0, 3.0, 0.0));
+        let bones = Corpse { age: CORPSE_SKELETON_SECS, ..c };
+        assert!(!bones.within_open_range(bones.pos, 1.0), "iskelet acilmaz");
     }
 
     #[test]
@@ -248,6 +271,30 @@ mod tests {
         let (mut far, _) = Corpse::new(vec3(900.0, 50.0, 900.0), 0.0, "Ali", SkinData::default(), vec![]);
         run(&mut far, &world);
         assert_eq!(far.pos.y, 50.0);
+    }
+
+    /// Bloklari bosaltilan chunk duvar sayilir: ceset onun tepesine cikmaz;
+    /// havada kalmis eski ceset de dusmeden yerine iner
+    #[test]
+    fn stays_on_the_ground_while_the_chunk_is_far() {
+        let mut world = World::new(3);
+        let data = crate::world::gen_chunk_data(0, 0, 3.into());
+        world.accept_generated(0, 0, data.blocks);
+        for (x, y, z) in (0..16 * 16 * 80).map(|i| (i % 16, i / 256, i / 16 % 16)) {
+            world.set(x, y, z, if y <= 20 { STONE } else { crate::AIR });
+        }
+        let (mut c, _) = Corpse::new(vec3(8.0, 20.5, 8.0), 0.0, "Ali", SkinData::default(), vec![]);
+        c.age = 5.0;
+        let blocks = std::mem::take(&mut world.chunks.get_mut(&(0, 0)).unwrap().blocks);
+        for _ in 0..100 {
+            c.go_limp(&world);
+            c.tick(&world, 0.02);
+        }
+        assert!(c.pos.y == 20.5 && c.doll.is_none(), "{}", c.pos);
+        world.chunks.get_mut(&(0, 0)).unwrap().blocks = blocks;
+        c.pos.y = 63.5;
+        c.go_limp(&world);
+        assert_eq!(c.pos.y, 20.5);
     }
 
     /// Yalnizca su altindaki iskelet yosunlanir, zamanla artar

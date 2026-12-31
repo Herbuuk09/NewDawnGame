@@ -344,8 +344,7 @@ pub fn draw_inventory(
             draw_slots(l.pen, atlas, l.size(SLOT), &slots);
         }
         InventoryPanel::Corpse => {
-            let kind = if corpse.is_some_and(|c| c.is_skeleton()) { "İskelet" } else { "Ceset" };
-            title(&corpse.map_or(kind.to_string(), |c| format!("{kind}: {}", c.name)));
+            title(&corpse.map_or("Ceset".to_string(), |c| format!("Ceset: {}", c.name)));
             let slots: Vec<SlotView> =
                 (0..crate::protocol::CORPSE_SLOT_COUNT).map(|i| hovered_slot(l.corpse(i), in_chest(i), on_chest(i))).collect();
             draw_slots(l.pen, atlas, l.size(CORPSE_SLOT), &slots);

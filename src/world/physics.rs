@@ -137,10 +137,15 @@ pub fn branch_floor(world: &World, feet: Vec3, down: f32) -> Option<f32> {
     })
 }
 
-// Ayagin altinda (herhangi bir kosede) zemin var mi? (egilirken kenar kontrolu)
-pub fn has_support(world: &World, feet: Vec3) -> bool {
-    let c = feet - Vec3::Y * 0.25;
-    box_hits(world, c - vec3(0.3, 0.0, 0.3), c + vec3(0.3, 0.0, 0.3)) || branch_floor(world, feet, 0.25).is_some()
+/// Govdenin ortasindan basilan zemine yatay yol (egilirken kenar kontrolu):
+/// ortanin alti doluysa sifir, govdenin altinda hic zemin yoksa None
+pub fn overhang(world: &World, feet: Vec3) -> Option<Vec3> {
+    let mut boxes = Vec::new();
+    solid_boxes(world, feet - vec3(0.3, 0.25, 0.3), feet + vec3(0.3, 0.0, 0.3), &mut boxes);
+    let ways = boxes.iter().filter(|(lo, hi)| lo.y < feet.y - 0.01 && hi.y > feet.y - 0.25 && hi.y < feet.y + 0.05);
+    ways.map(|(lo, hi)| (feet.clamp(*lo, *hi) - feet) * vec3(1.0, 0.0, 1.0))
+        .filter(|d| d.abs().max_element() < 0.3)
+        .min_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
 }
 
 /// Yan yonun birim vektoru (2 +X, 3 -X, 4 +Z, 5 -Z)

@@ -400,6 +400,9 @@ unsafe fn upload_mips(texture: &Texture2D, chain: &[(u32, Vec<u8>)]) -> bool {
 //    Esyonlu turevle tek ornek ve kenar boslugu (yarim doku) her seviyede yeter.
 //  * GLSL 100 + OES_standard_derivatives: texture2D bias ile duzeltme
 //  * hicbiri derlenmezse duz texture2D ve mipmap kapali kalir.
+// `EXACT_SAMPLE(doku, koordinat)`: blok blok sicrayan koordinatla okuma (suyun
+// akintisi, kopugu). Ayni anizotropik filtre blok sinirinda komsu degerleri
+// karistirir, suda kesik ince cizgi olurdu: turev sifir verilir.
 // Ayni GLSL 100 govdesi kullanilir; eski anahtar kelimeler #define ile cevrilir.
 
 /// (vertex, fragment, mipmap destekli mi) adaylari, denenme sirasiyla.
@@ -436,6 +439,7 @@ pub fn chunk_shader_sources(
                  return textureGrad(s, c, vec2(l, 0.0), vec2(0.0, l));\n\
                  }}\n\
                  #define ND_DERIV\n\
+                 #define EXACT_SAMPLE(s, c) textureGrad(s, c, vec2(0.0), vec2(0.0))\n\
                  #define ATLAS_SAMPLE(s, c, g) nd_atlas_sample(s, c, g)\n{fbody}"
             ),
             true,
@@ -454,13 +458,14 @@ pub fn chunk_shader_sources(
              return texture2D(s, c, min(0.5 * log2(want / have), 0.0));\n\
              }}\n\
              #define ND_DERIV\n\
+             #define EXACT_SAMPLE(s, c) texture2D(s, c)\n\
              #define ATLAS_SAMPLE(s, c, g) nd_atlas_sample(s, c, g)\n{fbody}"
         ),
         true,
     ));
     out.push((
         format!("#version 100\n{vbody}"),
-        format!("#version 100\n#define ATLAS_SAMPLE(s, c, g) texture2D(s, c)\n{fbody}"),
+        format!("#version 100\n#define EXACT_SAMPLE(s, c) texture2D(s, c)\n#define ATLAS_SAMPLE(s, c, g) texture2D(s, c)\n{fbody}"),
         false,
     ));
     out

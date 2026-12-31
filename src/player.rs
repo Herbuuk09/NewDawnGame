@@ -19,7 +19,7 @@ use super::character::wrap_angle;
 use super::ledge::Ledge;
 use super::settings::Settings;
 use super::survival::{energy, fall_damage};
-use super::world::{branch_floor, cell_of, collides, collides_crawling, has_support, on_ladder, World};
+use super::world::{branch_floor, cell_of, collides, collides_crawling, on_ladder, overhang, World};
 use super::WATER;
 use macroquad::prelude::*;
 
@@ -94,6 +94,8 @@ const GRAB_MAX_FALL: f32 = 0.95;
 
 /// Carpisma kutusunun yari genisligi (world::collides ile ayni)
 pub const HALF_W: f32 = 0.3;
+/// Egilirken kenardan sarkan govdenin zemine cekilmesi (blok / tik)
+const EDGE_PULL: f32 = 0.06;
 /// Duvara dayanirken birakilan pay (kutu duvar hucresine girmesin)
 const WALL_GAP: f32 = 0.001;
 
@@ -647,7 +649,17 @@ impl Player {
             self.vel.y = self.vel.y.max(if input.crouch { 0.0 } else { -CLIMB_DOWN });
         }
 
-        let guard = input.crouch && self.on_ground && !flying; // egilirken kenardan dusme
+        // Egilirken kenardan dusulmez; govdenin ortasi da zeminin ustunde kalir
+        // (ayaklar boslukta durmasin). Kenardan sarkarken egilen iceri kayar.
+        let guard = input.crouch && self.on_ground && !flying;
+        let hang = overhang(world, self.pos).filter(|_| guard).unwrap_or(Vec3::ZERO);
+        let free = |at: Vec3| !guard || overhang(world, at).is_some_and(|d| d.length() <= hang.length() + 0.001);
+        if hang != Vec3::ZERO {
+            let way = hang.normalize();
+            let away = vec3(self.vel.x, 0.0, self.vel.z).dot(way).min(0.0);
+            let pull = way * (hang.length().min(EDGE_PULL) - away);
+            (self.vel.x, self.vel.z) = (self.vel.x + pull.x, self.vel.z + pull.z);
+        }
         let mut blocked = false;
         let mut np = self.pos;
         np.x += self.vel.x;
@@ -657,11 +669,11 @@ impl Player {
             // oluyordu: oyuncu duvardan 0.3 bloga kadar uzakta duruyordu)
             let wall = contact(self.pos.x, self.vel.x).map(|x| vec3(x, self.pos.y, self.pos.z)).filter(|&at| !self.blocked(world, at));
             let at = wall.unwrap_or_else(|| slide(self.pos, np, |p| self.blocked(world, p)));
-            if !(guard && !has_support(world, at)) {
+            if free(at) {
                 self.pos.x = at.x;
             }
             self.vel.x = 0.0;
-        } else if guard && !has_support(world, np) {
+        } else if !free(np) {
             self.vel.x = 0.0;
         } else {
             self.pos.x = np.x;
@@ -672,11 +684,11 @@ impl Player {
             blocked = true;
             let wall = contact(self.pos.z, self.vel.z).map(|z| vec3(self.pos.x, self.pos.y, z)).filter(|&at| !self.blocked(world, at));
             let at = wall.unwrap_or_else(|| slide(self.pos, np, |p| self.blocked(world, p)));
-            if !(guard && !has_support(world, at)) {
+            if free(at) {
                 self.pos.z = at.z;
             }
             self.vel.z = 0.0;
-        } else if guard && !has_support(world, np) {
+        } else if !free(np) {
             self.vel.z = 0.0;
         } else {
             self.pos.z = np.z;
@@ -1144,6 +1156,26 @@ mod tests {
         assert!(p.grip().is_none());
     }
 
+    /// Egilen oyuncu kenarda blogun ustunde durur; sarkarken egilirse iceri kayar
+    #[test]
+    fn crouching_never_stands_on_air() {
+        let (world, mut p) = at_wall(3);
+        let crouch = MoveInput { crouch: true, ..Default::default() };
+        for x in [2.0, 1.25] {
+            p.place(vec3(x, 23.5, 0.0));
+            p.yaw = std::f32::consts::PI;
+            run(&mut p, &world, MoveInput::default(), 2);
+            // Hem kenara dogru iterek hem birakarak
+            run(&mut p, &world, MoveInput { forward: true, ..crouch }, 60);
+            assert!(p.on_ground && p.pos.y == 23.5 && (1.49..1.6).contains(&p.pos.x), "{x}: {}", p.pos);
+            run(&mut p, &world, crouch, 20);
+            assert!((1.49..1.6).contains(&p.pos.x), "{x}: {}", p.pos);
+        }
+        // Kenarda geri donup yuruyebilir
+        run(&mut p, &world, MoveInput { backward: true, ..crouch }, 20);
+        assert!(p.pos.x > 1.9, "{}", p.pos);
+    }
+
     /// Blogun kosesinde egilirken ziplama tusu sarkitip tutturur, sonra cikilir
     #[test]
     fn crouched_jump_at_a_corner_hangs_below() {
@@ -1155,7 +1187,7 @@ mod tests {
             // Duvarin -x kosesine dogru: yuzu ya da sirti kenara donuk
             p.yaw = if back { 0.0 } else { std::f32::consts::PI };
             run(&mut p, &world, sneak(back), 60);
-            assert!(p.on_ground && p.pos.x < 1.5, "{}", p.pos);
+            assert!(p.on_ground && p.pos.x < 1.6, "{}", p.pos);
             p.update(&world, press, god, Vec3::ZERO, TICK);
             assert!(p.grip().is_some_and(|g| (g.x - 1.56).abs() < 0.001 && g.y == 23.5));
             for _ in 0..40 {

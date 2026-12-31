@@ -44,7 +44,8 @@ impl WaterMaps {
             self.world = Some(world.id);
             let still = [128u8, 128, 0, 0].repeat(FIELD * FIELD);
             upload(flow, &still);
-            upload(ripple, &still);
+            // Sirtin duzu 128: 0 kalirsa ilk halkaya kadar yakindaki dalga silinir
+            upload(ripple, &[128u8; 4].repeat(FIELD * FIELD));
         }
         if let Some(p) = world.water.flow_pixels.take() {
             upload(flow, &p);

@@ -299,7 +299,7 @@ impl App {
         let interact_pressed = is_key_pressed(self.settings.interact) && !std::mem::take(&mut self.game.interact_lock);
         let mut use_cell: Option<Cell> = None;
         let g = &mut self.game;
-        // Yanindaki ceset / iskelet (bakilan bloktan yakinsa) E ile acilir
+        // Yanindaki ceset (bakilan bloktan yakinsa) E ile acilir
         let corpse = g
             .world
             .corpses

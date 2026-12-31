@@ -170,13 +170,14 @@ const float AMBIENT = 0.62;
 const float DIRECT = 0.74;
 
 // Bir haritadan golge. `s`: haritadaki yer (0..1), `radius`: haritanin
-// yaricapi (blok), `tile`: ikili dokunun hangi yarisi. x: isik goruyor mu
+// yaricapi (blok), `tile`: ikili dokunun hangi yarisi, `lift`: `soft_shadow`. x: isik goruyor mu
 // (0..1), y: isigin girdigi yuzeyden bu yana blok
-vec2 map_shadow(vec3 s, vec3 nl, float ndl, float radius, float tile) {
+vec2 map_shadow(vec3 s, vec3 nl, float ndl, float radius, float tile, float lift) {
     float blocks = 2.0 * radius;
     float texel = Shadow.x * blocks;
     // Duz yuzeyin haritadaki egimi: genis ornekleme yuzeyi kendine golgelemez
     vec2 slope = ndl > 0.0 ? nl.xy / max(nl.z, 0.12) * (radius / Shadow.w) : vec2(0.0);
+    if (lift > 0.0) slope *= smoothstep(0.0, 0.1, ndl);
     float bias = 0.03 / Shadow.w;
     float turn = 6.28318 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     // Golgeyi dusuren yuzeyin uzakligi: uzaktaysa golge kenari biraz genisler
@@ -212,25 +213,26 @@ vec2 map_shadow(vec3 s, vec3 nl, float ndl, float radius, float tile) {
     return vec2(open / Shadow.z, gap);
 }
 
-// x, y: `map_shadow`; z: haritanin kenarina yakinlik (1 = harita yok)
-vec3 soft_shadow(vec3 n, float ndl) {
+// x, y: `map_shadow`; z: haritanin kenarina yakinlik (1 = harita yok).
+// `lift`: yer, yuzun bu kadar blok onunden olculur
+vec3 soft_shadow(vec3 n, float ndl, float lift) {
     vec3 far = (ShadowMat * vec4(wpos, 1.0)).xyz;
     vec3 nf = (ShadowMat * vec4(n, 0.0)).xyz;
     vec3 nl = nf * vec3(Shadow.y, Shadow.y, -Shadow.w);
     float texel = Shadow.x * 2.0;
-    vec3 near = vec3(far.xy * Near.x + Near.yz, far.z) + nf * vec3(Near.x, Near.x, 1.0) * (texel * Near.w * 0.7);
-    far += nf * (texel * Shadow.y * 0.7);
+    vec3 near = vec3(far.xy * Near.x + Near.yz, far.z) + nf * vec3(Near.x, Near.x, 1.0) * (texel * Near.w * 0.7 + lift);
+    far += nf * (texel * Shadow.y * 0.7 + lift);
     vec2 ne = abs(near.xy);
     float leave = smoothstep(0.86, 0.96, max(ne.x, ne.y));
     vec2 close = vec2(1.0, 0.0);
     if (leave < 1.0) {
-        close = map_shadow(near * 0.5 + 0.5, nl, ndl, Near.w, 0.5);
+        close = map_shadow(near * 0.5 + 0.5, nl, ndl, Near.w, 0.5, lift);
         if (leave <= 0.0) return vec3(close, 0.0);
     }
     vec2 fe = abs(far.xy);
     float edge = smoothstep(0.86, 0.98, max(fe.x, fe.y));
     if (edge >= 1.0) return vec3(1.0, 0.0, 1.0);
-    vec2 wide = map_shadow(far * 0.5 + 0.5, nl, ndl, Shadow.y, 0.0);
+    vec2 wide = map_shadow(far * 0.5 + 0.5, nl, ndl, Shadow.y, 0.0, lift);
     return vec3(mix(close, wide, leave), edge);
 }
 
@@ -323,7 +325,7 @@ float ring_noise(highp vec2 p, float size) {
 float water_height(highp vec2 p, float t) {
     vec2 sway = vec2(sin(t * 0.3), cos(t * 0.4)) * 0.7;
     float h = (ring_noise(p * 1.125 + sway, 288.0) - 0.5) * 1.15 + (ring_noise(p * 2.625 - sway.yx * 1.4, 672.0) - 0.5) * 0.7;
-    vec2 v = (texture2D(Flow, (p + 0.5) / 256.0).rg - 128.0 / 255.0) * 4.0;
+    vec2 v = (EXACT_SAMPLE(Flow, (p + 0.5) / 256.0).rg - 128.0 / 255.0) * 4.0;
     float moving = smoothstep(0.04, 0.35, length(v));
     if (moving > 0.0) {
         // Kopyalar her yerde ayni anda degismesin
@@ -336,7 +338,7 @@ float water_height(highp vec2 p, float t) {
         h = mix(h, mix(ha, hb, abs(a - 0.5) * 2.0) - 0.875, moving);
     }
     float ring = 1.0 - smoothstep(22.0, 28.0, distance(p, Eye.xz + Wave.xy + 256.0 * floor((p - Eye.xz - Wave.xy) / 256.0 + 0.5)));
-    if (ring > 0.0) h += (texture2D(Ripple, (p + 0.5) / 64.0).b - 128.0 / 255.0) * (2.4 * ring);
+    if (ring > 0.0) h += (EXACT_SAMPLE(Ripple, (p + 0.5) / 64.0).b - 128.0 / 255.0) * (2.4 * ring);
     return h;
 }
 
@@ -370,7 +372,7 @@ float obstacle_distance(float mask, vec2 f) {
 float water_foam(highp vec2 at, float fine) {
     highp vec2 c = (floor(at * 16.0) + 0.5) / 16.0;
     highp vec2 cell = floor(c + 0.5);
-    float mask = floor(texture2D(Flow, (cell + 0.5) / 256.0).b * 255.0 + 0.5);
+    float mask = floor(EXACT_SAMPLE(Flow, (cell + 0.5) / 256.0).b * 255.0 + 0.5);
     if (mask < 0.5) return 0.0;
     float o = obstacle_distance(mask, c + 0.5 - cell);
     float t = floor(Wave.z * 12.0) / 12.0;
@@ -468,7 +470,10 @@ vec3 sunlight(vec3 albedo) {
     float ndl = dot(n, Sun.xyz);
     float snow = lit.w > 1.5 && lit.w < 2.5 ? 1.0 : 0.0;
     vec3 sh = vec3(1.0, 0.0, 1.0);
-    if (ndl > 0.0 || snow * SunColor.w > 0.0) sh = soft_shadow(n, ndl);
+    // Isigin yalayip gectigi kar yuzu (oglen dogu ve bati) isigi yine icine alir;
+    // haritada kendi golgesine bir girip bir cikar, blok blok yanip sonerdi
+    float lift = snow * 0.45 * (1.0 - smoothstep(0.1, 0.35, abs(ndl)));
+    if (ndl > 0.0 || snow * SunColor.w > 0.0) sh = soft_shadow(n, ndl, lift);
     // Harita disinda (uzak): acik gokyuzu goren yer aydinlik
     bool wet = lit.w < -0.5;
     float vis = mix(sh.x, wet ? 1.0 : smoothstep(0.8, 1.0, lit.y), sh.z) * smoothstep(0.0, 0.25, lit.y) * cloud_light();
