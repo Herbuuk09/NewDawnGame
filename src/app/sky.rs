@@ -551,7 +551,11 @@ pub fn held_torch(feet: Vec3, eye_height: f32, yaw: f32, time: f32) -> Vec4 {
 
 /// Hucrenin isik rengi (dunya cizimleri icin)
 pub fn tint_at(world: &World, light: &SceneLight, p: Vec3) -> Color {
-    let (sky, blk) = smooth_light(world, p);
+    let (mut sky, blk) = smooth_light(world, p);
+    // Suyun dibi gibi (render.rs cell_light): suda isik yavas azalir, dalan govde kararmaz
+    if world.water_surface(p).is_some() {
+        sky = 15.0 * (sky / 15.0).powf(0.45);
+    }
     let visible = if light.shadow > 0.0 && sky > 0.0 {
         light_visible(world, light.sky.dir, p) * (1.0 - light.clouds.strength * cloud_cover(p, light.sky.dir, light.clouds.hours))
     } else {

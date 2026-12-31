@@ -5,6 +5,32 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.33.0 ===
+
+Yeni
+- Ayarlar > Goruntu: oyunun hangi ekran kartiyla acilacagi secilir (harici ya da dahili).
+- Uzaktaki arazinin detayi birden degismez: yenisi yavas yavas belirir, eskisi eriyip gider.
+- Cok oyunculuda sohbette yazanin adinin basinda karakterinin kafasi durur.
+
+Degisiklik
+- Sohbet, hizli erisim cubugundan yukari tasindi; yazi kutusu biraz saydam.
+- Bir blokluk suda, su ustunde ucarken ve yari batikken de dalga olusur.
+- Eski surumde acilan dunyalar oldugu gibi kalir: sonradan eklenen otlar onlarda cikmaz.
+- Iskelet E ile acilmaz, ceset yine acilir.
+- Cok oyunculuda herkesin bu surumde olmasi gerekir.
+
+Performans
+- Tepelerin, sirtlarin ve agaclarin arkasinda kalan yerler cizilmez (Ayarlar > Culling). Agac arkasi yalnizca dururken elenir.
+- Arkada, duvar ardinda ve yer altinda kalan canli, esya ve mesaleler cizilmez.
+
+Duzeltme
+- Egilirken ya da dururken karakter havada durmaz, blogun kenarinda kaymaz.
+- Ucarak suya girince karakterin derine indikce kararmasi.
+- Uzak detay yuklenirken golun ustunde soluk kareler ve renk farki olusmasi.
+- Uzak sisteki golgelerin oyuncuyla birlikte kaymasi.
+- Karin ogle vakti yanip sonmesi; suda bloklarin arasindaki ince cizgiler.
+- Yaklasirken cesetlerin gokyuzunden dusmesi.
+
 === Pre-Alpha v0.32.0 ===
 
 Yeni

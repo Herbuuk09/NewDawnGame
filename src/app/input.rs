@@ -237,11 +237,10 @@ impl App {
                 self.handle_unknown_command(&message);
             }
             Some(Submitted::Message(message)) => {
-                let line = match self.net.session.as_mut() {
-                    Some(session) => session.send_chat(&message),
-                    None => format!("{}: {}", self.settings.player_name, message),
-                };
-                self.chat.push(line);
+                match self.net.session.as_mut() {
+                    Some(session) => self.chat.push_player(session.send_chat(&message), crate::character::Look::local()),
+                    None => self.chat.push(format!("{}: {}", self.settings.player_name, message)),
+                }
             }
             None => {}
         }

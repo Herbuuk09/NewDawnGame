@@ -1,6 +1,6 @@
 //! 3B dunya sahnesinin cizimi: gorunen chunk'larin secilmesi (culling),
 //! siralanmasi ve GPU'da cizilmesi.
-use super::render::{BlockAtlas, ChunkPass, ChunkRenderer, DrawItem, Frustum, GpuMesh, ShadowFrame};
+use super::render::{BlockAtlas, ChunkPass, ChunkRenderer, DrawItem, Frustum, GpuMesh, Probe, ShadowFrame, FAR_EVERY, NEAR_EVERY};
 use super::world::{fade_value, chunk_face_hidden, region_span, ColumnCache, Hidden, HorizonMap, World, REGION_TILES, SPRIG_DIR};
 use macroquad::miniquad;
 use macroquad::prelude::*;
@@ -129,6 +129,15 @@ const RESET: f32 = 8.0;
 /// cizilir: ayri bir cizim cagrisi o ucgenlerden pahalidir
 const TILE_GAP: u32 = 600;
 
+/// Karakterlerden sonra, bu sirayla cizilenler. Eriyen arazi neredeyse
+/// saydamken de derinlik yazar: dolu sudan once cizilse arkasinda su kalmazdi.
+/// Eriyen su da en son: once cizilse alttaki dolu suyu engellerdi.
+pub struct LateItems<'a> {
+    pub water: Vec<DrawItem<'a>>,
+    pub fading: Vec<DrawItem<'a>>,
+    pub fading_water: Vec<DrawItem<'a>>,
+}
+
 /// Gorunen chunk'lari secer, siralar ve GPU'da cizer.
 ///
 /// * Opak chunk'lar YAKINDAN UZAGA cizilir: ekran karti onde kalan yuzeyin
@@ -137,8 +146,8 @@ const TILE_GAP: u32 = 600;
 ///   tek cagriyla cizilir (tampon chunk basina bir kez baglanir).
 /// * `view_proj` ve `camera` NEYIN cizilecegini, `render` (matris, cizim koku,
 ///   goz) nereden cizilecegini soyler: oyun dondurulunca ayrilirlar.
-/// * Su burada CIZILMEZ, uzaktan yakina sirali doner: icindeki karakter, esya
-///   ve bloklarin ustunu ortmesi icin onlardan sonra cizilir (bkz. app/draw.rs).
+/// * Su ve eriyen arazi burada CIZILMEZ, sirali doner: su, icindeki karakter,
+///   esya ve bloklarin ustunu ortsun diye onlardan sonra (bkz. app/draw.rs).
 pub fn draw_chunks<'a>(
     world: &'a World,
     renderer: &ChunkRenderer,
@@ -152,16 +161,17 @@ pub fn draw_chunks<'a>(
     radius: i32,
     culling: Culling,
     occluded: &Hidden,
+    probe: &mut Probe,
     light: &crate::render::SceneLight,
     shadow: &ShadowFrame,
-) -> (RenderStats, Vec<DrawItem<'a>>) {
+) -> (RenderStats, LateItems<'a>) {
     let mut stats = RenderStats::default();
     let frustum = Frustum::from_matrix(view_proj);
     let radius_sq = radius * radius;
     let cam_x = camera.x - 8.0;
     let cam_z = camera.z - 8.0;
 
-    // (kameraya uzaklik^2, chunk konumu, en yuksek nokta, mesh, bolgenin gorunen kareleri, detay gecisi, suyu cizilir mi)
+    // (kameraya uzaklik^2, chunk konumu, en yuksek nokta, mesh, bolgenin gorunen kareleri, detay gecisi, butunuyle ekranda mi)
     let mut visible: Vec<(f32, (i32, i32), i32, &GpuMesh, u64, f32, bool)> = Vec::with_capacity(world.chunks.len() / 2);
     for (&(cx, cz), c) in world.chunks.iter() {
         let Some(mesh) = c.mesh.as_ref() else {
@@ -177,17 +187,12 @@ pub fn draw_chunks<'a>(
         if dx * dx + dz * dz > radius_sq {
             continue;
         }
-        if culling.frustum {
-            let min = vec3(cx as f32 * 16.0 - 3.0, -1.0, cz as f32 * 16.0 - 3.0);
-            let max = vec3(
-                cx as f32 * 16.0 + 18.0,
-                c.max_y as f32 + 2.0,
-                cz as f32 * 16.0 + 18.0,
-            );
-            if !frustum.aabb_visible(min, max) {
-                continue;
-            }
+        let min = vec3(cx as f32 * 16.0 - 3.0, -1.0, cz as f32 * 16.0 - 3.0);
+        let max = vec3(min.x + 21.0, c.max_y as f32 + 2.0, min.z + 21.0);
+        if culling.frustum && !frustum.aabb_visible(min, max) {
+            continue;
         }
+        let whole = frustum.aabb_inside(min, max);
         if culling.occlusion && occluded.chunks.contains(&(cx, cz)) {
             continue;
         }
@@ -200,7 +205,7 @@ pub fn draw_chunks<'a>(
         stats.lod_counts[(c.mesh_lod as usize).min(3)] += 1;
         let ddx = cx as f32 * 16.0 - cam_x;
         let ddz = cz as f32 * 16.0 - cam_z;
-        visible.push((ddx * ddx + ddz * ddz, (cx, cz), c.max_y, mesh, 0, fade_value(world.fade.progress(c.born), taken), true));
+        visible.push((ddx * ddx + ddz * ddz, (cx, cz), c.max_y, mesh, 0, fade_value(world.fade.progress(c.born), taken), whole));
     }
     // Uzak arazi bolgeleri: aktif olanlar ve oyuncu yaklastiginda chunk'lari
     // hazirlanana kadar pasif olanlar. Yerini hazir buyuk bolgesi alan kucuk
@@ -225,7 +230,8 @@ pub fn draw_chunks<'a>(
         }
         let mut tiles = !occluded.regions.get(&rk).copied().filter(|_| culling.occlusion).unwrap_or(0);
         // Butunuyle ekranda olan bolgenin karelerine tek tek bakilmaz
-        if culling.frustum && !frustum.aabb_inside(vec3(x0 - 3.0, -1.0, z0 - 3.0), vec3(x0 + size + 3.0, r.max_y as f32 + 2.0, z0 + size + 3.0)) {
+        let whole = frustum.aabb_inside(vec3(x0 - 3.0, -1.0, z0 - 3.0), vec3(x0 + size + 3.0, r.max_y as f32 + 2.0, z0 + size + 3.0));
+        if culling.frustum && !whole {
             let step = size / REGION_TILES as f32;
             for i in 0..REGION_TILES * REGION_TILES {
                 let (x, z) = (x0 + (i % REGION_TILES) as f32 * step, z0 + (i / REGION_TILES) as f32 * step);
@@ -241,7 +247,7 @@ pub fn draw_chunks<'a>(
         let ddx = x0 + size * 0.5 - camera.x;
         let ddz = z0 + size * 0.5 - camera.z;
         // Bolge mesh'inin yonu karisiktir (255): yon culling'i uygulanmaz
-        visible.push((ddx * ddx + ddz * ddz, (rx, rz), r.max_y, mesh, tiles, fade_value(world.fade.progress(r.born), taken), true));
+        visible.push((ddx * ddx + ddz * ddz, (rx, rz), r.max_y, mesh, tiles, fade_value(world.fade.progress(r.born), taken), whole));
     }
     // Yerini yenisi alan, erimekte olan mesh'ler
     for g in &world.ghosts {
@@ -252,29 +258,37 @@ pub fn draw_chunks<'a>(
         }
         let d = vec2(x0 + size * 0.5 - camera.x, z0 + size * 0.5 - camera.z);
         let at = (g.corner.0.div_euclid(16), g.corner.1.div_euclid(16));
-        visible.push((d.length_squared(), at, g.max_y, &g.mesh, u64::MAX, fade_value(1.0, world.fade.progress(g.born)), g.water));
+        visible.push((d.length_squared(), at, g.max_y, &g.mesh, u64::MAX, fade_value(1.0, world.fade.progress(g.born)), false));
     }
     visible.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
 
     let mut opaque: Vec<DrawItem> = Vec::with_capacity(visible.len() * 2);
     let mut water: Vec<DrawItem> = Vec::new();
-    for &(near, (cx, cz), max_y, mesh, tiles, fade, wet) in &visible {
-        if tiles == u64::MAX && !mesh.tiles.is_empty() {
-            opaque.extend(mesh.opaque.iter().map(|r| DrawItem { mesh, start: r.start, count: r.count, fade }));
-            water.extend(mesh.water.filter(|_| wet).map(|r| DrawItem { mesh, start: r.start, count: r.count, fade }));
-            continue;
-        }
+    for &(near, (cx, cz), max_y, mesh, tiles, fade, whole) in &visible {
+        // Sayim sirasi gelen mesh'in butun parcalari ayri cizilir; obur
+        // karelerde yalnizca gorunenler. Ekrandan tasanin gorunmeyen yani da
+        // olabilir: sayilmaz.
+        let half = if mesh.tiles.is_empty() { 8.0 } else { 64.0 };
+        let gap = (near.sqrt() - half * std::f32::consts::SQRT_2).max(0.0);
+        let every = if mesh.tiles.is_empty() { NEAR_EVERY } else { FAR_EVERY };
+        let ask = whole && fade == 0.0 && probe.turn(mesh.id, every, gap);
+        let part = |start: u32, len: u32| DrawItem { mesh, start, count: len, fade, probe: ask };
+        let seen = |d: &DrawItem| ask || fade > 0.0 || !probe.hidden(d, gap, camera);
         if !mesh.tiles.is_empty() {
             for t in mesh.tiles.iter().filter(|t| t.tiles & tiles != 0) {
+                let item = part(t.start, t.count);
+                if !seen(&item) {
+                    continue;
+                }
                 let list = if t.water { &mut water } else { &mut opaque };
-                match list.last_mut() {
+                match list.last_mut().filter(|_| !ask) {
                     Some(d) if std::ptr::eq(d.mesh, mesh) && t.start - d.start - d.count <= TILE_GAP => d.count = t.start + t.count - d.start,
-                    _ => list.push(DrawItem { mesh, start: t.start, count: t.count, fade }),
+                    _ => list.push(item),
                 }
             }
             continue;
         }
-        water.extend(mesh.water.map(|r| DrawItem { mesh, start: r.start, count: r.count, fade }));
+        water.extend(mesh.water.map(|r| part(r.start, r.count)).filter(seen));
         // Gorunen yonleri topla; arka arkaya gelen araliklar birlesir
         let mut pending: Option<(u32, u32)> = None;
         for r in &mesh.opaque {
@@ -288,19 +302,17 @@ pub fn draw_chunks<'a>(
             pending = match pending {
                 Some((start, count)) if start + count == r.start => Some((start, count + r.count)),
                 Some((start, count)) => {
-                    opaque.push(DrawItem { mesh, start, count, fade });
+                    opaque.extend(Some(part(start, count)).filter(seen));
                     Some((r.start, r.count))
                 }
                 None => Some((r.start, r.count)),
             };
         }
         if let Some((start, count)) = pending {
-            opaque.push(DrawItem { mesh, start, count, fade });
+            opaque.extend(Some(part(start, count)).filter(seen));
         }
     }
     water.reverse();
-    // Gecisteki su en son: once cizilse derinligi alttaki dolu suyu engellerdi
-    water.sort_by_key(|i| i.fade > 0.0);
 
     for item in opaque.iter().chain(water.iter()) {
         stats.draw_calls += 1;
@@ -309,9 +321,9 @@ pub fn draw_chunks<'a>(
     let (fading, opaque): (Vec<DrawItem>, Vec<DrawItem>) = opaque.into_iter().partition(|i| i.fade > 0.0);
     stats.vertices = visible.iter().map(|v| v.3.vertex_count).sum();
     // Gorunurluk mutlak matrisle; cizim kameraya yakin koke gore (bkz. ChunkRenderer::draw)
-    renderer.draw(pass, target_size, render.0, render.1, atlas, &opaque, ChunkPass::Opaque, light, shadow, render.2);
-    renderer.draw(pass, target_size, render.0, render.1, atlas, &fading, ChunkPass::Fading, light, shadow, render.2);
-    (stats, water)
+    renderer.draw(pass, target_size, render.0, render.1, atlas, &opaque, ChunkPass::Opaque, light, shadow, render.2, probe);
+    let (fading_water, water) = water.into_iter().partition(|i| i.fade > 0.0);
+    (stats, LateItems { water, fading, fading_water })
 }
 
 /// Golge haritasinin kapsadigi butun mesh'ler (kamera arkasindakiler ve

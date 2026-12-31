@@ -114,6 +114,12 @@ impl Layout {
     }
 }
 
+/// Sohbetin alt kenari: hizli erisim cubugunun iki yuva ustu
+pub fn chat_bottom() -> f32 {
+    let l = Layout::screen();
+    l.y - 2.0 * l.slot
+}
+
 /// Ust bilginin alt kenari
 pub fn top_hud_bottom() -> f32 {
     let l = Layout::screen();

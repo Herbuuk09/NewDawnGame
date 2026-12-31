@@ -39,6 +39,8 @@ pub const TICK: f32 = 0.05;
 /// birakilinca (durma). Kuculdukce hareket sertlesir (Minecraft: 0.546).
 const GROUND_DRAG: f32 = 0.70;
 const STOP_DRAG: f32 = 0.66;
+/// Egilirken durma: kenarda ince ayar yapan kaymaz
+const SNEAK_STOP_DRAG: f32 = 0.2;
 const AIR_DRAG: f32 = 0.91;
 const WATER_DRAG: f32 = 0.8;
 /// Suda tik basina batma ivmesi
@@ -589,7 +591,7 @@ impl Player {
         } else if in_water {
             (WATER_ACCEL * move_mul * ease, WATER_DRAG)
         } else if self.on_ground {
-            (if self.sprinting { SPRINT_ACCEL } else { WALK_ACCEL } * move_mul, if forward == 0.0 && strafe == 0.0 { STOP_DRAG } else { GROUND_DRAG })
+            (if self.sprinting { SPRINT_ACCEL } else { WALK_ACCEL } * move_mul, if forward != 0.0 || strafe != 0.0 { GROUND_DRAG } else if input.crouch { SNEAK_STOP_DRAG } else { STOP_DRAG })
         } else {
             (if self.sprinting { AIR_SPRINT_ACCEL } else { AIR_ACCEL } * move_mul, AIR_DRAG)
         };
@@ -654,15 +656,17 @@ impl Player {
         }
 
         // Egilirken kenardan dusulmez; govdenin ortasi da zeminin ustunde kalir
-        // (ayaklar boslukta durmasin). Kenardan sarkarken egilen iceri kayar.
+        // (ayaklar boslukta durmasin). Ayakta durulabilen kadar sarkan yerinde
+        // kalir, daha cok sarkan o yere cekilir; cekis hiz birakmaz (kaydirmaz).
         let guard = input.crouch && self.on_ground && !flying;
         let hang = overhang(world, self.pos).filter(|_| guard).unwrap_or(Vec3::ZERO);
         let free = |at: Vec3| !guard || overhang(world, at).is_some_and(|d| d.length() <= hang.length() + 0.001);
-        if hang != Vec3::ZERO {
+        let mut pulled = Vec3::ZERO;
+        if hang.length() > EDGE_SLIP {
             let way = hang.normalize();
             let away = vec3(self.vel.x, 0.0, self.vel.z).dot(way).min(0.0);
-            let pull = way * (hang.length().min(EDGE_PULL) - away);
-            (self.vel.x, self.vel.z) = (self.vel.x + pull.x, self.vel.z + pull.z);
+            pulled = way * (hang.length() - EDGE_SLIP).min(EDGE_PULL);
+            self.vel += pulled - way * away;
         }
         // Agirligi boslukta olan duramaz: kenardan disari kayip duser
         let idle = self.on_ground && !flying && !in_water && !input.crouch && !self.crawling && forward == 0.0 && strafe == 0.0;
@@ -702,6 +706,13 @@ impl Player {
             self.vel.z = 0.0;
         } else {
             self.pos.z = np.z;
+        }
+
+        if self.vel.x != 0.0 {
+            self.vel.x -= pulled.x;
+        }
+        if self.vel.z != 0.0 {
+            self.vel.z -= pulled.z;
         }
 
         // Duvara dayanma: ileri giderken carpisma oldu ve ileri yonde neredeyse
@@ -1189,9 +1200,10 @@ mod tests {
             run(&mut p, &world, MoveInput::default(), 2);
             // Hem kenara dogru iterek hem birakarak
             run(&mut p, &world, MoveInput { forward: true, ..crouch }, 60);
-            assert!(p.on_ground && p.pos.y == 23.5 && (1.49..1.6).contains(&p.pos.x), "{x}: {}", p.pos);
+            let edge = p.pos;
+            assert!(p.on_ground && edge.y == 23.5 && (1.39..1.6).contains(&edge.x), "{x}: {edge}");
             run(&mut p, &world, crouch, 20);
-            assert!((1.49..1.6).contains(&p.pos.x), "{x}: {}", p.pos);
+            assert!(p.pos.distance(edge) < 0.02, "birakinca kaymaz {x}: {edge} {}", p.pos);
         }
         // Kenarda geri donup yuruyebilir
         run(&mut p, &world, MoveInput { backward: true, ..crouch }, 20);

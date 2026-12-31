@@ -1,5 +1,6 @@
 //! Sohbet: mesaj gecmisi, yazma kutusu, komutlar ve ekrana cizim.
 use super::daytime;
+use crate::character::Look;
 use crate::theme;
 use crate::ui::text_input::{self, drawable_char, TextInput, TextStyle};
 use macroquad::prelude::*;
@@ -100,10 +101,19 @@ pub enum Submitted {
     Message(String),
 }
 
+struct Line {
+    text: String,
+    /// Eklendigi an
+    added: f64,
+    /// Sistem satiri mi
+    system: bool,
+    /// Cok oyunculuda yazanin gorunumu: adinin basinda kafasi durur
+    look: Option<Look>,
+}
+
 #[derive(Default)]
 pub struct Chat {
-    /// (satir, eklendigi an, sistem satiri mi)
-    history: Vec<(String, f64, bool)>,
+    history: Vec<Line>,
     input: TextInput,
     pub open: bool,
     /// Sohbeti acan "T" harfi yazi kutusuna dusmesin
@@ -119,6 +129,12 @@ const BOX_W: f32 = 620.0;
 const TEXT_W: f32 = BOX_W - 20.0;
 const LINE_H: f32 = 24.0;
 const FONT: f32 = 19.0;
+/// Adin basindaki kafa ve yazinin onun kadar kaymasi
+const FACE: f32 = 20.0;
+const FACE_W: f32 = FACE + 7.0;
+/// Yazi kutusunun yuksekligi ve gecmisle arasi
+const INPUT_H: f32 = 38.0;
+const INPUT_GAP: f32 = 10.0;
 
 /// Uzun satiri kutuya sigacak parcalara boler (kelime kelime; tek kelime
 /// sigmazsa harf harf). `measure`: yazinin genisligi.
@@ -155,16 +171,21 @@ pub fn wrap_line(line: &str, max_w: f32, measure: &dyn Fn(&str) -> f32) -> Vec<S
 impl Chat {
     /// Gecmise satir ekler; en eski satirlar atilir
     pub fn push(&mut self, line: impl Into<String>) {
-        self.push_line(line.into(), false);
+        self.push_line(line.into(), false, None);
+    }
+
+    /// Cok oyunculuda bir oyuncunun yazdigi satir ("ad: yazi")
+    pub fn push_player(&mut self, line: impl Into<String>, look: Look) {
+        self.push_line(line.into(), false, Some(look));
     }
 
     /// Sunucunun sistem satiri (olum, katildi / ayrildi): isimsiz, farkli renkte
     pub fn push_system(&mut self, line: impl Into<String>) {
-        self.push_line(line.into(), true);
+        self.push_line(line.into(), true, None);
     }
 
-    fn push_line(&mut self, line: String, system: bool) {
-        self.history.push((line, get_time(), system));
+    fn push_line(&mut self, text: String, system: bool, look: Option<Look>) {
+        self.history.push(Line { text, added: get_time(), system, look });
         if self.history.len() > MAX_LINES {
             let extra = self.history.len() - MAX_LINES;
             self.history.drain(..extra);
@@ -214,8 +235,8 @@ impl Chat {
         // Secili gecmis mesaji: yazi kutusunda secim yokken Ctrl+C onu kopyalar
         if let Some(i) = self.picked {
             if text_input::cmd_down() && is_key_pressed(KeyCode::C) && !self.input.has_selection() {
-                if let Some((line, _, _)) = self.history.get(i) {
-                    text_input::os_clipboard::set(line);
+                if let Some(line) = self.history.get(i) {
+                    text_input::os_clipboard::set(&line.text);
                     self.copied = Some((i, get_time()));
                 }
             }
@@ -258,18 +279,20 @@ impl Chat {
 
     /// Sohbet acikken tum gecmis; kapaliyken sadece yeni mesajlar
     /// (birkac saniye sonra solarak kaybolur). Acikken yazi kutusu fareyle
-    /// de kullanilir (tikla, surukle, sag tik menusu).
-    pub fn draw(&mut self) {
+    /// de kullanilir (tikla, surukle, sag tik menusu). `bottom`: sohbetin alti.
+    pub fn draw(&mut self, bottom: f32) {
         let now = get_time();
         // Gorunen satirlar: uzun mesajlar kutuya sigacak sekilde alt satira
-        // kirilir. (yazi, saydamlik, sistem mi, mesajin sirasi)
+        // kirilir. (yazi, saydamlik, sistem mi, mesajin sirasi, kafa)
         let measure = |s: &str| theme::text_width(s, FONT);
-        let mut shown: Vec<(String, f32, bool, usize)> = Vec::new();
-        for (k, (line, added, system)) in self.history.iter().enumerate() {
-            let a = self.alpha(*added, now);
+        let mut shown: Vec<(String, f32, bool, usize, Option<Texture2D>)> = Vec::new();
+        for (k, line) in self.history.iter().enumerate() {
+            let a = self.alpha(line.added, now);
             if a > 0.0 {
-                for part in wrap_line(line, TEXT_W, &measure) {
-                    shown.push((part, a, *system, k));
+                let mut face = line.look.as_ref().map(crate::ui::face_icon);
+                let w = if face.is_some() { TEXT_W - FACE_W } else { TEXT_W };
+                for part in wrap_line(&line.text, w, &measure) {
+                    shown.push((part, a, line.system, k, face.take()));
                 }
             }
         }
@@ -277,11 +300,12 @@ impl Chat {
             return;
         }
         let chat_h = 38.0 + shown.len() as f32 * LINE_H;
-        let chat_y = screen_height() - 92.0 - chat_h;
+        let input_y = bottom - INPUT_H;
+        let chat_y = input_y - INPUT_GAP - chat_h;
         let box_alpha = if self.open {
             1.0
         } else {
-            shown.iter().map(|(_, a, _, _)| *a).fold(0.0f32, f32::max)
+            shown.iter().map(|s| s.1).fold(0.0f32, f32::max)
         };
         draw_rectangle(
             12.0,
@@ -301,8 +325,8 @@ impl Chat {
                 self.picked = Some(k);
             }
             if is_mouse_button_pressed(MouseButton::Right) {
-                if let Some((line, _, _)) = self.history.get(k) {
-                    text_input::os_clipboard::set(line);
+                if let Some(line) = self.history.get(k) {
+                    text_input::os_clipboard::set(&line.text);
                     self.picked = Some(k);
                     self.copied = Some((k, now));
                 }
@@ -311,7 +335,7 @@ impl Chat {
         if !self.open {
             self.picked = None;
         }
-        for (i, (line, a, system, k)) in shown.iter().enumerate() {
+        for (i, (line, a, system, k, face)) in shown.iter().enumerate() {
             let ty = chat_y + 24.0 + i as f32 * LINE_H;
             if self.picked == Some(*k) {
                 draw_rectangle(14.0, ty - 18.0, BOX_W - 4.0, LINE_H, Color::new(1.0, 0.84, 0.45, 0.22));
@@ -319,10 +343,15 @@ impl Chat {
                 draw_rectangle(14.0, ty - 18.0, BOX_W - 4.0, LINE_H, Color::new(1.0, 1.0, 1.0, 0.07));
             }
             let line = line.as_str();
-            let (a, system) = (a, system);
+            let mut x = 22.0;
+            if let Some(face) = face {
+                let size = DrawTextureParams { dest_size: Some(Vec2::splat(FACE)), flip_y: true, ..Default::default() };
+                draw_texture_ex(face, x, ty - 16.0, Color::new(1.0, 1.0, 1.0, *a), size);
+                x += FACE_W;
+            }
             theme::text(
                 line,
-                23.0,
+                x + 1.0,
                 ty + 1.0,
                 19.0,
                 Color::new(0.0, 0.0, 0.0, 0.6 * a),
@@ -333,7 +362,7 @@ impl Chat {
             } else {
                 Color::new(1.0, 1.0, 1.0, *a)
             };
-            theme::text(line, 22.0, ty, 19.0, color);
+            theme::text(line, x, ty, 19.0, color);
         }
         // Kopyalandi bildirimi (kutunun sag ustunde, kisa sure)
         if let Some((_, t)) = self.copied {
@@ -348,15 +377,16 @@ impl Chat {
         if self.open {
             draw_rectangle(
                 12.0,
-                screen_height() - 82.0,
-                620.0,
-                38.0,
-                Color::new(0.03, 0.03, 0.03, 0.95),
+                input_y,
+                BOX_W,
+                INPUT_H,
+                // Az saydam, ama gecmisten koyu
+                Color::new(0.0, 0.0, 0.0, 0.78),
             );
-            let top = screen_height() - 82.0;
+            let top = input_y;
             theme::text("> ", 22.0, top + 26.0, 21.0, WHITE);
             let left = 22.0 + theme::text_width("> ", 21.0);
-            let field = Rect::new(left, top, 632.0 - 10.0 - left, 38.0);
+            let field = Rect::new(left, top, 632.0 - 10.0 - left, INPUT_H);
             let mut style = TextStyle::game(21.0);
             style.pad_x = 0.0;
             style.baseline = Some(26.0);

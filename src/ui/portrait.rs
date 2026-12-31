@@ -67,6 +67,32 @@ impl PortraitCamera {
     }
 }
 
+/// Sohbetteki kafanin kenari (piksel)
+const FACE_SIDE: u32 = 64;
+
+thread_local! {
+    /// Her gorunumun kafasi bir kez cizilir (kapanista silinmez, bkz. TARGET)
+    static FACES: std::cell::RefCell<ManuallyDrop<Vec<(Look, RenderTarget)>>> = const { std::cell::RefCell::new(ManuallyDrop::new(Vec::new())) };
+}
+
+/// Karakterin onden kafasi; dokusu ters durur (`flip_y` ile cizilir)
+pub fn face_icon(look: &Look) -> Texture2D {
+    if let Some(t) = FACES.with(|f| f.borrow().iter().find(|(l, _)| l == look).map(|(_, t)| t.texture.clone())) {
+        return t;
+    }
+    let target = render_target_ex(FACE_SIDE, FACE_SIDE, RenderTargetParams { sample_count: 1, depth: true });
+    target.texture.set_filter(FilterMode::Linear);
+    let view = PortraitCamera { distance: 8.0, center_y: 1.62, fov_deg: 2.0 * (0.27f32 / 8.0).atan().to_degrees() };
+    set_camera(&view.camera(1.0, Some(target.clone())));
+    clear_background(Color::new(0.0, 0.0, 0.0, 0.0));
+    let pose = Pose { body_yaw: std::f32::consts::FRAC_PI_2, ..Default::default() };
+    draw_character(Vec3::ZERO, &pose, look, 1.0);
+    set_default_camera();
+    let texture = target.texture.clone();
+    FACES.with(|f| f.borrow_mut().push((*look, target)));
+    texture
+}
+
 /// Oyuncu modelini (elindeki `pose.held` ile) `area` alanina cizer; sonra 2B
 /// arayuz kamerasina doner.
 pub fn draw_portrait(area: Rect, view: PortraitCamera, pose: &Pose, textures: &HashMap<(u8, u8), Texture2D>) {

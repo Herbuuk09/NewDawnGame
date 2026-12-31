@@ -445,6 +445,7 @@ pub struct Gfx {
     pub scene_target: SceneTarget,
     /// Tepelerin arkasinda kalan chunk'lar (cizilmez)
     pub occlusion: OcclusionCache,
+    pub probe: crate::render::Probe,
     pub(crate) sight: crate::sight::Sight,
     pub chunk_renderer: ChunkRenderer,
     /// Bu karenin isik ayarlari (gun isigi, mesale; bkz. draw_scene)
@@ -595,6 +596,7 @@ impl App {
             known_pack_signature,
             scene_target: SceneTarget::new(),
             occlusion: OcclusionCache::new(),
+            probe: Default::default(),
             sight: Default::default(),
             chunk_renderer: ChunkRenderer::new(),
             scene_light: crate::render::SceneLight::default(),

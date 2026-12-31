@@ -43,8 +43,6 @@ pub struct Ghost {
     pub size: i32,
     pub max_y: i32,
     pub born: f64,
-    /// Suyu da erir mi (silinen bolgenin suyu, yerini alanla zaten ust ustedir)
-    pub water: bool,
 }
 
 impl World {
@@ -52,6 +50,11 @@ impl World {
     pub fn set_fade_time(&mut self, now: f64) {
         self.fade.now = now;
         self.fade.secs = FADE_SECS;
+    }
+
+    /// Suren gecis var mi: arkasindakini gosteren yari saydam mesh'ler olabilir
+    pub fn fading(&self) -> bool {
+        self.fade.end > 0.0 || !self.ghosts.is_empty()
     }
 
     /// Biten gecisleri birakir. `true`: son gecis yeni bitti, yeri dolan
@@ -66,10 +69,10 @@ impl World {
         over
     }
 
-    pub(super) fn leave_ghost(&mut self, mesh: Option<GpuMesh>, corner: (i32, i32), size: i32, max_y: i32, water: bool) {
+    pub(super) fn leave_ghost(&mut self, mesh: Option<GpuMesh>, corner: (i32, i32), size: i32, max_y: i32) {
         if let Some(mesh) = mesh.filter(|_| self.fade.secs > 0.0) {
             let born = self.fade.begin();
-            self.ghosts.push(Ghost { mesh, corner, size, max_y, born, water });
+            self.ghosts.push(Ghost { mesh, corner, size, max_y, born });
         }
     }
 
@@ -77,7 +80,7 @@ impl World {
     pub(super) fn melt_region(&mut self, rk: RegionKey) {
         if let Some(r) = self.regions.remove(&rk) {
             let size = region_span(rk) * 16;
-            self.leave_ghost(r.mesh, (rk.0 * size, rk.1 * size), size, r.max_y, false);
+            self.leave_ghost(r.mesh, (rk.0 * size, rk.1 * size), size, r.max_y);
         }
     }
 

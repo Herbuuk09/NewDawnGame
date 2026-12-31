@@ -429,7 +429,8 @@ impl App {
         gfx.view_proj = camera.matrix();
         let chosen = locked.map_or(gfx.view_proj, |s| s.view_proj);
         let draw_started = Instant::now();
-        let (stats, water) = draw_chunks(
+        gfx.probe.begin(self.settings.occlusion_culling && !g.world.fading(), locked.is_some(), camera_position, g.world.remeshed);
+        let (stats, late) = draw_chunks(
             &g.world,
             &gfx.chunk_renderer,
             &gfx.textures.atlas,
@@ -447,6 +448,7 @@ impl App {
                 sprigs: self.settings.leaf_quality > 0,
             },
             &gfx.occlusion.hidden,
+            &mut gfx.probe,
             &scene_light,
             &shadow,
         );
@@ -517,19 +519,24 @@ impl App {
 
         // Su en son: icinde kalan govde, esya ve bloklari orter; alttan
         // bakinca da gokyuzu ve bulutlar onun arkasinda kalir
-        if !water.is_empty() {
-            let behind = gfx.scene_target.copy_depth();
+        let behind = if late.water.is_empty() && late.fading_water.is_empty() { None } else { gfx.scene_target.copy_depth() };
+        let water = crate::render::ChunkPass::Water { behind, near: camera.z_near, far: camera.z_far };
+        for (items, layer) in [(&late.water, water), (&late.fading, crate::render::ChunkPass::Fading), (&late.fading_water, water)] {
+            if items.is_empty() {
+                continue;
+            }
             gfx.chunk_renderer.draw(
                 gfx.scene_target.pass(),
                 gfx.scene_target.size(),
                 render_camera.matrix(),
                 rel,
                 &gfx.textures.atlas,
-                &water,
-                crate::render::ChunkPass::Water { behind, near: camera.z_near, far: camera.z_far },
+                items,
+                layer,
                 &scene_light,
                 &shadow,
                 camera_position - rel,
+                &mut gfx.probe,
             );
         }
 

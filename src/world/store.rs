@@ -213,6 +213,8 @@ pub struct World {
     /// Detay gecisleri: saat ve erimekte olan eski mesh'ler
     pub fade: FadeClock,
     pub ghosts: Vec<Ghost>,
+    /// Kac kez yeni mesh kuruldu: kapattigi yer acilmis olabilir
+    pub remeshed: u32,
     /// Oyuncunun kesfettigi yerler (M haritasi); dunyayla birlikte kaydedilir
     pub map: crate::map::ExploredMap,
     /// Blok yonleri, chunk'a gore: chunk -> (konum -> donme 1..3; 0 =
@@ -277,6 +279,7 @@ impl World {
         if r.version != version {
             return; // bu arada icindeki bir chunk degisti; tekrar uretilecek
         }
+        self.remeshed = self.remeshed.wrapping_add(1);
         let old = std::mem::replace(&mut r.mesh, (!geometry.is_empty()).then(|| GpuMesh::new(geometry)));
         let old_y = std::mem::replace(&mut r.max_y, max_y);
         let changed = r.built.is_none() || r.built_lod != lod;
@@ -292,7 +295,7 @@ impl World {
         self.region_uploads.push(rk);
         if changed {
             let size = region_span(rk) * 16;
-            self.leave_ghost(old, (rk.0 * size, rk.1 * size), size, old_y, true);
+            self.leave_ghost(old, (rk.0 * size, rk.1 * size), size, old_y);
         }
     }
 
@@ -308,6 +311,7 @@ impl World {
             rivers: true,
             tall_trees: true,
             wild_grass: true,
+            remeshed: 0,
             id: NEXT_WORLD_ID.fetch_add(1, Ordering::Relaxed),
             unsaved_changes: false,
             changed: true,
@@ -595,6 +599,7 @@ impl World {
         let Some(c) = self.chunks.get_mut(&(cx, cz)) else {
             return;
         };
+        self.remeshed = self.remeshed.wrapping_add(1);
         let mut geometry = geometry;
         c.light = std::mem::take(&mut geometry.light);
         c.specials = std::mem::take(&mut geometry.specials);
@@ -608,7 +613,7 @@ impl World {
         c.mesh_pending = false;
         self.uploads.push((cx, cz));
         if changed {
-            self.leave_ghost(old, (cx * 16, cz * 16), 16, max_y, true);
+            self.leave_ghost(old, (cx * 16, cz * 16), 16, max_y);
         }
     }
 

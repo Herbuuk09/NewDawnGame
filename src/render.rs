@@ -7,6 +7,7 @@ mod flame;
 mod mesh;
 mod postfx;
 mod postfx_shaders;
+mod probe;
 mod shadow;
 mod target;
 mod voxels;
@@ -15,6 +16,7 @@ pub use atlas::*;
 pub use flame::*;
 pub use mesh::*;
 pub use postfx::*;
+pub use probe::*;
 pub use shadow::*;
 pub use target::*;
 pub use voxels::*;
@@ -931,6 +933,7 @@ impl ChunkRenderer {
         light: &SceneLight,
         shadow: &ShadowFrame,
         eye: Vec3,
+        probe: &mut Probe,
     ) {
         if items.is_empty() {
             return;
@@ -1030,7 +1033,13 @@ impl ChunkRenderer {
             // NOT: glMultiDrawElements (grup basina tek cagri) denendi; NVIDIA'da
             // islemci suresi azalmadi, sadece bekleme yer degistirdi.
             for item in group {
+                if item.probe {
+                    probe.start(item);
+                }
                 ctx.draw(item.start as i32, item.count as i32, 1);
+                if item.probe {
+                    probe.end();
+                }
             }
         }
         ctx.end_render_pass();

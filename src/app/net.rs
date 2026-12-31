@@ -344,7 +344,14 @@ impl App {
                 self.net.position_timer = 0.0;
                 self.grab_mouse();
             }
-            NetEvent::Chat(message) => self.chat.push(message),
+            NetEvent::Chat(message) => {
+                // Adi sunucu yazar ("ad: yazi"); ag uyarisi kimseninkine uymaz
+                let says = |r: &&RemotePlayer| !r.name.is_empty() && message.strip_prefix(r.name.as_str()).is_some_and(|m| m.starts_with(": "));
+                match self.net.remotes.values().find(says).map(|r| r.look) {
+                    Some(look) => self.chat.push_player(message, look),
+                    None => self.chat.push(message),
+                }
+            }
             NetEvent::System { text } => self.chat.push_system(text),
             NetEvent::Block { x, y, z, id } => self.net.pending_blocks.push((x, y, z, id)),
             NetEvent::Fell { at, dir, cells } => self.net.pending_fells.push((at, dir, cells)),

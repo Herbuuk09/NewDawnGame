@@ -279,6 +279,8 @@ impl PackedGeometry {
 /// cizimden once (ana thread'de) GPU'ya yuklenir; boylece mesh uretimi ve
 /// testler grafik baglami olmadan calisir.
 pub struct GpuMesh {
+    /// Her mesh'te baska (bkz. probe.rs); 0 kullanilmaz
+    pub id: u32,
     cpu: Option<Vec<ChunkVertex>>,
     /// (vertex tamponu, ortak indeks tamponu)
     pub(crate) buffers: Option<(miniquad::BufferId, miniquad::BufferId)>,
@@ -294,7 +296,9 @@ pub struct GpuMesh {
 
 impl GpuMesh {
     pub fn new(geometry: PackedGeometry) -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
         GpuMesh {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             vertex_count: geometry.vertices.len(),
             origin: geometry.origin,
             opaque: geometry.opaque,
@@ -334,6 +338,8 @@ pub struct DrawItem<'a> {
     pub count: u32,
     /// Detay gecisi (bkz. world/fade.rs): 0 opak, yoksa saydamlik 0..1
     pub fade: f32,
+    /// Cizilirken gorunen pikselleri sayilir (bkz. probe.rs)
+    pub probe: bool,
 }
 
 impl Drop for GpuMesh {

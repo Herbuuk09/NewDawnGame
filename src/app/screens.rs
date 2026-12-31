@@ -308,7 +308,7 @@ impl App {
             self.apply_admin(action, f);
         }
         if !hidden || self.chat.open {
-            self.chat.draw();
+            self.chat.draw(chat_bottom());
         }
         if self.gfx.f3_open {
             let sys = self.gfx.diagnostics.update(f.dt);
@@ -382,11 +382,11 @@ impl App {
             _ => {
                 // "chat": HUD + sohbet satirlari
                 if !self.chat.has_lines() {
-                    self.chat.push("Şükrü: Merhaba! Çiğ köfte yiyelim mi? ÖÜİĞŞÇ ığüşöç");
+                    self.chat.push_player("Şükrü: Merhaba! Çiğ köfte yiyelim mi? ÖÜİĞŞÇ ığüşöç", crate::character::Look::local());
                     self.chat.push_system("[Ölüm] Ayşe boşluğa düştü");
                     self.chat.push_system("[Ağ] Gülşen oyuna katıldı");
                     self.chat.push("[Sistem] Şafak Saati 07:30 (Gündüz) olarak ayarlandı.");
-                    self.chat.push("Serdar: Bu çok uzun bir mesaj; sohbet kutusuna sığmazsa alt satıra geçmeli ve kutunun dışına taşmamalı, yazının hepsi okunabilmeli.");
+                    self.chat.push_player("Serdar: Bu çok uzun bir mesaj; sohbet kutusuna sığmazsa alt satıra geçmeli ve kutunun dışına taşmamalı, yazının hepsi okunabilmeli.", crate::character::Look::local());
                     // Acik yazi kutusu: uzun yazi (kaydirilmis), secili kelime
                     self.chat.bench_open("Yarın şafakta köprünün yanında buluşalım, Çağrı ve Gülşen de gelsin mi? Ağaçlığın içinden geçeriz.", "Çağrı");
                 }
@@ -398,7 +398,7 @@ impl App {
                 draw_health_bar(g.health.hp, 0.0);
                 draw_energy_bar(g.energy.level());
                 draw_hunger_icon(g.hunger.food);
-                self.chat.draw();
+                self.chat.draw(chat_bottom());
             }
         }
     }
