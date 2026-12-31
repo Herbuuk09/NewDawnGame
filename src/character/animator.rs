@@ -34,6 +34,18 @@ fn path_level(at: Vec2, dir: Vec2, level: f32, floor: Floor) -> f32 {
     tops.filter_map(|p| floor(vec3(p.x, level, p.y))).reduce(f32::max).unwrap_or(level)
 }
 
+/// Dururken ayaklarin kaymasi: biri boslukta kaliyorsa ikisi birden, bastigi
+/// yer dolu olan en yakin yere. Yakinda yer yoksa sifir.
+fn stance_shift(home: [Vec2; 2], level: f32, floor: Floor) -> Vec2 {
+    const HALF: f32 = 0.07;
+    let held = |p: Vec2| {
+        let corners = [vec2(HALF, HALF), vec2(HALF, -HALF), vec2(-HALF, HALF), vec2(-HALF, -HALF)];
+        corners.iter().all(|c| floor(vec3(p.x + c.x, level, p.y + c.y)).is_some_and(|y| (y - level).abs() < 0.06))
+    };
+    let ways = (1..=8).flat_map(|r| (0..16).map(move |i| Vec2::from_angle(i as f32 * TAU / 16.0) * r as f32 * 0.05));
+    std::iter::once(Vec2::ZERO).chain(ways).find(|s| home.iter().all(|h| held(*h + *s))).unwrap_or(Vec2::ZERO)
+}
+
 /// Adim atan ayagin iki zemin arasindaki yeri: cikarken once yukselir, inerken
 /// once ileri gider (basamagin kosesine takilmaz)
 fn between_levels(from: f32, to: f32, k: f32) -> f32 {
@@ -135,6 +147,10 @@ pub struct Animator {
     /// Son karede yerde miydi: her ziplayista onde olan bacak degisir
     grounded: bool,
     stood: Vec2,
+    /// `stance_shift` sonucu, hesaplandigi yer ve uzerinden gecen sure (sn)
+    stance: (Vec2, Vec2, f32),
+    /// Kenarda dururken govdenin ayaklarla birlikte kaymasi
+    lean: Vec2,
     /// Yere yatma ilerlemesi (0 ayakta, 1 surunuyor; bkz. `crawl_to`)
     crawl: f32,
     /// Merdivene tutunma (0..1; bkz. `climb_to`)
@@ -294,6 +310,8 @@ impl Animator {
             }
             self.base = pos.y;
             self.walking = false;
+            self.stance = (Vec2::ZERO, Vec2::MAX, 0.0);
+            self.lean *= (-dt * 9.0).exp();
             self.hips *= (-dt * 12.0).exp();
             return;
         }
@@ -315,6 +333,14 @@ impl Animator {
             }
             self.feet.iter_mut().for_each(|f| f.swing = None);
         }
+        self.stance.2 += dt;
+        if walking {
+            self.stance = (Vec2::ZERO, Vec2::MAX, 0.0);
+        } else if self.stance.2 > 0.2 || self.stance.1.distance(home[0]) > 0.02 {
+            self.stance = (stance_shift(home, level, floor), home[0], 0.0);
+        }
+        self.lean += (self.stance.0 * 0.7 - self.lean) * (1.0 - (-dt * 9.0).exp());
+        let home = home.map(|h| h + self.stance.0);
         for i in 0..2 {
             let other_up = self.feet[1 - i].swing.is_some();
             let f = &mut self.feet[i];
@@ -447,10 +473,15 @@ impl Animator {
         let (sin, cos) = body_yaw.sin_cos();
         let (ahead, left) = (vec2(cos, sin), vec2(sin, -cos));
         Some([0, 1].map(|i| {
-            let d = self.feet[i].at - vec2(pos.x, pos.z);
+            let d = self.feet[i].at - vec2(pos.x, pos.z) - self.lean;
             let side = if i == 0 { FOOT_SIDE } else { -FOOT_SIDE };
             vec3(d.dot(left) - side, self.feet[i].level + self.feet[i].y - pos.y, d.dot(ahead))
         }))
+    }
+
+    /// Modelin cizilecegi yer, oyuncunun yerine gore
+    pub fn lean(&self) -> Vec3 {
+        vec3(self.lean.x, 0.0, self.lean.y)
     }
 
     /// `Pose::hips`
@@ -634,6 +665,11 @@ impl RemoteAvatar {
     /// Yumusatilmis hiz (blok / sn)
     pub fn velocity(&self) -> Vec3 {
         vec3(self.anim.velocity.x, self.anim.rise, self.anim.velocity.y)
+    }
+
+    /// Modelin cizilecegi yer
+    pub fn place(&self) -> Vec3 {
+        self.pos + self.anim.lean()
     }
 
     pub fn pose(&self) -> Pose {

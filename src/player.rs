@@ -96,6 +96,10 @@ const GRAB_MAX_FALL: f32 = 0.95;
 pub const HALF_W: f32 = 0.3;
 /// Egilirken kenardan sarkan govdenin zemine cekilmesi (blok / tik)
 const EDGE_PULL: f32 = 0.06;
+/// Ayakta dururken govdenin ortasi kenardan bu kadar tasarsa kayar (blok) ve
+/// kaymanin hizlanmasi (blok / tik^2)
+const EDGE_SLIP: f32 = 0.10;
+const SLIP_GAIN: f32 = 0.02;
 /// Duvara dayanirken birakilan pay (kutu duvar hucresine girmesin)
 const WALL_GAP: f32 = 0.001;
 
@@ -660,6 +664,12 @@ impl Player {
             let pull = way * (hang.length().min(EDGE_PULL) - away);
             (self.vel.x, self.vel.z) = (self.vel.x + pull.x, self.vel.z + pull.z);
         }
+        // Agirligi boslukta olan duramaz: kenardan disari kayip duser
+        let idle = self.on_ground && !flying && !in_water && !input.crouch && !self.crawling && forward == 0.0 && strafe == 0.0;
+        if let Some(hang) = overhang(world, self.pos).filter(|h| idle && h.length() > EDGE_SLIP) {
+            let slip = hang.normalize() * -SLIP_GAIN;
+            (self.vel.x, self.vel.z) = (self.vel.x + slip.x, self.vel.z + slip.z);
+        }
         let mut blocked = false;
         let mut np = self.pos;
         np.x += self.vel.x;
@@ -1154,6 +1164,18 @@ mod tests {
             go(&mut p, i, n);
         }
         assert!(p.grip().is_none());
+    }
+
+    /// Govdesinin ortasi boslukta duran kayip duser; blogun ustundeki yerinde kalir
+    #[test]
+    fn weight_over_the_edge_slips_off() {
+        let (world, mut p) = at_wall(3);
+        for (x, stays) in [(1.55, true), (1.45, true), (1.35, false), (1.25, false)] {
+            p.place(vec3(x, 23.5, 0.0));
+            run(&mut p, &world, MoveInput::default(), 40);
+            assert_eq!(p.pos.y == 23.5, stays, "{x}: {}", p.pos);
+            assert!(!stays || (p.pos.x - x).abs() < 0.02, "{x}: {}", p.pos);
+        }
     }
 
     /// Egilen oyuncu kenarda blogun ustunde durur; sarkarken egilirse iceri kayar

@@ -91,7 +91,7 @@ impl Bench {
             peak_ws: 0.0,
             peak_private: 0.0,
             next_sample: 0.0,
-            gpu: gpu_name(),
+            gpu: { let (card, maker) = crate::gpu::name(); format!("{card} / {maker}") },
             sections: [0.0; SECTIONS.len()],
             frame_cpu: 0.0,
             cpu_frames: 0,
@@ -359,21 +359,4 @@ impl Bench {
         }
         let _ = std::fs::write(&self.args.out, text);
     }
-}
-
-/// Oyunun gercekte calistigi ekran karti (hibrit dizustulerde onemli)
-fn gpu_name() -> String {
-    const GL_VENDOR: u32 = 0x1F00;
-    const GL_RENDERER: u32 = 0x1F01;
-    let read = |name: u32| unsafe {
-        let p = macroquad::miniquad::gl::glGetString(name);
-        if p.is_null() {
-            String::from("?")
-        } else {
-            std::ffi::CStr::from_ptr(p as *const std::ffi::c_char)
-                .to_string_lossy()
-                .into_owned()
-        }
-    };
-    format!("{} / {}", read(GL_RENDERER), read(GL_VENDOR))
 }

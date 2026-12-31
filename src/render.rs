@@ -105,6 +105,8 @@ vec4 lit_safe;
 
 uniform sampler2D Texture;
 uniform mediump vec4 Inset;
+// w: detay gecisi (DrawItem::fade)
+uniform highp vec4 Origin;
 // x: gun isigi 0..1, y: en karanlik, z: egri, w: saydamlik kesmesi
 uniform mediump vec4 Light;
 // rgb: mesale rengi, a: mesale gucu
@@ -131,6 +133,10 @@ uniform highp vec4 Cloud;
 uniform mediump vec4 SkySun;
 uniform mediump vec4 SkyFar;
 uniform highp vec3 SkyTop;
+highp float dither2(highp vec2 p) {
+    p = floor(p);
+    return fract(dot(p, vec2(0.5, p.y * 0.75)));
+}
 //VOXELS
 //WAVES
 // Akinti (rg: hiz, b: cevredeki engeller, a: su) ve halkalar (rg: egim, b: sirt; blok basina 4)
@@ -511,6 +517,11 @@ void main() {
     gl_FragColor.rgb *= at.w;
     // Cam gibi delikli dokular: saydam pikseller cizilmez (su gecisinde 0)
     if (gl_FragColor.a < Light.w) discard;
+    // Detay gecisi: belirenle eriyen 4x4 desenin tamamlayici beneklerini cizer
+    if (Origin.w != 0.0) {
+        float dot4 = dither2(gl_FragCoord.xy * 0.5) * 0.25 + dither2(gl_FragCoord.xy) + 0.03125;
+        if (Origin.w > 0.0 ? dot4 >= Origin.w : dot4 < -Origin.w) discard;
+    }
 #ifdef ND_DERIV
     // Suyun ust yuzu (su gecisinde Light.w 0): pikselli dalga ve kopuk
     bool top = Light.w < 0.25 && lit.x > 0.95;
@@ -1008,9 +1019,9 @@ impl ChunkRenderer {
             let o = [first.mesh.origin[0] - rel.x, first.mesh.origin[1] - rel.y, first.mesh.origin[2] - rel.z];
             if self.origin_loc >= 0 && is_gl {
                 // Ayni program bagli: sadece Origin (matris ve Inset degismez)
-                unsafe { miniquad::gl::glUniform4f(self.origin_loc, o[0], o[1], o[2], 0.0) };
+                unsafe { miniquad::gl::glUniform4f(self.origin_loc, o[0], o[1], o[2], first.fade) };
             } else {
-                uniforms.origin = vec4(o[0], o[1], o[2], 0.0);
+                uniforms.origin = vec4(o[0], o[1], o[2], first.fade);
                 ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
             }
             // NOT: glMultiDrawElements (grup basina tek cagri) denendi; NVIDIA'da
@@ -1043,6 +1054,15 @@ impl Frustum {
             }
         }
         Frustum { planes }
+    }
+
+    /// Kutunun tamami gorus alaninda mi
+    pub fn aabb_inside(&self, min: Vec3, max: Vec3) -> bool {
+        self.planes.iter().all(|p| {
+            let n = p.truncate();
+            let v = Vec3::select(n.cmpge(Vec3::ZERO), min, max);
+            n.dot(v) + p.w >= 0.0
+        })
     }
 
     pub fn aabb_visible(&self, min: Vec3, max: Vec3) -> bool {

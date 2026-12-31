@@ -445,6 +445,7 @@ pub struct Gfx {
     pub scene_target: SceneTarget,
     /// Tepelerin arkasinda kalan chunk'lar (cizilmez)
     pub occlusion: OcclusionCache,
+    pub(crate) sight: crate::sight::Sight,
     pub chunk_renderer: ChunkRenderer,
     /// Bu karenin isik ayarlari (gun isigi, mesale; bkz. draw_scene)
     pub scene_light: crate::render::SceneLight,
@@ -500,6 +501,8 @@ pub struct Menus {
 
 pub struct App {
     pub settings: Settings,
+    /// Oyun acilirken secili kart: dahili mi (bkz. `switch_gpu`)
+    pub gpu_at_start: bool,
     pub scripts: ScriptHost,
     pub chat: Chat,
     pub state: State,
@@ -592,6 +595,7 @@ impl App {
             known_pack_signature,
             scene_target: SceneTarget::new(),
             occlusion: OcclusionCache::new(),
+            sight: Default::default(),
             chunk_renderer: ChunkRenderer::new(),
             scene_light: crate::render::SceneLight::default(),
             shadow_map: crate::render::ShadowMap::new(),
@@ -617,6 +621,7 @@ impl App {
             main_chunk_ms: 0.0,
         };
         let mut app = App {
+            gpu_at_start: settings.integrated_gpu,
             settings,
             scripts,
             chat: Chat::default(),
@@ -659,6 +664,9 @@ impl App {
                 seed: bench::SEED,
                 god_mode: true,
             });
+            app.state = State::Loading;
+        } else if let Some(save) = paths::launch_args().resume.as_ref().and_then(|f| crate::saves::list_saves().into_iter().find(|s| s.folder == *f)) {
+            app.game.pending_load = Some(PendingLoad::Existing(save));
             app.state = State::Loading;
         } else if crate::panel::active() {
             let world = crate::saves::list_saves().into_iter().find(|s| s.name == crate::panel::WORLD_NAME);
@@ -760,6 +768,9 @@ impl App {
         // Ayar degisiklikleri: surgu birakilinca tek seferde diske
         if self.menus.settings_screen.dragging_slider.is_none() {
             self.settings.flush_save();
+        }
+        if self.switch_gpu() {
+            return false;
         }
         // Olcum: sure dolunca sonucu yaz ve cik
         let (mut open_map, mut open_mobs, mut freeze) = (false, false, false);

@@ -85,6 +85,9 @@ pub mod tips {
         Değer, kullanılan küçültme seviyesi sayısıdır (Maks: doku tek piksele inene kadar).";
     pub const VSYNC: &str = "Kare hızını monitörün yenileme hızına eşitler, ekran yırtılmasını önler; \
         biraz gecikme ekleyebilir. Değişiklik oyun yeniden başlatılınca uygulanır.";
+    pub const GPU: &str = "Oyunun çalıştığı ekran kartı. Harici: güçlü kart. Dahili: işlemcinin içindeki kart, daha az pil harcar. \
+        Değişince dünya kaydedilir, oyun kendini öteki kartla açıp aynı yerden sürer. \
+        Çok oyunculuda oturum bitince uygulanır. Bilgisayarda tek kart varsa fark etmez.";
     pub const CULLING_TAB: &str = "Culling sekmesini açar: görünmeyen chunk ve yüzeylerin çizilmemesini \
         sağlayan ayarlar. Açık olanlar FPS'i arttırır.";
     pub const FRUSTUM: &str = "Kameranın görüş alanının dışında kalan chunk'ları çizmez. \
@@ -152,7 +155,7 @@ pub mod tips {
     pub fn all() -> Vec<&'static str> {
         let mut v = vec![
             VIEW_DISTANCE, LOD, LOD_DISTANCE, LOD_DISTANCE_OFF, FPS_LIMIT, DISPLAY_MODE, RESOLUTION,
-            GRAPHICS_QUALITY, ANTI_ALIASING, MIPMAP, VSYNC, CULLING_TAB, FRUSTUM, BACKFACE, OCCLUSION, CHUNK_LOADING,
+            GRAPHICS_QUALITY, ANTI_ALIASING, MIPMAP, VSYNC, GPU, CULLING_TAB, FRUSTUM, BACKFACE, OCCLUSION, CHUNK_LOADING,
             PARTICLES, LEAF_QUALITY, WATER_QUALITY, FOV, FONT, PACK, BINDING_HOW, VOICE_VOLUME,
             MIC_SENSITIVITY, VIGNETTE, SHADOWS, AMBIENT_OCCLUSION, VOLUMETRIC, SUBSURFACE, ACES, BLOOM, GLOW,
             AUTO_EXPOSURE, EYE_ADAPTATION, LIGHT_ADAPTATION, DARK_ADAPTATION,
@@ -336,7 +339,7 @@ mod tests {
     #[test]
     fn every_tooltip_is_non_empty_and_renderable() {
         let all = tips::all();
-        assert_eq!(all.len(), 52);
+        assert_eq!(all.len(), 53);
         for tip in all {
             assert!(!tip.trim().is_empty());
             // Her harf oyun fontunda olmali (yoksa kutu cizilir)

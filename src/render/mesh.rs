@@ -241,6 +241,16 @@ pub struct DrawRange {
     pub count: u32,
 }
 
+/// Uzak bolgenin indeks tamponunda bir parcasi: `tiles` dokundugu karelerin
+/// bitleri (bkz. world::cull REGION_TILES). Hicbir karesi gorunmeyen cizilmez.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TileRange {
+    pub tiles: u64,
+    pub start: u32,
+    pub count: u32,
+    pub water: bool,
+}
+
 /// Arka plan iscisinin hazirladigi, GPU'ya yuklenmeye hazir chunk geometrisi.
 /// Vertex'ler dortgen dortgen (4'erli) sirali; indeksler ortak (bkz. QUAD_INDICES).
 pub struct PackedGeometry {
@@ -255,6 +265,8 @@ pub struct PackedGeometry {
     pub opaque: Vec<DrawRange>,
     /// Su (ayri, seffaf cizilir)
     pub water: Option<DrawRange>,
+    /// Uzak bolgede kareler (chunk'ta bos)
+    pub tiles: Vec<TileRange>,
 }
 
 impl PackedGeometry {
@@ -277,6 +289,7 @@ pub struct GpuMesh {
     pub origin: [f32; 3],
     pub opaque: Vec<DrawRange>,
     pub water: Option<DrawRange>,
+    pub tiles: Vec<TileRange>,
 }
 
 impl GpuMesh {
@@ -286,6 +299,7 @@ impl GpuMesh {
             origin: geometry.origin,
             opaque: geometry.opaque,
             water: geometry.water,
+            tiles: geometry.tiles,
             cpu: Some(geometry.vertices),
             buffers: None,
             shared: None,
@@ -318,6 +332,8 @@ pub struct DrawItem<'a> {
     pub mesh: &'a GpuMesh,
     pub start: u32,
     pub count: u32,
+    /// Detay gecisi (bkz. world/fade.rs): 0 tam, arti belirmekte, eksi erimekte
+    pub fade: f32,
 }
 
 impl Drop for GpuMesh {

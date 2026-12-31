@@ -132,6 +132,28 @@ pub fn lod_level(distance_sq: i32, full_radius: i32, lod_enabled: bool, lod_dist
     by_ring.max(by_pixels)
 }
 
+/// Bolge uzak halkaya girer (yoksa eklenir)
+pub(super) fn activate(world: &mut World, rk: RegionKey, lod: u8) {
+    let r = world.regions.entry(rk).or_insert_with(|| Region {
+        mesh: None,
+        active: false,
+        pending: false,
+        version: next_region_version(),
+        built: None,
+        max_y: CH - 1,
+        tiles: Vec::new(),
+        lod,
+        built_lod: 0,
+        born: 0.0,
+        ready: f64::INFINITY,
+    });
+    r.active = true;
+    if r.ready == f64::INFINITY {
+        r.ready = world.fade.begin();
+    }
+    r.lod = lod;
+}
+
 pub struct ChunkWorker {
     job_tx: Sender<Job>,
     result_rx: Receiver<JobResult>,
@@ -327,25 +349,13 @@ impl ChunkWorker {
     /// kucuk bolgeler tek tek.
     fn update_region_flags(world: &mut World, pcx: i32, pcz: i32, p: &StreamParams) {
         for r in world.regions.values_mut() {
+            if !r.active {
+                r.ready = f64::INFINITY;
+            }
             r.active = false;
         }
         if !p.lod_enabled {
             return;
-        }
-        fn activate(world: &mut World, rk: RegionKey, lod: u8) {
-            let r = world.regions.entry(rk).or_insert_with(|| Region {
-                mesh: None,
-                active: false,
-                pending: false,
-                version: next_region_version(),
-                built: None,
-                max_y: CH - 1,
-                tiles: Vec::new(),
-                lod,
-                built_lod: 0,
-            });
-            r.active = true;
-            r.lod = lod;
         }
         let radius_sq = p.radius * p.radius;
         let reach = p.radius / (REGION * BIG_REGION) + 2;
@@ -432,6 +442,7 @@ impl ChunkWorker {
             })
         };
         let mut gone: Vec<RegionKey> = Vec::new();
+        let mut melted: Vec<RegionKey> = Vec::new();
         for (&rk, r) in world.regions.iter() {
             if r.active {
                 continue;
@@ -442,7 +453,7 @@ impl ChunkWorker {
                 continue;
             }
             let covered = if rk.2 == 0 {
-                world.region_replaced(rk) || chunks_cover(world, rk)
+                chunks_cover(world, rk)
             } else {
                 region_children(rk).all(|ck| {
                     region_near_d2(ck, pcx, pcz) > radius_sq
@@ -450,12 +461,17 @@ impl ChunkWorker {
                         || chunks_cover(world, ck)
                 })
             };
-            if covered {
+            if world.region_replaced(rk) {
                 gone.push(rk);
+            } else if covered {
+                melted.push(rk);
             }
         }
         for rk in gone {
             world.regions.remove(&rk);
+        }
+        for rk in melted {
+            world.melt_region(rk);
         }
     }
 
@@ -473,6 +489,7 @@ impl ChunkWorker {
             chunks,
             stored,
             regions,
+            fade,
             ..
         } = world;
         chunks.retain(|&(cx, cz), c| {
@@ -480,7 +497,7 @@ impl ChunkWorker {
             let dz = cz - pcz;
             let d2 = dx * dx + dz * dz;
             // Yerini hazir bir uzak bolge mesh'i (kucuk ya da buyuk) aldi
-            let ready = |rk: RegionKey| regions.get(&rk).is_some_and(|r| r.active && r.is_built());
+            let ready = |rk: RegionKey| regions.get(&rk).is_some_and(|r| r.active && r.is_built() && fade.done(r.ready));
             let in_region = ready(region_of(cx, cz)) || ready(big_region_of(cx, cz));
             if d2 > keep_any || in_region {
                 if c.is_full() && c.modified {
@@ -511,6 +528,9 @@ impl ChunkWorker {
             self.world_id = world.id;
             self.gen_pending.clear();
             self.last_center = (i32::MIN, i32::MIN);
+            self.settled = false;
+        }
+        if world.finish_fades() {
             self.settled = false;
         }
         let full_r = p.view + 1;

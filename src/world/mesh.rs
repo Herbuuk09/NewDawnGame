@@ -60,6 +60,7 @@ pub fn pack_geometry(output: MeshOutput) -> PackedGeometry {
             start: water_start,
             count: water_count,
         }),
+        tiles: Vec::new(),
     }
 }
 

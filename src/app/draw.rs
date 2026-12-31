@@ -2,6 +2,7 @@
 use super::bench_scenes::{draw_ledge_sheet, draw_lying_sheet, draw_pose_sheet};
 use super::*;
 use crate::character::head_yaw_for;
+use crate::sight::{sight_id, Seen};
 
 /// Birinci sahis elin cizildigi sabit gorus acisi (el bu aciya gore tasarlandi)
 const HAND_FOV: f32 = 45.0;
@@ -19,8 +20,9 @@ fn shadow_size(world: &World, feet: Vec3) -> f32 {
 }
 
 /// Cesetler ve iskeletler (uzaktakiler cizilmez)
-fn draw_corpses(corpses: &[Corpse], camera: Vec3, tint: &dyn Fn(Vec3) -> Color) {
-    for c in corpses.iter().filter(|c| (c.pos - camera).length() < 96.0) {
+fn draw_corpses(corpses: &[Corpse], camera: Vec3, tint: &dyn Fn(Vec3) -> Color, seen: Seen) {
+    let near = corpses.iter().filter(|c| (c.pos - camera).length() < 96.0);
+    for c in near.filter(|c| seen(sight_id(5, c.id), c.pos - vec3(1.0, 0.0, 1.0), c.pos + vec3(1.0, 0.5, 1.0))) {
         crate::character::set_light_tint(tint(c.pos + vec3(0.0, 0.5, 0.0)));
         crate::character::draw_corpse(c.pos, c.yaw, c.fallen(), c.is_skeleton().then(|| (c.crumble(), c.moss())), &look_from_skin(&c.skin), c.doll.as_ref());
     }
@@ -56,9 +58,14 @@ fn own_pose(g: &Game, held: Option<u8>) -> Pose {
     }
 }
 
+/// Oyuncunun modelinin cizildigi yer
+fn own_place(g: &Game) -> Vec3 {
+    g.player.render_pos() + g.player_anim.lean()
+}
+
 /// Olen yerel oyuncunun son ani: ayak yeri, durusu ve hizi (blok / sn)
 pub(super) fn last_moment(g: &Game) -> (Vec3, Pose, Vec3) {
-    (g.player.render_pos(), own_pose(g, None), g.player.vel / crate::player::TICK)
+    (own_place(g), own_pose(g, None), g.player.vel / crate::player::TICK)
 }
 
 /// Oyuncular, hayvanlar, esyalar ve kapilar da golge haritasina cizilir
@@ -81,9 +88,9 @@ fn draw_entity_shadows(
             gl.push_model_matrix(Mat4::from_translation(-rel));
         }
         crate::character::clear_light_tint();
-        sky::draw_special_blocks(&g.world, &gfx.textures.blocks, camera_position, &crate::render::SceneLight::default());
+        sky::draw_special_blocks(&g.world, &gfx.textures.blocks, camera_position, &crate::render::SceneLight::default(), &|_, _, _| true);
         if !g.health.dead && own_shadow > 0.02 {
-            let feet = g.player.render_pos();
+            let feet = own_place(g);
             let middle = feet + vec3(0.0, 0.9, 0.0);
             let shrink = Mat4::from_translation(middle) * Mat4::from_scale(Vec3::splat(own_shadow)) * Mat4::from_translation(-middle);
             unsafe {
@@ -95,12 +102,12 @@ fn draw_entity_shadows(
             }
         }
         for r in net.remotes.values().filter(|r| r.visible()) {
-            draw_character(r.avatar.pos, &r.avatar.pose(), &r.look, 1.0);
+            draw_character(r.avatar.place(), &r.avatar.pose(), &r.look, 1.0);
         }
-        draw_corpses(&g.world.corpses, camera_position, &|_| WHITE);
+        draw_corpses(&g.world.corpses, camera_position, &|_| WHITE, &|_, _, _| true);
         g.mobs.draw_shadows(camera_position, frame.cascade(cascade), rel);
-        g.falling.draw(&gfx.textures.blocks, |_| WHITE);
-        g.dropped.draw(&gfx.textures.blocks, camera_position, crate::clock::now() as f32, &|_| WHITE);
+        g.falling.draw(&gfx.textures.blocks, |_| WHITE, &|_, _, _| true);
+        g.dropped.draw(&gfx.textures.blocks, camera_position, crate::clock::now() as f32, &|_| WHITE, &|_, _, _| true);
         unsafe {
             get_internal_gl().quad_gl.pop_model_matrix();
         }
@@ -445,7 +452,12 @@ impl App {
         );
         gfx.render_stats = stats;
         // Mesale ve kapilar (ince geometri: ayri cizilir)
-        sky::draw_special_blocks(&g.world, &gfx.textures.blocks, seen_from, &scene_light);
+        let now = get_time();
+        gfx.sight.begin(now);
+        let (s, frustum) = (&self.settings, crate::render::Frustum::from_matrix(chosen));
+        let (frustum, walls) = (s.frustum_culling.then_some(&frustum), s.occlusion_culling.then_some(&g.world));
+        let seen = |id: u64, lo: Vec3, hi: Vec3| gfx.sight.sees(id, (lo, hi), seen_from, frustum, walls, now);
+        sky::draw_special_blocks(&g.world, &gfx.textures.blocks, seen_from, &scene_light, &seen);
         if let Some(b) = self.bench.as_mut() {
             b.add(bench::S_DRAW, draw_started);
         }
@@ -453,7 +465,7 @@ impl App {
         // tamponuna (chunk'lardan sonra) cizilir.
         if view.draw_model && !g.health.dead {
             crate::character::set_light_tint(sky::tint_at(&g.world, &scene_light, g.player.pos + vec3(0.0, 1.2, 0.0)));
-            let hand = draw_character(g.player.render_pos(), &pose, &Look::local(), 1.0);
+            let hand = draw_character(own_place(g), &pose, &Look::local(), 1.0);
             if let Some(id) = f.held.filter(|_| !pose.hands_busy()) {
                 draw_held_item(hand, id, &gfx.textures.blocks);
             }
@@ -464,12 +476,15 @@ impl App {
         // Ag oyunculari: yumusak hareket + yurume animasyonu, kafa bakis yonune,
         // comelme / kol vurusu / eldeki esya agdan; kendi gorunumleriyle.
         // Olu oyuncu cizilmez.
-        for r in self.net.remotes.values_mut().filter(|r| r.visible()) {
+        for (id, r) in self.net.remotes.iter_mut().filter(|(_, r)| r.visible()) {
             r.avatar.set_climbing(crate::world::on_ladder(&g.world, r.avatar.pos));
             r.avatar.tick(f.dt, &|p| crate::world::floor_near(&g.world, p));
+            if !seen(sight_id(6, *id), r.avatar.pos - vec3(0.8, 0.0, 0.8), r.avatar.pos + vec3(0.8, 2.0, 0.8)) {
+                continue;
+            }
             crate::character::set_light_tint(sky::tint_at(&g.world, &scene_light, r.avatar.pos + vec3(0.0, 1.2, 0.0)));
             let pose = r.avatar.pose();
-            let hand = draw_character(r.avatar.pos, &pose, &r.look, 1.0);
+            let hand = draw_character(r.avatar.place(), &pose, &r.look, 1.0);
             if let Some(id) = r.avatar.held().filter(|_| !pose.hands_busy()) {
                 draw_held_item(hand, id, &gfx.textures.blocks);
             }
@@ -483,14 +498,14 @@ impl App {
         }
         // Hayvanlar (inek, koyun): tek model tamponu, uzaktakiler cizilmez
         let tint = |p: Vec3| sky::tint_at(&g.world, &scene_light, p);
-        draw_corpses(&g.world.corpses, seen_from, &tint);
+        draw_corpses(&g.world.corpses, seen_from, &tint, &seen);
         let mobs_started = Instant::now();
-        g.mobs.draw(seen_from, chosen, Vec3::ZERO, &tint);
+        g.mobs.draw(seen_from, chosen, Vec3::ZERO, &tint, &seen);
         if let Some(b) = self.bench.as_mut() {
             b.add(bench::S_MOB_DRAW, mobs_started);
         }
-        g.falling.draw(&gfx.textures.blocks, tint);
-        g.dropped.draw(&gfx.textures.blocks, seen_from, crate::clock::now() as f32, &tint);
+        g.falling.draw(&gfx.textures.blocks, tint, &seen);
+        g.dropped.draw(&gfx.textures.blocks, seen_from, crate::clock::now() as f32, &tint, &seen);
         sky::draw_clouds(camera_position, g.world.time_of_day, hours);
         crate::character::clear_light_tint();
         g.particles.draw();

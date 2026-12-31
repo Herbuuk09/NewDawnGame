@@ -25,6 +25,8 @@ pub struct Settings {
     /// LOD acikken gorus mesafesinin otesine eklenen dusuk detayli chunk sayisi
     pub lod_distance: i32,
     pub vsync: bool,
+    /// Dahili ekran karti (degilse harici; bkz. gpu.rs)
+    pub integrated_gpu: bool,
     pub fps_limit: u32,
     pub view_distance: i32,
     /// Hayvanlarin cizildigi / islendigi yaricap (chunk)
@@ -109,6 +111,7 @@ impl Settings {
             lod_enabled: true,
             lod_distance: 16,
             vsync: false,
+            integrated_gpu: false,
             fps_limit: 60,
             view_distance: 8,
             mob_radius: crate::mobs::DEFAULT_ACTIVE_RADIUS as i32,
@@ -184,6 +187,7 @@ impl Settings {
                             }
                         }
                         "vsync" => s.vsync = v == "1",
+                        "integrated_gpu" => s.integrated_gpu = v == "1",
                         "fps_limit" => {
                             if let Ok(n) = v.parse::<u32>() {
                                 s.fps_limit = if n == 0 {
@@ -380,6 +384,7 @@ impl Settings {
             s.display_mode = 2;
             s.resolution = (0, 0);
             s.vsync = false;
+            s.integrated_gpu = crate::gpu::inherited().unwrap_or(s.integrated_gpu);
         }
         s.fullscreen = s.display_mode != 2;
         // Olcum: her bilgisayarda/her calistirmada ayni kosullar
@@ -505,6 +510,7 @@ impl Settings {
             "global_illumination={}\nssgi={}\ncontact_shadows={}\nvolumetric_fog={}\natmospheric_scattering={}\nray_tracing={}\n",
             self.global_illumination as u8, self.ssgi as u8, self.contact_shadows as u8, self.volumetric_fog as u8, self.atmospheric_scattering as u8, self.ray_tracing as u8
         ));
+        text.push_str(&format!("integrated_gpu={}\n", self.integrated_gpu as u8));
         let _ = std::fs::write(Settings::path(), text);
     }
 }

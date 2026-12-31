@@ -7,23 +7,27 @@ use new_dawn::display::*; // DEFAULT_WINDOW, enable_precise_sleep, ...
 use new_dawn::saves::wait_for_background_save;
 use new_dawn::settings::Settings;
 use new_dawn::{theme, MAX_DRAW_INDICES, MAX_DRAW_VERTICES};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 /// Hibrit grafikli dizustulerde guclu ekran kartini iste (bkz. build.rs).
 /// Suruculer bu isimleri exe'nin disa acilan sembollerinde arar; deger 1 = "harici kart".
-/// Oyuncu isterse Windows > Ekran > Grafik ayarlarindan degistirebilir.
+/// Pencere acilirken okunur: `window_conf` oyuncunun secimini yazar.
 #[no_mangle]
 #[used]
-pub static NvOptimusEnablement: u32 = 1;
+pub static NvOptimusEnablement: AtomicU32 = AtomicU32::new(1);
 #[no_mangle]
 #[used]
-pub static AmdPowerXpressRequestHighPerformance: u32 = 1;
+pub static AmdPowerXpressRequestHighPerformance: AtomicU32 = AtomicU32::new(1);
 
 // ======================= PENCERE =======================
 fn window_conf() -> Conf {
     install_crash_logger();
     new_dawn::panel::before_window();
     let s = Settings::load();
+    for card in [&NvOptimusEnablement, &AmdPowerXpressRequestHighPerformance] {
+        card.store(!s.integrated_gpu as u32, Ordering::SeqCst);
+    }
     Conf {
         window_title: "New Dawn".to_owned(),
         icon: Some(theme::window_icon()),
@@ -70,4 +74,5 @@ async fn main() {
     app.settings.flush_save();
     // Yarim kalmis otomatik kayit varsa bitsin (dosyalar farkli anlardan kalmasin)
     wait_for_background_save();
+    new_dawn::gpu::wait_for_next();
 }

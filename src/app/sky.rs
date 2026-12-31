@@ -3,6 +3,7 @@
 use super::*;
 use crate::character::{block_cube_textures, clear_light_tint, set_light_tint, CubeBatch};
 use crate::render::{SceneLight, SkyLight};
+use crate::sight::{sight_id, Seen};
 use crate::world::light::{block_of, sky_of};
 use crate::world::{door_box, torch_flame, torch_matrix, TORCH_STICK};
 use std::f32::consts::TAU;
@@ -573,7 +574,7 @@ fn far_flame(distance: f32) -> (f32, f32) {
 }
 
 /// Mesaleler ve kapilar (kameraya yakin chunk'lardaki)
-pub fn draw_special_blocks(world: &World, textures: &HashMap<(u8, u8), Texture2D>, camera: Vec3, light: &SceneLight) {
+pub(crate) fn draw_special_blocks(world: &World, textures: &HashMap<(u8, u8), Texture2D>, camera: Vec3, light: &SceneLight, seen: Seen) {
     let (ccx, ccz) = ((camera.x / 16.0).floor() as i32, (camera.z / 16.0).floor() as i32);
     let mut batch = CubeBatch::new();
     let mut flames = CubeBatch::new();
@@ -586,6 +587,10 @@ pub fn draw_special_blocks(world: &World, textures: &HashMap<(u8, u8), Texture2D
             for &(x, y, z) in &chunk.specials {
                 let b = world.get(x, y, z);
                 let p = vec3(x as f32, y as f32, z as f32);
+                let id = sight_id(0, (x as u64) << 40 ^ (z as u64 & 0xFF_FFFF) << 16 ^ y as u64);
+                if !seen(id, p - vec3(0.6, 0.5, 0.6), p + 0.6) {
+                    continue;
+                }
                 if b == TORCH {
                     set_light_tint(tint_at(world, light, p));
                     let facing = world.facing_of(x, y, z);

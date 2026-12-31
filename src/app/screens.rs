@@ -422,7 +422,7 @@ impl App {
     }
 
     /// Cikmadan once: dunya logosu ve kayit (istemcide sadece oyuncu verisi)
-    fn save_on_exit(&mut self) {
+    fn save_on_exit(&mut self) -> bool {
         for (at, id, count) in self.game.falling.finish() {
             self.drop_felled(at, id, count);
         }
@@ -430,7 +430,28 @@ impl App {
         if let Some(texture) = self.gfx.scene_target.texture().filter(|_| !is_client) {
             let _ = save_thumbnail(&self.game.world_info.folder, texture);
         }
-        let _ = self.game.save_now(&self.settings.player_name, false);
+        self.game.save_now(&self.settings.player_name, false).is_ok()
+    }
+
+    /// Ayarlarda kart degistiyse oyunu obur kartla yeniden acar. `true`: bu
+    /// surec kapansin. Cok oyunculuda oturum bitene kadar bekler.
+    pub(super) fn switch_gpu(&mut self) -> bool {
+        let wanted = self.settings.integrated_gpu;
+        let settled = !matches!(self.state, State::Loading | State::TexEditor) && self.net.session.is_none();
+        if wanted == self.gpu_at_start || !settled || self.bench.is_some() || paths::launch_args().embedded {
+            return false;
+        }
+        let in_game = self.game.in_game;
+        let saved = !in_game || self.save_on_exit();
+        crate::saves::wait_for_background_save();
+        let world = in_game.then(|| self.game.world_info.folder.clone());
+        if saved && crate::gpu::reopen(wanted, world.as_deref()).is_ok() {
+            return true;
+        }
+        // Dunya kaydedilemedi ya da oyun acilamadi: bu kartla surer
+        self.settings.integrated_gpu = self.gpu_at_start;
+        self.settings.save();
+        false
     }
 
     /// Pencere kapatildi (X / Alt+F4; main'de prevent_quit acik): oyundaysa

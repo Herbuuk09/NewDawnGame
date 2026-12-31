@@ -94,9 +94,10 @@ impl SettingsScreen {
             48.0,
             tips::GRAPHICS_QUALITY,
         );
-        hover.track(mouse, right_x, right_y(3.0), panel_w, 48.0, tips::VSYNC);
-        // Kenar yumusatma ve mipmap: son satirda yan yana iki yarim dugme
+        // Yan yana iki yarim dugme: vsync ve ekran karti, kenar yumusatma ve mipmap
         let half_w = (panel_w - 8.0) / 2.0;
+        hover.track(mouse, right_x, right_y(3.0), half_w, 48.0, tips::VSYNC);
+        hover.track(mouse, right_x + half_w + 8.0, right_y(3.0), half_w, 48.0, &format!("{} Şu an: {}.", tips::GPU, crate::gpu::name().0));
         hover.track(mouse, right_x, right_y(5.0), half_w, 48.0, tips::ANTI_ALIASING);
         hover.track(mouse, right_x + half_w + 8.0, right_y(5.0), half_w, 48.0, tips::MIPMAP);
         hover.track(
@@ -320,12 +321,17 @@ impl SettingsScreen {
             &vsync_label,
             right_x,
             right_y(3.0),
-            panel_w,
+            half_w,
             48.0,
             mouse,
             clicked,
         ) {
             settings.vsync = !settings.vsync;
+            settings.request_save();
+        }
+        let gpu_label = format!("Kart: {}", if settings.integrated_gpu { "Dahili" } else { "Harici" });
+        if button(&gpu_label, right_x + half_w + 8.0, right_y(3.0), half_w, 48.0, mouse, clicked) {
+            settings.integrated_gpu = !settings.integrated_gpu;
             settings.request_save();
         }
 

@@ -85,6 +85,8 @@ pub struct Chunk {
     /// Son tam detay mesh'indeki isik (16 x 16 x yukseklik; bkz. light).
     /// Hayvan / oyuncu / esya cizimi kendi hucresinin isigini buradan alir.
     pub light: Vec<u8>,
+    /// Kurulu detayin belirmeye basladigi an (bkz. fade.rs)
+    pub born: f64,
     /// Ayri cizilen bloklar (mesale, kapi; son tam detay mesh'inden)
     pub specials: Vec<Cell>,
 }
@@ -98,6 +100,7 @@ impl Chunk {
             min_solid,
             light: Vec::new(),
             specials: Vec::new(),
+            born: 0.0,
             mesh: None,
             mesh_lod: NO_MESH,
             dirty: true,
@@ -114,6 +117,7 @@ impl Chunk {
             min_solid: -1,
             light: Vec::new(),
             specials: Vec::new(),
+            born: 0.0,
             mesh: None,
             mesh_lod: NO_MESH,
             dirty: true,
@@ -150,6 +154,10 @@ pub struct Region {
     /// Istenen detay seviyesi (1..MAX_LOD, uzakliga gore) ve kurulu mesh'inki
     pub lod: u8,
     pub built_lod: u8,
+    /// Kurulu detayin belirmeye basladigi an ve icindekilerin yerini almaya
+    /// basladigi an (etkin degilken sonsuz; bkz. fade.rs)
+    pub born: f64,
+    pub ready: f64,
 }
 
 impl Region {
@@ -200,6 +208,9 @@ pub struct World {
     /// Uzak arazi bolgeleri (bkz. REGION)
     pub regions: FastMap<RegionKey, Region>,
     region_uploads: Vec<RegionKey>,
+    /// Detay gecisleri: saat ve erimekte olan eski mesh'ler
+    pub fade: FadeClock,
+    pub ghosts: Vec<Ghost>,
     /// Oyuncunun kesfettigi yerler (M haritasi); dunyayla birlikte kaydedilir
     pub map: crate::map::ExploredMap,
     /// Blok yonleri, chunk'a gore: chunk -> (konum -> donme 1..3; 0 =
@@ -240,9 +251,9 @@ impl World {
         }
     }
 
-    /// Bolge uzak halkada ve mesh'i hazir mi
+    /// Bolge uzak halkada ve mesh'i tamamen belirmis mi
     fn region_ready(&self, rk: RegionKey) -> bool {
-        self.regions.get(&rk).is_some_and(|r| r.active && r.is_built())
+        self.regions.get(&rk).is_some_and(|r| r.active && r.is_built() && self.fade.done(r.ready))
     }
 
     /// Chunk'in yerini hazir bir uzak bolge mesh'i (kucuk ya da buyuk) aldi mi
@@ -264,12 +275,23 @@ impl World {
         if r.version != version {
             return; // bu arada icindeki bir chunk degisti; tekrar uretilecek
         }
-        r.mesh = (!geometry.is_empty()).then(|| GpuMesh::new(geometry));
+        let old = std::mem::replace(&mut r.mesh, (!geometry.is_empty()).then(|| GpuMesh::new(geometry)));
+        let old_y = std::mem::replace(&mut r.max_y, max_y);
+        let changed = r.built.is_none() || r.built_lod != lod;
+        if changed {
+            r.born = self.fade.begin();
+            if r.built.is_none() && r.active {
+                r.ready = r.born;
+            }
+        }
         r.built = Some(version);
         r.built_lod = lod;
-        r.max_y = max_y;
         r.tiles = tiles;
         self.region_uploads.push(rk);
+        if changed {
+            let size = region_span(rk) * 16;
+            self.leave_ghost(old, (rk.0 * size, rk.1 * size), size, old_y);
+        }
     }
 
     pub fn terrain(&self) -> Terrain {
@@ -295,6 +317,8 @@ impl World {
             uploads: Vec::new(),
             regions: FastMap::default(),
             region_uploads: Vec::new(),
+            fade: FadeClock::default(),
+            ghosts: Vec::new(),
             map: crate::map::ExploredMap::default(),
             facing: FastMap::default(),
             water: Default::default(),
@@ -571,11 +595,18 @@ impl World {
         let mut geometry = geometry;
         c.light = std::mem::take(&mut geometry.light);
         c.specials = std::mem::take(&mut geometry.specials);
-        c.mesh = (!geometry.is_empty()).then(|| GpuMesh::new(geometry));
+        let old = std::mem::replace(&mut c.mesh, (!geometry.is_empty()).then(|| GpuMesh::new(geometry)));
+        let (changed, max_y) = (c.mesh_lod != lod, c.max_y);
+        if changed {
+            c.born = self.fade.begin();
+        }
         c.mesh_lod = lod;
         c.dirty = false;
         c.mesh_pending = false;
         self.uploads.push((cx, cz));
+        if changed {
+            self.leave_ghost(old, (cx * 16, cz * 16), 16, max_y);
+        }
     }
 
     /// Yeni kurulan mesh'leri GPU'ya yukler (ana thread, cizimden once).

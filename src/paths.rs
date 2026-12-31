@@ -21,6 +21,8 @@ pub struct LaunchArgs {
     /// `--direct`: menuleri atla, en son oynanan dunyaya gir (yoksa yeni
     /// test dunyasi). NewDawn Engine'in Oyun sekmesi kullanir.
     pub direct: bool,
+    /// `--resume <klasor>`: dogrudan bu kayitli dunyaya gir (bkz. gpu.rs)
+    pub resume: Option<String>,
     /// `--embedded`: oyun NewDawn Engine'in icine gomulu (fare oyun alaninda tutulur)
     pub embedded: bool,
     /// `--panel <port>`: goruntu ve girdi yerel bir web sayfasinda (bkz. panel.rs)
@@ -191,6 +193,7 @@ pub fn launch_args() -> &'static LaunchArgs {
                 "--height" => height = it.next().and_then(|v| v.parse::<u32>().ok()),
                 "--fullscreen" => a.fullscreen = true,
                 "--direct" => a.direct = true,
+                "--resume" => a.resume = it.next(),
                 "--embedded" => a.embedded = true,
                 "--panel" => a.panel = it.next().and_then(|v| v.parse::<u16>().ok()),
                 "--ram" => a.ram_mb = it.next().and_then(|v| v.parse::<u32>().ok()),

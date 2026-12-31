@@ -21,10 +21,13 @@ mod terrain;
 mod trees;
 pub mod water;
 
-pub use cull::{chunk_face_hidden, Hidden, HorizonMap, TileBounds, SLACK};
-use cull::region_tiles;
+mod fade;
+pub use fade::fade_value;
+use fade::{FadeClock, Ghost};
+pub use cull::{chunk_face_hidden, REGION_TILES, Hidden, HorizonMap, TileBounds, SLACK};
+use cull::{region_tiles, sort_by_tile};
 pub use jobs::{prepare_area, AreaLoader};
-pub use mesh::{rot_for_front, PLANT_DIR, SPRIG_DIR};
+pub use mesh::{is_cube, rot_for_front, shows_behind, PLANT_DIR, SPRIG_DIR};
 #[cfg(test)]
 pub use mesh::facing_tex_dir;
 pub use physics::{block_box, door_box, ladder_mount, on_ladder, side_vec, torch_flame, torch_matrix, torch_mount, torch_support, torch_wall, TORCH_STICK};

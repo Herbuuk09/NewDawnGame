@@ -1,5 +1,6 @@
 // Yere dusen esyalar: fizik, toplama ve cizim.
 use super::{Inventory, Stack};
+use crate::sight::{sight_id, Seen};
 use crate::world::{cell_of, is_solid, solid_top, World};
 use macroquad::prelude::*;
 use std::collections::HashMap;
@@ -301,11 +302,14 @@ impl DroppedItems {
         picked_any
     }
 
-    pub fn draw(&self, textures: &HashMap<(u8, u8), Texture2D>, camera: Vec3, time: f32, tint: &dyn Fn(Vec3) -> Color) {
+    pub(crate) fn draw(&self, textures: &HashMap<(u8, u8), Texture2D>, camera: Vec3, time: f32, tint: &dyn Fn(Vec3) -> Color, seen: Seen) {
         // Butun esyalar tek biriktiricide: doku basina tek cizim (bkz. CubeBatch)
         let mut batch = crate::character::CubeBatch::new();
         let mut fire = crate::character::CubeBatch::new();
         for (i, item) in self.items.iter().enumerate() {
+            if !seen(sight_id(3, i as u64), item.pos - 0.3, item.pos + 0.4) {
+                continue;
+            }
             let tex = crate::character::block_cube_textures(textures, item.id);
             let bob = ((time * 2.5 + i as f32 * 0.7).sin() * 0.5 + 0.5) * 0.12;
             // Sudaki esyayi dalga oynatir

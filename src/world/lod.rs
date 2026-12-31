@@ -402,12 +402,13 @@ pub(super) fn build_region(job: &RegionJob) -> (PackedGeometry, (i32, Vec<TileBo
     emit_walls(walls, &mut builders);
     let origin = (job.rk.0 * span * 16, job.rk.1 * span * 16);
     emit_tops(&mut tops, size, origin, step, &mut builders, &mut water);
-    let geometry = pack_geometry(MeshOutput {
+    let mut geometry = pack_geometry(MeshOutput {
         light: Vec::new(),
         specials: Vec::new(),
         opaque: finish_builders(builders, false),
         water: water_mesh(water),
     });
+    sort_by_tile(&mut geometry, origin, (span * 16) as f32);
     let local = geometry.vertices.iter().map(|v| {
         let p = v.decode_pos(geometry.origin);
         [p[0] - origin.0 as f32, p[1], p[2] - origin.1 as f32]
@@ -497,6 +498,23 @@ mod tests {
         let (geom, (max_y, _)) = build_region(&job);
         assert!(!geom.is_empty());
         assert_eq!(geom.opaque.len(), 1, "bolge tek opak aralik olmali");
+        // Kareler butun dortgenleri birer kez kapsar, sirali ve bitisiktir
+        let mut end = 0;
+        for t in &geom.tiles {
+            assert!(t.tiles != 0 && t.start == end);
+            end += t.count;
+            for v in &geom.vertices[(t.start / 6 * 4) as usize..(end / 6 * 4) as usize] {
+                let p = v.decode_pos(geom.origin);
+                let near = (0..64).filter(|i| t.tiles >> i & 1 == 1).any(|i| {
+                    let (x, z) = (128.0 + (i % 8) as f32 * 16.0, (i / 8) as f32 * 16.0);
+                    p[0] > x - 3.1 && p[0] < x + 18.6 && p[2] > z - 3.1 && p[2] < z + 18.6
+                });
+                assert!(near, "dortgen karesinin disinda: {p:?}");
+            }
+        }
+        assert_eq!(end as usize, geom.vertices.len() / 4 * 6);
+        let wet: u32 = geom.tiles.iter().filter(|t| t.water).map(|t| t.count).sum();
+        assert_eq!(wet, geom.water.map_or(0, |w| w.count), "su araliklari ayri kalir");
         assert!(max_y >= CH - 1, "degistirilmis chunk'taki direk bolge mesh'inde olmali");
         // 500 blokluk duvar parcalara bolunur: hicbir UV bayttan tasmaz
         assert!(geom.vertices.iter().all(|v| v.tex()[0] > 0 && v.tex()[0] < 255 && v.tex()[1] > 0 && v.tex()[1] < 255));

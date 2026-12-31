@@ -122,6 +122,26 @@ fn both_feet_climb_steps_together() {
     }
 }
 
+/// Kenarda dururken iki ayak da bloga basar, hicbiri boslukta asili kalmaz
+#[test]
+fn standing_feet_stay_on_the_block() {
+    let dt = 1.0 / 60.0;
+    // Blok x < 0'da; ayaklar x'te ayrilir
+    for (x, yaw) in [(-0.02f32, FRAC_PI_2), (0.05, -FRAC_PI_2), (-0.1, 0.4), (-0.3, FRAC_PI_2)] {
+        let mut a = Animator::default();
+        for _ in 0..90 {
+            a.update(vec3(x, 0.0, 0.0), true, dt);
+            a.step_feet(yaw, true, dt, 0.0, &|p| (p.x < 0.0).then_some(0.0));
+        }
+        for f in a.feet {
+            assert!(f.at.x < -0.06 && f.swing.is_none() && f.y < 0.01, "{x}: {:?}", f.at);
+        }
+        let apart = a.feet[0].at.distance(a.feet[1].at);
+        assert!((apart - 2.0 * animator::FOOT_SIDE).abs() < 0.1, "bacaklar ust uste: {apart}");
+        assert!(x > -0.2 || a.lean().length() < 1e-3, "yer varken kaymaz");
+    }
+}
+
 /// Ziplarken bacaklar gidilen yone acilir ve havada hareket eder; inince adim surer
 #[test]
 fn jump_moves_limbs_toward_the_jump() {

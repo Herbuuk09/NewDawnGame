@@ -10,7 +10,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -33,6 +33,8 @@ static NEW_FRAME: Condvar = Condvar::new();
 static LOOK: Mutex<(f32, f32)> = Mutex::new((0.0, 0.0));
 /// Panelin son kare istegi (kimse bakmiyorsa ekran okunmaz)
 static WANTED: Mutex<Option<Instant>> = Mutex::new(None);
+/// Oyun baska surecte suruyor: port birakilir (bkz. `stop`)
+static STOPPED: AtomicBool = AtomicBool::new(false);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static PREVIOUS: AtomicIsize = AtomicIsize::new(0);
 
@@ -96,11 +98,23 @@ pub fn start() {
             }
         }
     }
-    match TcpListener::bind(("127.0.0.1", port)) {
+    // Kart degisiminde eski surec portu yeni birakiyor olabilir
+    let mut listener = TcpListener::bind(("127.0.0.1", port));
+    for _ in 0..if crate::gpu::inherited().is_some() { 100 } else { 0 } {
+        if listener.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        listener = TcpListener::bind(("127.0.0.1", port));
+    }
+    match listener {
         Ok(l) => {
             println!("New Dawn panel: http://localhost:{port}");
             std::thread::spawn(move || {
                 for s in l.incoming().flatten() {
+                    if STOPPED.load(Ordering::Relaxed) {
+                        return;
+                    }
                     std::thread::spawn(move || {
                         let _ = serve(s, port);
                     });
@@ -111,6 +125,15 @@ pub fn start() {
             eprintln!("Panel portu acilamadi ({port}): {e}");
             std::process::exit(1);
         }
+    }
+}
+
+/// Portu birakir: oyunun yeni sureci ayni sayfadan surer
+pub fn stop() {
+    STOPPED.store(true, Ordering::Relaxed);
+    if let Some(port) = crate::paths::launch_args().panel {
+        // Bekleyen `accept` bu baglantiyla uyanir
+        let _ = TcpStream::connect(("127.0.0.1", port));
     }
 }
 
@@ -177,7 +200,7 @@ fn serve(mut s: TcpStream, port: u16) -> std::io::Result<()> {
     let mut r = BufReader::new(s.try_clone()?);
     loop {
         let mut line = String::new();
-        if r.read_line(&mut line)? == 0 {
+        if r.read_line(&mut line)? == 0 || STOPPED.load(Ordering::Relaxed) {
             return Ok(());
         }
         let mut words = line.split_whitespace();

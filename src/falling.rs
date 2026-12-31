@@ -4,6 +4,7 @@
 use crate::blocks::{is_branch, AIR, LEAVES, STICK, WOOD};
 use crate::character::CubeBatch;
 use crate::particles::Particles;
+use crate::sight::{sight_id, Seen};
 use crate::world::{cell_of, is_solid, tree_parts, TreePart, World};
 use crate::Cell;
 use macroquad::prelude::*;
@@ -291,7 +292,7 @@ impl FallingTrees {
         self.items.drain(..).flat_map(loot).map(|(_, at, item, count)| (at, item, count)).collect()
     }
 
-    pub fn draw(&self, textures: &HashMap<(u8, u8), Texture2D>, tint: impl Fn(Vec3) -> Color) {
+    pub(crate) fn draw(&self, textures: &HashMap<(u8, u8), Texture2D>, tint: impl Fn(Vec3) -> Color, seen: Seen) {
         if self.items.is_empty() {
             return;
         }
@@ -300,8 +301,12 @@ impl FallingTrees {
         if let Some(m) = &cutout {
             gl_use_material(m);
         }
-        for t in &self.items {
+        for (i, t) in self.items.iter().enumerate() {
             let m = t.matrix();
+            let (foot, top) = (m.transform_point3(Vec3::ZERO), m.transform_point3(Vec3::Y * t.length));
+            if !seen(sight_id(4, i as u64), foot.min(top) - 3.0, foot.max(top) + 3.0) {
+                continue;
+            }
             crate::character::set_light_tint(tint(m.transform_point3(vec3(0.0, 4.0, 0.0))));
             let mut batch = CubeBatch::new();
             for p in &t.parts {

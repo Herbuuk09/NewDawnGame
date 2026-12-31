@@ -84,6 +84,62 @@ pub(super) fn region_tiles(tops: &[Option<(i32, u8)>], size: usize, blocks: f32,
     tiles
 }
 
+/// Bolgenin ayri cizilebilen en kucuk parcasi (indeks)
+const MIN_RANGE: u32 = 600;
+
+/// Karenin Z egrisindeki sirasi: yan yana kareler tamponda da yakin durur,
+/// gorunen parca az cizim cagrisina sigar
+fn z_order(tile: u32) -> u32 {
+    let n = REGION_TILES as u32;
+    let (x, z) = (tile % n, tile / n);
+    (0..3).map(|b| (x >> b & 1) << (2 * b) | (z >> b & 1) << (2 * b + 1)).sum()
+}
+
+/// Dortgenleri karelerine gore siralar: once tek karede kalanlar, sonra
+/// birkac kareye uzananlar (ilk karesiyle; hepsinin bitleri birlesir). Boylece
+/// bolgenin yalnizca gorunen kareleri cizilir.
+pub(super) fn sort_by_tile(g: &mut PackedGeometry, corner: (i32, i32), blocks: f32) {
+    let split = g.water.map_or(g.vertices.len(), |w| (w.start / 6 * 4) as usize);
+    let n = REGION_TILES as i32;
+    let at = |v: f32| ((v / blocks * n as f32).floor() as i32).clamp(0, n - 1);
+    let mut quads: Vec<(bool, bool, u32, u64, &[ChunkVertex])> = Vec::with_capacity(g.vertices.len() / 4);
+    for (i, q) in g.vertices.chunks_exact(4).enumerate() {
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for p in q.iter().map(|v| v.decode_pos(g.origin)) {
+            for (k, v) in [p[0] - corner.0 as f32 + 0.5, p[2] - corner.1 as f32 + 0.5].into_iter().enumerate() {
+                (lo[k], hi[k]) = (lo[k].min(v), hi[k].max(v));
+            }
+        }
+        // Tam sinirda biten dortgen komsu kareye sayilmaz
+        let end = |k: usize| at(hi[k] - 0.01).max(at(lo[k]));
+        let (x0, z0) = (at(lo[0]), at(lo[1]));
+        let mut tiles = 0u64;
+        for (x, z) in (z0..=end(1)).flat_map(|z| (x0..=end(0)).map(move |x| (x, z))) {
+            tiles |= 1 << (z * n + x);
+        }
+        quads.push((i * 4 >= split, tiles.count_ones() > 1, z_order(tiles.trailing_zeros()), tiles, q));
+    }
+    quads.sort_by_key(|q| (q.0, q.1, q.2));
+    let mut vertices = Vec::with_capacity(g.vertices.len());
+    let mut ranges: Vec<TileRange> = Vec::new();
+    let mut last = None;
+    for (water, wide, first, tiles, q) in quads {
+        // Kucuk parcalar komsusuyla birlesir: her karede gezilen liste kisa kalir
+        let key = Some((wide, first));
+        if ranges.last().is_none_or(|r| r.water != water || r.count >= MIN_RANGE && last != key) {
+            ranges.push(TileRange { tiles: 0, start: (vertices.len() / 4 * 6) as u32, count: 0, water });
+        }
+        last = key;
+        if let Some(r) = ranges.last_mut() {
+            r.tiles |= tiles;
+            r.count += 6;
+        }
+        vertices.extend_from_slice(q);
+    }
+    g.vertices = vertices;
+    g.tiles = ranges;
+}
+
 /// Esit kareli yukseklik izgarasi
 struct Grid {
     tile: i32,
@@ -120,7 +176,8 @@ impl Grid {
 #[derive(Default)]
 pub struct Hidden {
     pub chunks: FastSet<(i32, i32)>,
-    pub regions: FastSet<RegionKey>,
+    /// Bolgenin gizli kareleri (bit bit, REGION_TILES x REGION_TILES)
+    pub regions: FastMap<RegionKey, u64>,
 }
 
 /// Hesap icin dunyadan alinan yukseklikler: hesap arka planda yapilabilsin
@@ -260,13 +317,13 @@ impl HorizonMap {
             }
         }
         let is_hidden = |g: usize, x: i32, z: i32| hidden[g][self.grids[g].index(x, z)];
-        let all = |rk: &RegionKey| {
+        let tiles = |rk: &RegionKey| {
             let ((x, z), n) = (region_corner(*rk), REGION_TILES as i32);
-            (0..n * n).all(|i| is_hidden(rk.2 as usize, x + i % n, z + i / n))
+            (0..n * n).filter(|i| is_hidden(rk.2 as usize, x + i % n, z + i / n)).fold(0u64, |m, i| m | 1 << i)
         };
         Hidden {
             chunks: self.chunks.iter().filter(|c| is_hidden(0, c.0, c.1)).copied().collect(),
-            regions: self.regions.iter().filter(|rk| all(rk)).copied().collect(),
+            regions: self.regions.iter().map(|rk| (*rk, tiles(rk))).filter(|(_, t)| *t != 0).collect(),
         }
     }
 }

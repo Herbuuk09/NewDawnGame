@@ -748,6 +748,7 @@ impl App {
         let pc = cell_of(g.player.pos);
         f.chunk = (pc.0.div_euclid(16), pc.2.div_euclid(16));
         let started = Instant::now();
+        g.world.set_fade_time(crate::clock::now());
         g.chunk_worker.apply_results(&mut g.world);
         // Oyuncunun bulundugu ve gectigi yerler haritaya islenir
         // (olcumde sadece harita gorsel kontrolu istenirse)

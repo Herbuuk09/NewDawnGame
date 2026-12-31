@@ -5,6 +5,7 @@ use super::{models, Mob, MobKind, Mobs, DEATH_TIME, HURT_TIME};
 use crate::character::{shrink, CubeBatch, Ragdoll};
 use crate::world::World;
 use crate::render::Frustum;
+use crate::sight::{sight_id, Seen};
 use macroquad::prelude::*;
 use std::f32::consts::FRAC_PI_2;
 
@@ -51,16 +52,16 @@ impl Mobs {
     /// Kameraya varlik mesafesinden (active_radius, yatay) yakin ve gorus
     /// alanindaki canlilari ciz. `origin`: `view` matrisinin koku.
     /// `tint`: konumdaki isik rengi (bkz. app/sky.rs tint_at)
-    pub fn draw(&mut self, camera: Vec3, view: Mat4, origin: Vec3, tint: &dyn Fn(Vec3) -> Color) {
-        self.draw_seen(camera, self.active_radius, Frustum::from_matrix(view), origin, Some(tint));
+    pub(crate) fn draw(&mut self, camera: Vec3, view: Mat4, origin: Vec3, tint: &dyn Fn(Vec3) -> Color, seen: Seen) {
+        self.draw_seen(camera, self.active_radius, Frustum::from_matrix(view), origin, Some(tint), seen);
     }
 
     /// Golge haritasina: uzaktaki canlinin golgesi secilmez, cizilmez
     pub fn draw_shadows(&mut self, camera: Vec3, view: Mat4, origin: Vec3) {
-        self.draw_seen(camera, self.active_radius.min(SHADOW_RADIUS), Frustum::from_matrix(view), origin, None);
+        self.draw_seen(camera, self.active_radius.min(SHADOW_RADIUS), Frustum::from_matrix(view), origin, None, &|_, _, _| true);
     }
 
-    fn draw_seen(&mut self, camera: Vec3, radius: f32, frustum: Frustum, origin: Vec3, tint: Option<&dyn Fn(Vec3) -> Color>) {
+    fn draw_seen(&mut self, camera: Vec3, radius: f32, frustum: Frustum, origin: Vec3, tint: Option<&dyn Fn(Vec3) -> Color>, seen: Seen) {
         let mut batch = CubeBatch::new();
         for m in visible(&self.list, camera, radius) {
             let at = m.shown() - origin;
@@ -69,22 +70,25 @@ impl Mobs {
             if !frustum.aabb_visible(at - reach, at + reach + vec3(0.0, m.kind.height() + 0.4, 0.0)) {
                 continue;
             }
+            if !seen(sight_id(1, m.id), m.shown() - vec3(0.6, 0.0, 0.6), m.shown() + vec3(0.6, m.kind.height(), 0.6)) {
+                continue;
+            }
             if let Some(tint) = tint {
                 crate::character::set_light_tint(tint(m.pos + vec3(0.0, 0.6, 0.0)));
             }
             draw_mob(&mut batch, m, tint.is_some().then_some(camera));
         }
-        self.draw_bodies(&mut batch, camera, radius, &frustum, origin, tint);
+        self.draw_bodies(&mut batch, camera, radius, &frustum, origin, tint, seen);
         batch.flush();
     }
 
-    fn draw_bodies(&self, batch: &mut CubeBatch, camera: Vec3, radius: f32, frustum: &Frustum, origin: Vec3, tint: Option<&dyn Fn(Vec3) -> Color>) {
+    fn draw_bodies(&self, batch: &mut CubeBatch, camera: Vec3, radius: f32, frustum: &Frustum, origin: Vec3, tint: Option<&dyn Fn(Vec3) -> Color>, seen: Seen) {
         let reg = models::registry();
-        for b in &self.bodies {
+        for (i, b) in self.bodies.iter().enumerate() {
             let Some(def) = reg.get(b.model as usize) else { continue };
             let at = b.doll.ground_center();
             let reach = Vec3::splat(1.8);
-            if at.distance(camera) > radius || !frustum.aabb_visible(at - origin - reach, at - origin + reach) {
+            if at.distance(camera) > radius || !frustum.aabb_visible(at - origin - reach, at - origin + reach) || !seen(sight_id(2, i as u64), at - 0.6, at + 0.6) {
                 continue;
             }
             if let Some(tint) = tint {
