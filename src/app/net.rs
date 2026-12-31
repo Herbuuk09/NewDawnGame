@@ -298,10 +298,11 @@ impl App {
                 seed,
                 rivers,
                 tall_trees,
+                wild_grass,
                 spawn: remote_spawn,
                 pvp,
             } => {
-                let (loaded, loaded_spawn) = start_world(Terrain { seed, rivers, tall_trees });
+                let (loaded, loaded_spawn) = start_world(Terrain { seed, rivers, tall_trees, wild_grass });
                 self.game.world = loaded;
                 let mut spawn = vec3(remote_spawn[0], remote_spawn[1], remote_spawn[2]);
                 if spawn == Vec3::ZERO {

@@ -24,7 +24,7 @@ pub mod water;
 mod fade;
 pub use fade::fade_value;
 use fade::{FadeClock, Ghost};
-pub use cull::{chunk_face_hidden, REGION_TILES, Hidden, HorizonMap, TileBounds, SLACK};
+pub use cull::{chunk_face_hidden, ColumnCache, REGION_TILES, Hidden, HorizonMap, TileBounds};
 use cull::{region_tiles, sort_by_tile};
 pub use jobs::{prepare_area, AreaLoader};
 pub use mesh::{is_cube, rot_for_front, shows_behind, PLANT_DIR, SPRIG_DIR};

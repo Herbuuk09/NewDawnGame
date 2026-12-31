@@ -1,5 +1,5 @@
-//! Detay gecisi: yeni mesh benek benek belirirken yerini aldigi mesh kalan
-//! beneklerde cizilir. Iki desen birbirini tamamlar, arada delik kalmaz.
+//! Detay gecisi: once yeni mesh eskisinin ustunde seffaftan belirir, tamamlaninca
+//! eskisi eriyip gider. Her an biri opaktir: arada delik kalmaz.
 use super::{big_region_of, region_of, region_span, RegionKey, World};
 use crate::render::GpuMesh;
 
@@ -22,13 +22,12 @@ impl FadeClock {
         self.now
     }
 
-    /// Ilerleme 0..1, baslarken ve biterken yavas
+    /// Ilerleme 0..1
     pub fn progress(&self, born: f64) -> f32 {
         if self.secs <= 0.0 {
             return 1.0;
         }
-        let t = ((self.now - born) / self.secs).clamp(0.0, 1.0) as f32;
-        t * t * (3.0 - 2.0 * t)
+        ((self.now - born) / self.secs).clamp(0.0, 1.0) as f32
     }
 
     pub(super) fn done(&self, born: f64) -> bool {
@@ -44,6 +43,8 @@ pub struct Ghost {
     pub size: i32,
     pub max_y: i32,
     pub born: f64,
+    /// Suyu da erir mi (silinen bolgenin suyu, yerini alanla zaten ust ustedir)
+    pub water: bool,
 }
 
 impl World {
@@ -65,10 +66,10 @@ impl World {
         over
     }
 
-    pub(super) fn leave_ghost(&mut self, mesh: Option<GpuMesh>, corner: (i32, i32), size: i32, max_y: i32) {
+    pub(super) fn leave_ghost(&mut self, mesh: Option<GpuMesh>, corner: (i32, i32), size: i32, max_y: i32, water: bool) {
         if let Some(mesh) = mesh.filter(|_| self.fade.secs > 0.0) {
             let born = self.fade.begin();
-            self.ghosts.push(Ghost { mesh, corner, size, max_y, born });
+            self.ghosts.push(Ghost { mesh, corner, size, max_y, born, water });
         }
     }
 
@@ -76,7 +77,7 @@ impl World {
     pub(super) fn melt_region(&mut self, rk: RegionKey) {
         if let Some(r) = self.regions.remove(&rk) {
             let size = region_span(rk) * 16;
-            self.leave_ghost(r.mesh, (rk.0 * size, rk.1 * size), size, r.max_y);
+            self.leave_ghost(r.mesh, (rk.0 * size, rk.1 * size), size, r.max_y, false);
         }
     }
 
@@ -94,13 +95,14 @@ impl World {
     }
 }
 
-/// Cizimde kullanilan deger (`DrawItem::fade`): 0 tam, arti belirmekte, eksi
-/// erimekte. `taken`: yerini alanin ilerlemesi.
+/// Cizimde kullanilan saydamlik (`DrawItem::fade`; 0: opak). `shown`: kendi
+/// ilerlemesi (ilk yarida belirir), `taken`: yerini alaninki (ikinci yarida erir).
 pub fn fade_value(shown: f32, taken: f32) -> f32 {
-    if taken > 0.0 {
-        -taken
-    } else if shown < 1.0 {
-        shown.max(0.001)
+    let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
+    if taken > 0.5 {
+        (1.0 - smooth(taken * 2.0 - 1.0)).max(0.002)
+    } else if shown < 0.5 {
+        smooth(shown * 2.0).max(0.002)
     } else {
         0.0
     }
@@ -133,8 +135,9 @@ mod tests {
         w.set_fade_time(10.0 + FADE_SECS * 0.5);
         let t = w.fade.progress(w.chunks[&(0, 0)].born);
         assert!((t - 0.5).abs() < 1e-4 && !w.finish_fades());
-        assert_eq!(fade_value(t, 0.0), t);
-        assert_eq!(fade_value(1.0, t), -t);
+        assert_eq!((fade_value(0.25, 0.0), fade_value(1.0, 0.75)), (0.5, 0.5));
+        // Her an biri opak
+        assert!((0..=20).map(|i| i as f32 / 20.0).all(|t| fade_value(t, 0.0) == 0.0 || fade_value(1.0, t) == 0.0));
         w.set_fade_time(10.1 + FADE_SECS);
         assert!(w.finish_fades() && w.ghosts.is_empty());
         assert!(!w.finish_fades(), "bir kez haber verir");

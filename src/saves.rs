@@ -170,6 +170,9 @@ struct SaveMeta {
     /// Uzun agaclar (eski kayit: eski agaclariyla kalir)
     #[serde(default)]
     tall_trees: bool,
+    /// Cimendeki otlar; yazmayan eski kayitta tarihten bulunur (bkz. has_wild_grass)
+    #[serde(default)]
+    wild_grass: Option<bool>,
     spawn: [f32; 3],
     #[serde(default)]
     god_mode: bool,
@@ -717,6 +720,7 @@ fn build_meta(
         seed: world.seed,
         rivers: world.rivers,
         tall_trees: world.tall_trees,
+        wild_grass: Some(world.wild_grass),
         spawn: [spawn.x, spawn.y, spawn.z],
         god_mode: flags.god_mode,
         created: if info.created > 0 { info.created } else { now_secs() },
@@ -753,7 +757,7 @@ fn migrate_legacy(dir: &Path) -> Result<SaveMeta, String> {
     let file: LegacyFile = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     drop(bytes);
     let seed = file.seed;
-    let terrain = Terrain { seed, rivers: false, tall_trees: false };
+    let terrain = Terrain { seed, rivers: false, tall_trees: false, wild_grass: false };
 
     // Her chunk'i uretilen haliyle karsilastir; sadece farkli olanlar kalir.
     let threads = std::thread::available_parallelism()
@@ -792,6 +796,7 @@ fn migrate_legacy(dir: &Path) -> Result<SaveMeta, String> {
         seed,
         rivers: false,
         tall_trees: false,
+        wild_grass: Some(false),
         spawn: file.spawn,
         god_mode: file.god_mode,
         created: 0,
@@ -1089,6 +1094,15 @@ pub fn format_play_time(secs: u64) -> String {
     }
 }
 
+/// Dunya otlu surumde mi kuruldu. Otlar nehirlerden bir gun once geldi: nehirli
+/// dunya otludur, nehirsiz olan yalnizca o arada kurulduysa. Daha sonra eski bir
+/// surumle kurulan dunya da nehirsizdir, otsuz kalir.
+fn has_wild_grass(meta: &SaveMeta) -> bool {
+    const GRASS_CAME: u64 = 1_798_401_023;
+    const RIVERS_CAME: u64 = 1_798_452_623;
+    meta.wild_grass.unwrap_or(meta.rivers || (GRASS_CAME..RIVERS_CAME).contains(&meta.created))
+}
+
 /// Kayitli degisiklikleri iceren bos bir dunya dondurur; chunk'lar oyun
 /// sirasinda uretilirken bu degisiklikler uzerlerine uygulanir.
 /// `player_name`: bu adin oyuncu verisi yuklenir (bkz. player_key, claim_player).
@@ -1098,6 +1112,7 @@ pub fn load_world(summary: &SaveSummary, player_name: &str) -> Result<LoadedWorl
     let mut world = World::new(meta.seed);
     world.rivers = meta.rivers;
     world.tall_trees = meta.tall_trees;
+    world.wild_grass = has_wild_grass(&meta);
     let chunks_path = dir.join(CHUNKS_FILE);
     if let Ok(bytes) = std::fs::read(&chunks_path) {
         let (chunks, truncated) = decode_chunks_partial(&bytes)?;
@@ -1296,6 +1311,20 @@ mod tests {
         assert_eq!(got(&mut meta, "Ayse"), None, "yeni ad bos envanterle dogus noktasinda baslar");
         assert!(!dir.join(META_FILE).exists(), "sahipsiz veri yokken diske yazilmaz");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Otlardan once (ya da sonra ama eski bir surumle) kurulan dunya otsuz kalir
+    #[test]
+    fn worlds_from_before_the_grass_stay_bare() {
+        let grass = |fields: &str| {
+            let text = format!(r#"{{"format":2,"name":"A","seed":5,"spawn":[0.0,30.0,0.0]{fields}}}"#);
+            has_wild_grass(&serde_json::from_str(&text).unwrap())
+        };
+        assert!(!grass("") && !grass(r#","created":1795774994"#));
+        assert!(grass(r#","created":1798410000"#), "otlu, nehirsiz surum");
+        assert!(!grass(r#","created":1798573548"#), "sonradan eski surumle");
+        assert!(grass(r#","created":1798573548,"rivers":true"#));
+        assert!(!grass(r#","rivers":true,"wild_grass":false"#));
     }
 
     /// Eski (v2) kayit: tek oyuncu verisi ilk acan ada BIR KEZ gecer, can

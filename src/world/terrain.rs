@@ -54,12 +54,14 @@ pub struct Terrain {
     pub rivers: bool,
     /// Dalli ve koklu uzun agaclar (onlardan once kurulan dunyada kapali)
     pub tall_trees: bool,
+    /// Cimende yetisen otlar (onlardan once kurulan dunyada kapali)
+    pub wild_grass: bool,
 }
 
 /// Yeni dunya
 impl From<u32> for Terrain {
     fn from(seed: u32) -> Terrain {
-        Terrain { seed, rivers: true, tall_trees: true }
+        Terrain { seed, rivers: true, tall_trees: true, wild_grass: true }
     }
 }
 
@@ -253,7 +255,7 @@ pub fn gen_chunk_data(cx: i32, cz: i32, terrain: Terrain) -> ChunkData {
                 STONE
             };
             let (wx, wz) = (cx * 16 + x, cz * 16 + z);
-            if surface == GRASS {
+            if surface == GRASS && terrain.wild_grass {
                 meadow.push((x, h + 1, z));
             }
             for y in 0..=h {

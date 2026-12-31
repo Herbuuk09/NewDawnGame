@@ -379,17 +379,24 @@ impl Sim {
         for &(p, radius, force) in splashes {
             let c = (p + 0.5) * RIPPLE_CELLS as f32;
             let r = (radius * RIPPLE_CELLS as f32).clamp(1.0, 12.0);
-            let n = r.ceil() as i32;
+            // Itilen su cevresinde yukselir: toplam su degismez. Yoksa bir blokluk
+            // suda yuzey dumduz asagi inerdi, halka gorunmezdi.
+            let n = (r * 2.0).ceil() as i32;
             let (ix, iz) = (c.x.floor() as i32, c.y.floor() as i32);
+            let mut pushed: Vec<(usize, f32)> = Vec::new();
             for z in iz - n..=iz + n {
                 for x in ix - n..=ix + n {
                     let inside = (x - center.0).abs() < half - 2 && (z - center.1).abs() < half - 2;
                     let d = vec2(x as f32 + 0.5, z as f32 + 0.5).distance(c) / r;
-                    if d < 1.0 && inside && self.wet(x, z) {
-                        self.v[at(x, z)] -= force * (1.0 - d * d);
-                        self.calm = false;
+                    if d < 2.0 && inside && self.wet(x, z) {
+                        pushed.push((at(x, z), (1.0 - d * d).max(0.0)));
                     }
                 }
+            }
+            let mean = pushed.iter().map(|p| p.1).sum::<f32>() / pushed.len().max(1) as f32;
+            for (k, push) in pushed {
+                self.v[k] -= force * (push - mean);
+                self.calm = false;
             }
         }
         if self.calm {
@@ -725,6 +732,23 @@ mod tests {
             s.ripple_step(c, &[]);
         }
         assert!(s.calm);
+    }
+
+    /// Bir blokluk suda da yuzey dalgalanir, topluca alcalmaz
+    #[test]
+    fn splash_ripples_in_a_one_block_pond() {
+        let mut s = pool(|x, z| if (x, z) == (32, 16) { 1 } else { 0 }, 0);
+        let c = (32 * RIPPLE_CELLS, 16 * RIPPLE_CELLS);
+        s.ripple_step(c, &[(vec2(32.0, 16.0), 0.4, 0.07)]);
+        let cells: Vec<usize> = (0..16).map(|i| at(c.0 + i % 4, c.1 + i / 4)).collect();
+        let (mut bend, mut sink) = (0.0f32, 0.0f32);
+        for _ in 0..30 {
+            s.ripple_step(c, &[]);
+            let h = || cells.iter().map(|&k| s.h[k]);
+            bend = bend.max(h().fold(f32::MIN, f32::max) - h().fold(f32::MAX, f32::min));
+            sink = sink.max((h().sum::<f32>() / 16.0).abs());
+        }
+        assert!(bend > 0.02 && sink < 0.005, "egim {bend}, alcalma {sink}");
     }
 
     #[test]

@@ -76,7 +76,7 @@ impl ClientState {
 
     pub(super) fn handle_message(&mut self, msg: Msg, events: &mut Vec<NetEvent>) {
         match msg {
-            Msg::Welcome { seed, rivers, tall_trees, spawn, pvp } => events.push(NetEvent::World { seed, rivers, tall_trees, spawn, pvp }),
+            Msg::Welcome { seed, rivers, tall_trees, wild_grass, spawn, pvp } => events.push(NetEvent::World { seed, rivers, tall_trees, wild_grass, spawn, pvp }),
             // Host'tan gelen bilinmeyen bloklar atilmaz, TAS olur (atilsa
             // host'un degisiklikleri bu oyuncuda kaybolur, dunyalar ayrisirdi).
             Msg::Edits(list) => {

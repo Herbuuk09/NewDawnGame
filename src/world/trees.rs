@@ -339,6 +339,8 @@ mod tests {
             let (cx, cz) = (i % 12 - 6, i / 12 - 6);
             let blocks = gen_chunk_data(cx, cz, terrain).blocks;
             let before = gen_chunk_data(cx, cz, old).blocks;
+            let bare = gen_chunk_data(cx, cz, Terrain { wild_grass: false, ..terrain }).blocks;
+            assert!(blocks.iter().zip(&bare).all(|(&a, &b)| a == b || crate::blocks::is_plant(a) && b == AIR), "otsuz dunyada yalnizca ot eksik");
             assert!(before.iter().all(|&b| crate::blocks::branch_dir(b).is_none()));
             for z in 0..16 {
                 for x in 0..16 {

@@ -180,9 +180,124 @@ pub struct Hidden {
     pub regions: FastMap<RegionKey, u64>,
 }
 
+/// Goze yakin arazi sutun sutun: isinlar bunun uzerinde yurutulur. Kareler
+/// (16 blok) en alcak sutunu kadar engeldir; bir sirtin hemen dibinde duran
+/// oyuncuda o sirt kaybolurdu.
+struct Columns {
+    /// Kose sutunun yeri ve kenar (sutun)
+    corner: (i32, i32),
+    size: i32,
+    heights: Vec<i16>,
+}
+
+/// Isinlar bu kadar chunk (yaricap) gider
+const RAY_CHUNKS: i32 = 6;
+/// Isin sonuclari bu aralikla (blok) saklanir: kare yalnizca onundeki yerle gizlenir
+const RAY_STEP: f32 = 16.0;
+const RAY_STEPS: usize = (RAY_CHUNKS * 16) as usize / RAY_STEP as usize;
+/// Bir seferde en cok bu kadar chunk'in sutunlari okunur (ana is parcacigi)
+const READ_PER_CALL: usize = 24;
+
+/// Chunk'larin sutun yukseklikleri (0'dan itibaren kesintisiz kati), surumleriyle
+#[derive(Default)]
+pub struct ColumnCache(FastMap<(i32, i32), (u32, std::sync::Arc<Vec<i16>>)>);
+
+impl ColumnCache {
+    fn refresh(&mut self, world: &World, center: (i32, i32)) {
+        let near = |k: &(i32, i32)| (k.0 - center.0).abs().max((k.1 - center.1).abs()) <= RAY_CHUNKS;
+        let drawn = |k: &(i32, i32)| world.chunks.get(k).filter(|c| c.is_full() && c.mesh_lod == 0);
+        self.0.retain(|k, v| near(k) && drawn(k).is_some_and(|c| c.version == v.0));
+        let mut left = READ_PER_CALL;
+        let ring = |r: i32| (-r..=r).flat_map(move |z| (-r..=r).map(move |x| (x, z))).filter(move |(x, z)| x.abs().max(z.abs()) == r);
+        for (dx, dz) in (0..=RAY_CHUNKS).flat_map(ring) {
+            let k = (center.0 + dx, center.1 + dz);
+            if left == 0 {
+                break;
+            }
+            if let Some(c) = drawn(&k).filter(|_| !self.0.contains_key(&k)) {
+                left -= 1;
+                let height = |i: i32| (0..chunk_height(&c.blocks)).take_while(|&y| is_solid(c.blocks[idx(i % 16, y, i / 16)])).last().map_or(UNKNOWN, |y| y as i16);
+                self.0.insert(k, (c.version, std::sync::Arc::new((0..256).map(height).collect())));
+            }
+        }
+    }
+}
+
+impl Columns {
+    fn new(near: &[((i32, i32), std::sync::Arc<Vec<i16>>)], center: (i32, i32)) -> Columns {
+        let size = (RAY_CHUNKS * 2 + 1) * 16;
+        let corner = ((center.0 - RAY_CHUNKS) * 16, (center.1 - RAY_CHUNKS) * 16);
+        let mut heights = vec![UNKNOWN; (size * size) as usize];
+        for ((cx, cz), h) in near {
+            for z in 0..16 {
+                let at = ((cz * 16 - corner.1 + z) * size + cx * 16 - corner.0) as usize;
+                let row = z as usize * 16;
+                heights[at..at + 16].copy_from_slice(&h[row..row + 16]);
+            }
+        }
+        Columns { corner, size, heights }
+    }
+
+    /// Her sutun, `n` blok cevresinin en alcagi olur: goz o kadar yana
+    /// oynasa da isin yine engele carpar
+    fn shrink(&mut self, n: i32) {
+        let size = self.size as usize;
+        for stride in [1, size] {
+            for _ in 0..n {
+                let old = self.heights.clone();
+                for i in stride..old.len() - stride {
+                    self.heights[i] = old[i - stride].min(old[i]).min(old[i + stride]);
+                }
+            }
+        }
+    }
+
+    /// Gozden `angle` yonune isin: her RAY_STEP sonunda, altindaki her seyin
+    /// kesin olarak araziye carptigi egim
+    fn ray(&self, eye: Vec3, slack: f32, angle: f32) -> [f32; RAY_STEPS] {
+        let mut out = [f32::NEG_INFINITY; RAY_STEPS];
+        let (dz, dx) = angle.sin_cos();
+        // Sutunlar tam sayida ortali
+        let (px, pz) = (eye.x + 0.5 - self.corner.0 as f32, eye.z + 0.5 - self.corner.1 as f32);
+        let (mut x, mut z) = (px.floor() as i32, pz.floor() as i32);
+        let (sx, sz) = (if dx < 0.0 { -1 } else { 1 }, if dz < 0.0 { -1 } else { 1 });
+        let (tx, tz) = (1.0 / dx.abs().max(1e-6), 1.0 / dz.abs().max(1e-6));
+        let edge = |p: f32, s: i32| if s > 0 { p.floor() + 1.0 - p } else { p - p.floor() };
+        let (mut nx, mut nz) = (edge(px, sx) * tx, edge(pz, sz) * tz);
+        let (mut from, mut best) = (0.0f32, f32::NEG_INFINITY);
+        let mut step = 0;
+        while step < RAY_STEPS {
+            let to = nx.min(nz);
+            // Bu adimin sonunu gecen sutun bir sonraki adima sayilir
+            while step < RAY_STEPS && to > (step + 1) as f32 * RAY_STEP {
+                out[step] = best;
+                step += 1;
+            }
+            if x < 0 || z < 0 || x >= self.size || z >= self.size {
+                out[step.min(RAY_STEPS - 1)..].fill(best);
+                break;
+            }
+            let top = self.heights[(z * self.size + x) as usize];
+            if top != UNKNOWN && from > slack {
+                let rise = top as f32 + 0.5 - eye.y - slack;
+                best = best.max(rise / if rise >= 0.0 { from + slack } else { to - slack });
+            }
+            from = to;
+            if nx < nz {
+                (x, nx) = (x + sx, nx + tx);
+            } else {
+                (z, nz) = (z + sz, nz + tz);
+            }
+        }
+        out
+    }
+}
+
 /// Hesap icin dunyadan alinan yukseklikler: hesap arka planda yapilabilsin
 pub struct HorizonMap {
     grids: [Grid; 2],
+    center: (i32, i32),
+    near: Vec<((i32, i32), std::sync::Arc<Vec<i16>>)>,
     chunks: Vec<(i32, i32)>,
     regions: Vec<RegionKey>,
 }
@@ -194,7 +309,8 @@ fn region_corner(rk: RegionKey) -> (i32, i32) {
 
 impl HorizonMap {
     /// Su an cizilebilen chunk ve bolgeler
-    pub fn new(world: &World, pcx: i32, pcz: i32, radius: i32) -> HorizonMap {
+    pub fn new(world: &World, pcx: i32, pcz: i32, radius: i32, columns: &mut ColumnCache) -> HorizonMap {
+        columns.refresh(world, (pcx, pcz));
         let near = |&(cx, cz): &(i32, i32)| (cx - pcx).pow(2) + (cz - pcz).pow(2) <= radius * radius;
         let chunks: Vec<_> = world.chunks.iter().filter(|(k, c)| c.has_mesh() && near(k) && !world.region_covers(k.0, k.1)).map(|(k, _)| *k).collect();
         let regions: Vec<_> = world.regions.iter().filter(|(k, r)| r.mesh.is_some() && r.tiles.len() == REGION_TILES * REGION_TILES && !world.region_replaced(**k)).map(|(k, _)| *k).collect();
@@ -212,7 +328,7 @@ impl HorizonMap {
             }
             Grid::new(TILE_BLOCKS[level as usize], lo, hi)
         });
-        let mut map = HorizonMap { grids, chunks, regions };
+        let mut map = HorizonMap { grids, center: (pcx, pcz), near: columns.0.iter().map(|(k, v)| (*k, v.1.clone())).collect(), chunks, regions };
         for &(cx, cz) in &map.chunks {
             let c = &world.chunks[&(cx, cz)];
             let low = if c.min_solid >= 0 { c.min_solid as i16 } else { UNKNOWN };
@@ -238,13 +354,16 @@ impl HorizonMap {
     /// gorunur bir yer yanlislikla gizlenmez. Agaclar engel sayilmaz (yapraklarin
     /// arasi gorunur).
     ///
-    /// Sonuc, goz `SLACK` bloktan az oynadigi surece gecerlidir.
-    pub fn hidden(&self, eye: Vec3) -> Hidden {
+    /// Yakin arazide ayrica her dilimin iki kenarina birer isin yurutulur
+    /// (bkz. `Columns`): oyuncunun onundeki tek sirt da engeldir.
+    ///
+    /// Sonuc, goz `slack` bloktan az oynadigi surece gecerlidir.
+    pub fn hidden(&self, eye: Vec3, slack: f32) -> Hidden {
         const BINS: i64 = 4096;
         let bins_f = BINS as f32;
         let bin = |b: i64| b.rem_euclid(BINS) as usize;
         // Yukaridan bakan daha cok yer gorur: goz pay kadar yuksek sayilir
-        let ey = eye.y + SLACK;
+        let ey = eye.y + slack;
         // (uzaklik, izgara, x, z, kenar) ve egim
         let mut occluders: Vec<(f32, [f32; 4], f32)> = Vec::new();
         let mut tiles: Vec<(f32, usize, usize, [f32; 4], f32)> = Vec::new();
@@ -261,7 +380,7 @@ impl HorizonMap {
                     let vis = [x0 - 2.5, x1 + 2.5, z0 - 2.5, z1 + 2.5];
                     let (near, far) = rect_distances(eye.x, eye.z, vis[0], vis[1], vis[2], vis[3]);
                     let rise = b.high as f32 + 0.5 - ey;
-                    let slope = rise / if rise >= 0.0 { (near - SLACK).max(0.001) } else { far + SLACK };
+                    let slope = rise / if rise >= 0.0 { (near - slack).max(0.001) } else { far + slack };
                     tiles.push((near, gi, i, vis, slope));
                     // Tek kare ve komsulariyla 2 x 2: iki karenin birlesme
                     // cizgisine denk gelen dilimler de kapansin
@@ -278,9 +397,9 @@ impl HorizonMap {
                         }
                         let rect = g.rect(x, z, n);
                         let (near, far) = rect_distances(eye.x, eye.z, rect[0], rect[1], rect[2], rect[3]);
-                        if near > SLACK + 1.0 {
+                        if near > slack + 1.0 {
                             let rise = low as f32 + 0.5 - ey;
-                            occluders.push((far, rect, rise / if rise >= 0.0 { far + SLACK } else { near - SLACK }));
+                            occluders.push((far, rect, rise / if rise >= 0.0 { far + slack } else { near - slack }));
                         }
                     }
                 }
@@ -290,11 +409,26 @@ impl HorizonMap {
         tiles.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
 
         let mut horizon = vec![f32::NEG_INFINITY; BINS as usize];
+        // Dilimin iki kenarindaki isinlardan alcak olani dilimin ufkudur
+        let rays: Vec<_> = if slack <= RAY_SLACK {
+            let mut columns = Columns::new(&self.near, self.center);
+            columns.shrink(slack.ceil() as i32);
+            (0..BINS).map(|b| columns.ray(eye, slack, b as f32 * std::f32::consts::TAU / bins_f)).collect()
+        } else {
+            Vec::new()
+        };
+        let mut passed = 0;
         // Ufkun en alcak yeri: bunun altindaki engelin hicbir etkisi olmaz
         let mut floor = f32::NEG_INFINITY;
         let mut next = 0;
         let mut hidden = [vec![false; self.grids[0].cells.len()], vec![false; self.grids[1].cells.len()]];
         for (near, gi, i, vis, top) in tiles {
+            while passed < RAY_STEPS && !rays.is_empty() && (passed + 1) as f32 * RAY_STEP <= near {
+                for (b, slot) in horizon.iter_mut().enumerate() {
+                    *slot = slot.max(rays[b][passed].min(rays[(b + 1) % rays.len()][passed]) - 1e-3);
+                }
+                passed += 1;
+            }
             // Sadece bu kareden KESIN daha yakin olan engelleri ufka ekle
             while next < occluders.len() && occluders[next].0 <= near {
                 let (_, r, slope) = occluders[next];
@@ -328,8 +462,8 @@ impl HorizonMap {
     }
 }
 
-/// Goz bu kadar (blok) oynayana kadar ayni sonuc kullanilabilir
-pub const SLACK: f32 = 2.0;
+/// Goz bundan cok oynayacaksa (hizli ucus) isin yurutulmez
+const RAY_SLACK: f32 = 2.0;
 
 #[cfg(test)]
 mod tests {
@@ -347,7 +481,7 @@ mod tests {
                 world.chunks.insert((cx, cz), c);
             }
         }
-        let hidden = HorizonMap::new(&world, 0, 0, 6).hidden(vec3(8.0, 22.6, 8.0)).chunks;
+        let hidden = HorizonMap::new(&world, 0, 0, 6, &mut Default::default()).hidden(vec3(8.0, 22.6, 8.0), 2.0).chunks;
         assert!(hidden.is_empty());
     }
 
@@ -365,7 +499,7 @@ mod tests {
                 world.chunks.insert((cx, cz), c);
             }
         }
-        let hidden = HorizonMap::new(&world, 0, 0, 8).hidden(vec3(8.0, 7.0, 8.0)).chunks;
+        let hidden = HorizonMap::new(&world, 0, 0, 8, &mut Default::default()).hidden(vec3(8.0, 7.0, 8.0), 2.0).chunks;
         assert!(hidden.contains(&(6, 0)));
         assert!(!hidden.contains(&(2, 0)));
     }
@@ -378,31 +512,40 @@ mod tests {
         let r = 14;
         let mut world = World::new(7);
         let mut height = FastMap::default();
+        let mut columns: FastMap<(i32, i32), _> = FastMap::default();
         for cz in -r..=r {
             for cx in -r..=r {
                 let mut c = Chunk::new_far();
                 let mut lo = CH;
+                let mut tops = vec![0i16; 256];
                 let mut hi = 0;
                 for i in 0..256 {
                     let (x, z) = (cx * 16 + i % 16, cz * 16 + i / 16);
                     let h = terrain_height(x, z, terrain);
                     height.insert((x, z), h);
+                    tops[i as usize] = h as i16;
                     (lo, hi) = (lo.min(h), hi.max(h));
                 }
                 (c.max_y, c.min_solid, c.mesh_lod) = (hi, lo, 1);
                 world.chunks.insert((cx, cz), c);
+                columns.insert((cx, cz), std::sync::Arc::new(tops));
             }
         }
-        let mut total = 0;
-        for (ex, ez, up) in [(8, 8, 2.1), (-40, 30, 2.1), (60, -50, 2.1), (8, 8, 30.0), (60, -50, 170.0)] {
+        let (mut coarse, mut fine) = (0, 0);
+        for (ex, ez, up, slack) in [(8, 8, 2.1, 1.5), (-40, 30, 2.1, 0.3), (60, -50, 2.1, 0.8), (8, 8, 30.0, 0.3), (60, -50, 170.0, 2.0), (-90, 70, 1.6, 0.3)] {
             let eye = vec3(ex as f32, height[&(ex, ez)] as f32 + up, ez as f32);
-            let hidden = HorizonMap::new(&world, 0, 0, r).hidden(eye).chunks;
-            total += hidden.len();
+            let mut map = HorizonMap::new(&world, 0, 0, r, &mut Default::default());
+            coarse += map.hidden(eye, slack).chunks.len();
+            map.center = (ex.div_euclid(16), ez.div_euclid(16));
+            let near = |k: &(i32, i32)| (k.0 - map.center.0).abs().max((k.1 - map.center.1).abs()) <= RAY_CHUNKS;
+            map.near = columns.iter().filter(|(k, _)| near(k)).map(|(k, h)| (*k, h.clone())).collect();
+            let hidden = map.hidden(eye, slack).chunks;
+            fine += hidden.len();
             for &(cx, cz) in &hidden {
                 for i in (0..256).step_by(5) {
                     let (x, z) = (cx * 16 + i % 16, cz * 16 + i / 16);
                     let to = vec3(x as f32, height[&(x, z)] as f32 + 0.5, z as f32);
-                    for from in [eye, eye + Vec3::Y * 1.5, eye + vec3(1.0, 0.0, -1.0)] {
+                    for from in [eye, eye + Vec3::Y * (slack * 0.9), eye + vec3(0.6, 0.0, -0.6) * slack] {
                         let steps = (from.distance(to) * 4.0) as i32;
                         let blocked = (1..steps - 4).any(|s| {
                             let p = from.lerp(to, s as f32 / steps as f32);
@@ -413,7 +556,7 @@ mod tests {
                 }
             }
         }
-        assert!(total > 0, "bu arazide gizlenen yer olmali");
+        assert!(coarse > 0 && fine > coarse, "isinlar daha cok yer gizlemeli: {coarse} -> {fine}");
     }
 
     #[test]

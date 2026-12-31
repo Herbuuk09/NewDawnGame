@@ -1,10 +1,11 @@
 //! 3B dunya sahnesinin cizimi: gorunen chunk'larin secilmesi (culling),
 //! siralanmasi ve GPU'da cizilmesi.
 use super::render::{BlockAtlas, ChunkPass, ChunkRenderer, DrawItem, Frustum, GpuMesh, ShadowFrame};
-use super::world::{fade_value, chunk_face_hidden, region_span, Hidden, HorizonMap, World, REGION_TILES, SPRIG_DIR, SLACK};
+use super::world::{fade_value, chunk_face_hidden, region_span, ColumnCache, Hidden, HorizonMap, World, REGION_TILES, SPRIG_DIR};
 use macroquad::miniquad;
 use macroquad::prelude::*;
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
 
 /// F3 ekraninda gosterilen cizim istatistikleri
 #[derive(Default, Clone, Copy)]
@@ -35,8 +36,16 @@ const SPRIG_DISTANCE: f32 = 64.0;
 /// belirgin hareket edince ya da yarim saniyede bir, arka planda hesaplanir.
 pub struct OcclusionCache {
     pub hidden: Hidden,
+    /// Son hesabin gozu ve payi (blok)
     eye: Vec3,
+    slack: f32,
     timer: f32,
+    /// Gozun onceki karedeki yeri ve yumusatilmis hizi (blok / sn)
+    last: Vec3,
+    speed: f32,
+    /// Dunyanin yukseklikleri ve ne kadar once alindigi (sn)
+    map: Option<(Arc<HorizonMap>, f32)>,
+    columns: ColumnCache,
     pending: Option<Receiver<Hidden>>,
 }
 
@@ -45,7 +54,12 @@ impl OcclusionCache {
         OcclusionCache {
             hidden: Hidden::default(),
             eye: Vec3::ZERO,
+            slack: 0.0,
             timer: 0.0,
+            last: Vec3::ZERO,
+            speed: 0.0,
+            map: None,
+            columns: ColumnCache::default(),
             pending: None,
         }
     }
@@ -53,6 +67,8 @@ impl OcclusionCache {
     pub fn clear(&mut self) {
         self.hidden = Hidden::default();
         self.pending = None;
+        self.map = None;
+        self.columns = ColumnCache::default();
         self.timer = f32::MAX; // sonraki karede hemen hesaplansin
     }
 
@@ -75,22 +91,39 @@ impl OcclusionCache {
             self.pending = None;
         }
         let moved = eye.distance(self.eye);
-        if moved > SLACK * 4.0 {
+        if moved > RESET {
             // Isinlanma ya da cok hizli ucus: eski sonuc artik gecersiz
             self.hidden = Hidden::default();
             self.pending = None;
         }
+        // Pay hiza gore: dururken dar (yakindaki sirt da engel olur), kosarken genis
+        let now = eye.distance(self.last) / dt.max(1e-3);
+        self.last = eye;
+        self.speed = if now > self.speed { now.min(100.0) } else { self.speed + (now - self.speed) * (dt * 6.0).min(1.0) };
+        if let Some((_, age)) = self.map.as_mut() {
+            *age += dt;
+        }
         // Sonuc gelene kadar da pay asilmasin diye erken baslar
-        if self.pending.is_none() && (self.timer > 0.5 || moved > SLACK * 0.5) {
-            let map = HorizonMap::new(world, center.0, center.1, radius);
-            let (tx, rx) = channel();
-            std::thread::spawn(move || tx.send(map.hidden(eye)));
+        if self.pending.is_none() && (self.timer > 0.5 || moved > self.slack * 0.4) {
+            // Arazi goz kadar sik degismez: yukseklikler saniyede birkac kez alinir
+            if self.map.as_ref().is_none_or(|(_, age)| *age > 0.25) {
+                self.map = Some((Arc::new(HorizonMap::new(world, center.0, center.1, radius, &mut self.columns)), 0.0));
+            }
+            let Some(map) = self.map.as_ref().map(|m| m.0.clone()) else {
+                return;
+            };
+            self.slack = (0.3 + self.speed * 0.12).min(4.0);
+            let (slack, (tx, rx)) = (self.slack, channel());
+            std::thread::spawn(move || tx.send(map.hidden(eye, slack)));
             self.pending = Some(rx);
             self.eye = eye;
             self.timer = 0.0;
         }
     }
 }
+
+/// Goz bundan cok ziplarsa (blok; isinlanma) eski sonuc hemen atilir
+const RESET: f32 = 8.0;
 
 /// Gorunen iki kare arasindaki gizli parca bu kadar indeksten kisaysa o da
 /// cizilir: ayri bir cizim cagrisi o ucgenlerden pahalidir
@@ -128,8 +161,8 @@ pub fn draw_chunks<'a>(
     let cam_x = camera.x - 8.0;
     let cam_z = camera.z - 8.0;
 
-    // (kameraya uzaklik^2, chunk konumu, en yuksek nokta, mesh, bolgenin gorunen kareleri, detay gecisi)
-    let mut visible: Vec<(f32, (i32, i32), i32, &GpuMesh, u64, f32)> = Vec::with_capacity(world.chunks.len() / 2);
+    // (kameraya uzaklik^2, chunk konumu, en yuksek nokta, mesh, bolgenin gorunen kareleri, detay gecisi, suyu cizilir mi)
+    let mut visible: Vec<(f32, (i32, i32), i32, &GpuMesh, u64, f32, bool)> = Vec::with_capacity(world.chunks.len() / 2);
     for (&(cx, cz), c) in world.chunks.iter() {
         let Some(mesh) = c.mesh.as_ref() else {
             continue;
@@ -167,7 +200,7 @@ pub fn draw_chunks<'a>(
         stats.lod_counts[(c.mesh_lod as usize).min(3)] += 1;
         let ddx = cx as f32 * 16.0 - cam_x;
         let ddz = cz as f32 * 16.0 - cam_z;
-        visible.push((ddx * ddx + ddz * ddz, (cx, cz), c.max_y, mesh, 0, fade_value(world.fade.progress(c.born), taken)));
+        visible.push((ddx * ddx + ddz * ddz, (cx, cz), c.max_y, mesh, 0, fade_value(world.fade.progress(c.born), taken), true));
     }
     // Uzak arazi bolgeleri: aktif olanlar ve oyuncu yaklastiginda chunk'lari
     // hazirlanana kadar pasif olanlar. Yerini hazir buyuk bolgesi alan kucuk
@@ -208,7 +241,7 @@ pub fn draw_chunks<'a>(
         let ddx = x0 + size * 0.5 - camera.x;
         let ddz = z0 + size * 0.5 - camera.z;
         // Bolge mesh'inin yonu karisiktir (255): yon culling'i uygulanmaz
-        visible.push((ddx * ddx + ddz * ddz, (rx, rz), r.max_y, mesh, tiles, fade_value(world.fade.progress(r.born), taken)));
+        visible.push((ddx * ddx + ddz * ddz, (rx, rz), r.max_y, mesh, tiles, fade_value(world.fade.progress(r.born), taken), true));
     }
     // Yerini yenisi alan, erimekte olan mesh'ler
     for g in &world.ghosts {
@@ -219,16 +252,16 @@ pub fn draw_chunks<'a>(
         }
         let d = vec2(x0 + size * 0.5 - camera.x, z0 + size * 0.5 - camera.z);
         let at = (g.corner.0.div_euclid(16), g.corner.1.div_euclid(16));
-        visible.push((d.length_squared(), at, g.max_y, &g.mesh, u64::MAX, fade_value(1.0, world.fade.progress(g.born))));
+        visible.push((d.length_squared(), at, g.max_y, &g.mesh, u64::MAX, fade_value(1.0, world.fade.progress(g.born)), g.water));
     }
     visible.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
 
     let mut opaque: Vec<DrawItem> = Vec::with_capacity(visible.len() * 2);
     let mut water: Vec<DrawItem> = Vec::new();
-    for &(near, (cx, cz), max_y, mesh, tiles, fade) in &visible {
+    for &(near, (cx, cz), max_y, mesh, tiles, fade, wet) in &visible {
         if tiles == u64::MAX && !mesh.tiles.is_empty() {
             opaque.extend(mesh.opaque.iter().map(|r| DrawItem { mesh, start: r.start, count: r.count, fade }));
-            water.extend(mesh.water.map(|r| DrawItem { mesh, start: r.start, count: r.count, fade }));
+            water.extend(mesh.water.filter(|_| wet).map(|r| DrawItem { mesh, start: r.start, count: r.count, fade }));
             continue;
         }
         if !mesh.tiles.is_empty() {
@@ -266,14 +299,18 @@ pub fn draw_chunks<'a>(
         }
     }
     water.reverse();
+    // Gecisteki su en son: once cizilse derinligi alttaki dolu suyu engellerdi
+    water.sort_by_key(|i| i.fade > 0.0);
 
     for item in opaque.iter().chain(water.iter()) {
         stats.draw_calls += 1;
         stats.triangles += item.count as usize / 3;
     }
+    let (fading, opaque): (Vec<DrawItem>, Vec<DrawItem>) = opaque.into_iter().partition(|i| i.fade > 0.0);
     stats.vertices = visible.iter().map(|v| v.3.vertex_count).sum();
     // Gorunurluk mutlak matrisle; cizim kameraya yakin koke gore (bkz. ChunkRenderer::draw)
     renderer.draw(pass, target_size, render.0, render.1, atlas, &opaque, ChunkPass::Opaque, light, shadow, render.2);
+    renderer.draw(pass, target_size, render.0, render.1, atlas, &fading, ChunkPass::Fading, light, shadow, render.2);
     (stats, water)
 }
 

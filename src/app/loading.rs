@@ -50,6 +50,7 @@ pub fn start_world(terrain: Terrain) -> (World, Vec3) {
     let mut world = World::new(terrain.seed);
     world.rivers = terrain.rivers;
     world.tall_trees = terrain.tall_trees;
+    world.wild_grass = terrain.wild_grass;
     let sp = find_spawn(terrain);
     let spawn = vec3(
         sp.0 as f32,

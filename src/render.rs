@@ -60,7 +60,7 @@ varying highp vec3 wpos;
 varying mediump vec4 lit;
 
 uniform mat4 Projection;
-// [World-RAM] mesh kokeni (GpuMesh::origin)
+// [World-RAM] mesh kokeni (GpuMesh::origin); w: detay gecisi (DrawItem::fade)
 uniform vec4 Origin;
 // x: doku kenar payi, y: atlas hucre boyu (1 / izgara)
 uniform mediump vec4 Inset;
@@ -80,7 +80,9 @@ void main() {
     world.y -= 0.1 * water;
     // Dalga: uzakta duzlesir (uzak arazinin suyu buyuk dortgenlerdir)
     if (water > 0.5 && Wave.w > 0.5) world.y += wave(world.xz).y * (1.0 - smoothstep(40.0, 64.0, distance(world.xz, Eye.xz)));
-    gl_Position = Projection * vec4(world, 1);
+    // Detay gecisi: yari saydam yuz, ayni yerdeki opak yuzun hep onunde kalir
+    vec3 seen = Origin.w > 0.0 ? Eye.xyz + (world - Eye.xyz) * 0.998 : world;
+    gl_Position = Projection * vec4(seen, 1);
     // Golge tablosu: render/mesh.rs SHADES ile ayni sira
     float shade = si < 0.5 ? 255.0 : (si < 1.5 ? 128.0 : (si < 2.5 ? 204.0 : 166.0));
     float wet = step(16.0, light.z);
@@ -133,10 +135,6 @@ uniform highp vec4 Cloud;
 uniform mediump vec4 SkySun;
 uniform mediump vec4 SkyFar;
 uniform highp vec3 SkyTop;
-highp float dither2(highp vec2 p) {
-    p = floor(p);
-    return fract(dot(p, vec2(0.5, p.y * 0.75)));
-}
 //VOXELS
 //WAVES
 // Akinti (rg: hiz, b: cevredeki engeller, a: su) ve halkalar (rg: egim, b: sirt; blok basina 4)
@@ -414,6 +412,8 @@ vec4 water_mirror(vec4 water, vec2 tilt, float foam) {
 // Bakis isininin su icindeki yolu (blok): yuzeyden arkasindaki seye kadar
 float water_path(float far) {
     if (Deep.z <= 0.0) return 3.0;
+    // Gecisteki su hep dibi gorunmeyen uzak su gibidir: uzak suyun dibi yoktur
+    if (Origin.w > 0.0) return 64.0;
     highp float d = texture2D(Behind, gl_FragCoord.xy * Deep.zw).r;
     highp float k = Deep.y - Deep.x;
     // Iki derinligin dogrusal uzakliklarinin orani
@@ -498,6 +498,9 @@ void main() {
 #undef lit
     lit_safe = vec4(clamp(lit.xyz, 0.0, 1.0), lit.w);
 #define lit lit_safe
+    // Gecisteki dip cizilmez: ustundeki uzak su onu gorup saydamlasir, arkasindaki
+    // gokyuzu sizar
+    if (Origin.w > 0.0 && lit.w < -0.5) discard;
     // Birlestirilmis (greedy) yuzlerde doku tekrar etsin: atlas icinde fract.
     // Her doku pikselinin tam ortasi okunur: butun pikseller esit genislikte
     // (eskiden kenardaki pikseller yarim cizilir, desen blok sinirinda bozulurdu)
@@ -517,11 +520,6 @@ void main() {
     gl_FragColor.rgb *= at.w;
     // Cam gibi delikli dokular: saydam pikseller cizilmez (su gecisinde 0)
     if (gl_FragColor.a < Light.w) discard;
-    // Detay gecisi: belirenle eriyen 4x4 desenin tamamlayici beneklerini cizer
-    if (Origin.w != 0.0) {
-        float dot4 = dither2(gl_FragCoord.xy * 0.5) * 0.25 + dither2(gl_FragCoord.xy) + 0.03125;
-        if (Origin.w > 0.0 ? dot4 >= Origin.w : dot4 < -Origin.w) discard;
-    }
 #ifdef ND_DERIV
     // Suyun ust yuzu (su gecisinde Light.w 0): pikselli dalga ve kopuk
     bool top = Light.w < 0.25 && lit.x > 0.95;
@@ -560,6 +558,7 @@ void main() {
 #endif
     // 2'den parlagi alevdir (postfx.rs bloom); arazi oraya cikmaz
     gl_FragColor.rgb = min(gl_FragColor.rgb, 1.9);
+    if (Origin.w > 0.0) gl_FragColor.a = (Light.w < 0.25 ? gl_FragColor.a : 1.0) * Origin.w;
 }"#;
 
 /// Golge haritasi: ayni vertex cozumu, sadece derinlik (delikli doku haric)
@@ -752,6 +751,8 @@ impl Default for SceneLight {
 #[derive(Clone, Copy)]
 pub enum ChunkPass {
     Opaque,
+    /// Detay gecisindeki mesh'ler: opak olanlarin ustune yari saydam
+    Fading,
     /// Su: arkasindaki sahnenin derinligi (yoksa sabit saydamlik), kameranin
     /// yakin ve uzak duzlemi
     Water { behind: Option<miniquad::TextureId>, near: f32, far: f32 },
@@ -990,6 +991,8 @@ impl ChunkRenderer {
         // Saydamlik kesmesi: opakta delikli doku (cam), suda yok
         let (pipeline, behind) = match layer {
             ChunkPass::Opaque => (&self.opaque, None),
+            // Suyun hatti: karistirir ve derinlik yazar
+            ChunkPass::Fading => (&self.water, None),
             ChunkPass::Water { behind, near, far } => {
                 uniforms.light.w = 0.0;
                 if behind.is_some() {

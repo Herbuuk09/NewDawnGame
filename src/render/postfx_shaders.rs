@@ -317,10 +317,15 @@ void main() {
         }
         // Yakindaki sis saate bagli, uzaktaki hep ayni; arasi yavas gecer ki
         // kameranin cevresinde sissiz bir balon secilmesin
-        float density = max(Fog.x, FogSky.w * smoothstep(8.0, 76.0, length(p - Eye.xyz))) * exp(-max(p.y - Fog.y, 0.0) / 11.0) * clumps(p) * mix(0.35, 1.0, l.r);
+        float reach = length(p - Eye.xyz);
+        float thick = max(Fog.x, FogSky.w * smoothstep(8.0, 76.0, reach));
+        // Uzaktaki sis kamerayla gelir: golge ona duserse oyuncu yururken
+        // golge de kayar. Golge yalnizca yerinde duran sabah sisinde.
+        float still = toward * Fog.x / max(thick, 0.000001) * (1.0 - smoothstep(50.0, 78.0, reach));
+        float density = thick * exp(-max(p.y - Fog.y, 0.0) / 11.0) * clumps(p) * mix(0.35, 1.0, l.r);
         float pass = exp(-density * size);
         vec3 light = FogSky.rgb * pow(l.r, 2.0) + Torch.rgb * pow(l.g, 3.0) * 0.55;
-        if (Fog.w > 0.0) light += SunLight.rgb * ((toward > 0.0 ? mix(0.6, sunny(p - Sun.xyz * 0.8), toward) : 0.6) * smoothstep(0.0, 0.5, l.r) * phase * Fog.w);
+        if (Fog.w > 0.0) light += SunLight.rgb * ((still > 0.02 ? mix(0.6, sunny(p - Sun.xyz * 0.8), still) : 0.6) * smoothstep(0.0, 0.5, l.r) * phase * Fog.w);
         sum += light * (left * (1.0 - pass));
         left *= pass;
     }

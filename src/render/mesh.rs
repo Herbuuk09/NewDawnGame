@@ -332,7 +332,7 @@ pub struct DrawItem<'a> {
     pub mesh: &'a GpuMesh,
     pub start: u32,
     pub count: u32,
-    /// Detay gecisi (bkz. world/fade.rs): 0 tam, arti belirmekte, eksi erimekte
+    /// Detay gecisi (bkz. world/fade.rs): 0 opak, yoksa saydamlik 0..1
     pub fade: f32,
 }
 

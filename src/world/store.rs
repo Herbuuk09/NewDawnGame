@@ -186,6 +186,8 @@ pub struct World {
     pub rivers: bool,
     /// Uzun agaclar (bkz. Terrain)
     pub tall_trees: bool,
+    /// Cimende yetisen otlar (bkz. Terrain::wild_grass)
+    pub wild_grass: bool,
     pub id: u32,
     /// Son kayittan beri degisiklik var mi?
     pub unsaved_changes: bool,
@@ -290,12 +292,12 @@ impl World {
         self.region_uploads.push(rk);
         if changed {
             let size = region_span(rk) * 16;
-            self.leave_ghost(old, (rk.0 * size, rk.1 * size), size, old_y);
+            self.leave_ghost(old, (rk.0 * size, rk.1 * size), size, old_y, true);
         }
     }
 
     pub fn terrain(&self) -> Terrain {
-        Terrain { seed: self.seed, rivers: self.rivers, tall_trees: self.tall_trees }
+        Terrain { seed: self.seed, rivers: self.rivers, tall_trees: self.tall_trees, wild_grass: self.wild_grass }
     }
 
     pub fn new(seed: u32) -> Self {
@@ -305,6 +307,7 @@ impl World {
             seed,
             rivers: true,
             tall_trees: true,
+            wild_grass: true,
             id: NEXT_WORLD_ID.fetch_add(1, Ordering::Relaxed),
             unsaved_changes: false,
             changed: true,
@@ -605,7 +608,7 @@ impl World {
         c.mesh_pending = false;
         self.uploads.push((cx, cz));
         if changed {
-            self.leave_ghost(old, (cx * 16, cz * 16), 16, max_y);
+            self.leave_ghost(old, (cx * 16, cz * 16), 16, max_y, true);
         }
     }
 

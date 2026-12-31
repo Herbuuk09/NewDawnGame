@@ -36,7 +36,7 @@ pub const HOST_ID: u64 = 0;
 #[derive(Clone, Debug, PartialEq)]
 pub enum NetEvent {
     /// `pvp`: oyuncular birbirine vurabilir mi (host'un dunya ayari)
-    World { seed: u32, rivers: bool, tall_trees: bool, spawn: [f32; 3], pvp: bool },
+    World { seed: u32, rivers: bool, tall_trees: bool, wild_grass: bool, spawn: [f32; 3], pvp: bool },
     /// Oyuncu sohbeti ("Isim: metin", isim host tarafindan yazilir)
     Chat(String),
     /// Sistem satiri (olum, katildi / ayrildi). Oyuncular taklit edemez.
@@ -302,6 +302,7 @@ impl MultiplayerSession {
                             seed: host.terrain.seed,
                             rivers: host.terrain.rivers,
                             tall_trees: host.terrain.tall_trees,
+                            wild_grass: host.terrain.wild_grass,
                             spawn: host.spawn,
                             pvp: host.pvp,
                         });
