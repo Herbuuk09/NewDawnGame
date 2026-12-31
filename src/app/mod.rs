@@ -114,6 +114,8 @@ pub struct Game {
     /// Bir onceki karede oyunda miydik? (dunyaya giris olayi icin)
     pub was_in_game: bool,
     pub spawn: Vec3,
+    /// `spawn` bu oyuncunun yatagi mi (istemcide kendi kaydina yazilir)
+    pub own_bed: bool,
     pub player: Player,
     /// Karakter animasyonu (yerel oyuncu)
     pub player_anim: Animator,
@@ -215,6 +217,7 @@ impl Game {
             in_game: false,
             was_in_game: false,
             spawn: Vec3::ZERO,
+            own_bed: false,
             player: Player::new(),
             player_anim: Animator::default(),
             swing_seq: 0,
@@ -285,6 +288,7 @@ impl Game {
             // Olu kaydedilirse yeniden dogmus gibi tam
             hunger: if self.health.dead { MAX_FOOD } else { self.hunger.food },
             energy: if self.health.dead { MAX_ENERGY as f32 } else { self.energy.level() },
+            spawn: (self.own_bed && self.world_info.client_of.is_some()).then_some(self.spawn),
         }
     }
 
@@ -319,6 +323,10 @@ impl Game {
             Some(p) => {
                 self.hunger.set_food(p.hunger);
                 self.energy = Energy::from_saved(p.energy);
+                if let Some(bed) = p.spawn {
+                    self.spawn = bed;
+                    self.own_bed = true;
+                }
                 let at = p.pos.unwrap_or(self.spawn);
                 self.player.spawn_at(at, p.yaw, p.pitch);
                 // God modunda ucarken cikildiysa ucmaya devam (yere dusmesin)
@@ -413,6 +421,8 @@ pub struct Net {
     pub position_timer: f32,
     /// Host: yerdeki esyalarin konumunu bildirme zamanlayicisi
     pub item_report_timer: f32,
+    /// Sunucuya giris suruyor: host'un degisiklikleri gelene dek yukleme ekrani
+    pub joining: Option<net::Joining>,
 }
 
 impl Net {
@@ -431,6 +441,7 @@ impl Net {
             pending_fells: Vec::new(),
             position_timer: 0.0,
             item_report_timer: 0.0,
+            joining: None,
         }
     }
 }
@@ -459,6 +470,8 @@ pub struct Gfx {
     pub flame_fade: super::app::sky::FlameFade,
     /// Kameranin gokyuzunu gormesi 0..1 (yumusatilmis): kapali yerde huzme yok
     pub sky_open: f32,
+    /// Kamera bir seyin golgesinde 0..1 (yumusatilmis): huzmeler yalnizca orada
+    pub sun_cover: f32,
     /// Kameranin altindaki yerin yumusatilmis yuksekligi (sis buraya oturur)
     pub fog_ground: f32,
     pub clouds: super::app::sky::CloudMap,
@@ -605,6 +618,7 @@ impl App {
             exposure: 0.0,
             flame_fade: Default::default(),
             sky_open: 0.0,
+            sun_cover: 0.0,
             fog_ground: -1000.0,
             clouds: Default::default(),
             voxels: Default::default(),
@@ -826,6 +840,7 @@ impl App {
     pub fn reset_for_new_world(&mut self, spawn_at: Vec3) {
         let g = &mut self.game;
         g.player.spawn_at(spawn_at, 1.18, 0.0);
+        g.own_bed = false;
         g.god_mode = false;
         g.inventory_open = false;
         g.open_furnace = None;

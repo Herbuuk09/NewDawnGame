@@ -144,6 +144,9 @@ struct PlayerSave {
     /// Enerji (0..MAX_ENERGY); yoksa (eski kayit) tam
     #[serde(default)]
     energy: Option<f32>,
+    /// Istemci: kendi yatagi (yoksa dunyanin dogus noktasi)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spawn: Option<[f32; 3]>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -246,6 +249,8 @@ pub struct PlayerState {
     pub hunger: i32,
     /// Enerji (0..MAX_ENERGY)
     pub energy: f32,
+    /// Istemcinin kendi yatagi; host'un ve tek oyunculunun yatagi dunyanin kaydindadir
+    pub spawn: Option<Vec3>,
 }
 
 /// load_world sonucu
@@ -281,6 +286,7 @@ fn normalize_meta(meta: &mut SaveMeta) {
                 selected: 0,
                 hunger: None,
                 energy: None,
+                spawn: None,
             });
         }
         meta.meta_version = META_VERSION;
@@ -326,6 +332,7 @@ fn player_from_save(p: &PlayerSave, god_mode: bool) -> PlayerState {
         selected: (p.selected + if p.inventory_layout == 2 && p.selected >= 8 { 2 } else { 0 }).min(crate::survival::HOTBAR_SLOTS - 1),
         hunger: p.hunger.unwrap_or(MAX_FOOD).clamp(0, MAX_FOOD),
         energy: p.energy.unwrap_or(MAX_ENERGY as f32).clamp(0.0, MAX_ENERGY as f32),
+        spawn: p.spawn.map(Vec3::from).filter(|v| v.is_finite()),
     }
 }
 
@@ -342,6 +349,7 @@ fn save_from_player(p: &PlayerState, god_mode: bool) -> PlayerSave {
         selected: p.selected,
         hunger: Some(p.hunger),
         energy: Some(p.energy),
+        spawn: p.spawn.map(|v| v.to_array()),
     }
 }
 
@@ -1251,6 +1259,7 @@ mod tests {
             selected: 4,
             hunger: 7,
             energy: 0.0,
+            spawn: Some(Vec3::new(5.0, 20.5, -3.0)),
         }
     }
 

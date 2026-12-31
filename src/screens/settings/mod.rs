@@ -128,7 +128,7 @@ pub mod tips {
     pub const SHADOWS: &str = "Güneş'in ve Ay'ın düşürdüğü yumuşak gölgeler; cisim yerden uzaklaştıkça gölgenin kenarı yumuşar. \
         Yüksek: daha keskin ayrıntı ve daha uzak gölge, ekran kartına daha ağır.";
     pub const AMBIENT_OCCLUSION: &str = "Ambient occlusion: köşeleri ve blokların birleştiği yerleri hafifçe karartır, derinlik hissi verir.";
-    pub const VOLUMETRIC: &str = "Volumetrik ışık: ağaçların ve dağların arasından süzülen ışık huzmeleri. Güneş'e doğru bakınca belirginleşir.";
+    pub const VOLUMETRIC: &str = "Volumetrik ışık: bir ağacın, yapının ya da tepenin gölgesindeyken aralardan süzülen ışık huzmeleri. Güneş'e doğru bakınca belirginleşir.";
     pub const SUBSURFACE: &str = "Subsurface scattering: güneş ışığı karın içinde dağılır, kar yumuşak aydınlanır.";
     pub const ACES: &str = "ACES Filmic Tone Mapping: parlak yerler patlamaz, renkler film gibi yumuşak geçişli ve kontrastlı görünür.";
     pub const BLOOM: &str = "Bloom: meşale alevinin parlaklığı çevresine taşar, kamera gözünden görünür gibi.";

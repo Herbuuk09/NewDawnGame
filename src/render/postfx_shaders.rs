@@ -321,7 +321,7 @@ void main() {
         float thick = max(Fog.x, FogSky.w * smoothstep(8.0, 76.0, reach));
         // Uzaktaki sis kamerayla gelir: golge ona duserse oyuncu yururken
         // golge de kayar. Golge yalnizca yerinde duran sabah sisinde.
-        float still = toward * Fog.x / max(thick, 0.000001) * (1.0 - smoothstep(50.0, 78.0, reach));
+        float still = toward * SunLight.w * Fog.x / max(thick, 0.000001) * (1.0 - smoothstep(50.0, 78.0, reach));
         float density = thick * exp(-max(p.y - Fog.y, 0.0) / 11.0) * clumps(p) * mix(0.35, 1.0, l.r);
         float pass = exp(-density * size);
         vec3 light = FogSky.rgb * pow(l.r, 2.0) + Torch.rgb * pow(l.g, 3.0) * 0.55;
@@ -347,7 +347,7 @@ uniform vec4 Up;
 uniform vec4 Front;
 uniform vec4 Sun;      // isiga dogru; w: golge haritasi var ve kaynagin gucu
 uniform vec4 Size;
-uniform vec4 SunLight; // dogrudan isigin rengi (dogrusal)
+uniform vec4 SunLight; // dogrudan isigin rengi (dogrusal); w: kamera golgede 0..1
 uniform vec4 Level;    // SceneLight: gun isigi, en karanlik, egri, mesale gucu
 uniform vec4 Torch;    // mesale rengi (dogrusal)
 //VOXELS

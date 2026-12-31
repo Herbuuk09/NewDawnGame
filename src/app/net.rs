@@ -21,6 +21,20 @@ pub fn local_skin() -> SkinData {
     skin_from_look(&Look::local())
 }
 
+/// Sunucuya giris: dunyanin ham hali gelir, host'un yaptiklari az sonra. O
+/// arada evler yok gorunmesin, oyuncu duvarin icine dusmesin.
+#[derive(Default)]
+pub struct Joining {
+    /// Host kendi adimizi yolladi: butun degisiklikler ondan once gelir
+    pub synced: bool,
+    /// Ilk kez mi giriliyor (kayitli yeri yok)
+    pub newcomer: bool,
+    pub time: f32,
+}
+
+/// Bundan uzun surerse beklemeden oyuna girilir (sn)
+const JOIN_WAIT: f32 = 10.0;
+
 /// Bu bilgisayarda host baslatir ve modemde portu acmayi dener (UPnP).
 pub fn open_host(
     terrain: Terrain,
@@ -292,6 +306,30 @@ impl App {
         self.state = State::Multiplayer;
     }
 
+    /// Yukleme ekrani: host'un degisiklikleri islenip cevre cizilir olunca oyun baslar
+    pub(super) fn step_joining(&mut self) {
+        let Some(join) = self.net.joining.as_mut() else {
+            return;
+        };
+        join.time += get_frame_time();
+        let g = &mut self.game;
+        let c = cell_of(g.player.pos);
+        let (cx, cz) = (c.0.div_euclid(16), c.2.div_euclid(16));
+        let drawn = |i: i32| g.world.chunks.get(&(cx + i % 3 - 1, cz + i / 3 - 1)).is_some_and(|c| c.has_mesh() && !c.dirty);
+        let ready = join.synced && self.net.pending_blocks.is_empty() && (0..9).all(drawn);
+        if !ready && join.time < JOIN_WAIT {
+            return;
+        }
+        if join.newcomer {
+            let at = super::loading::clear_of_blocks(&g.world, g.player.pos);
+            g.player.place(at);
+        }
+        self.net.joining = None;
+        self.state = State::Playing;
+        self.send_player_state();
+        self.grab_mouse();
+    }
+
     fn apply_network_event(&mut self, event: NetEvent, local_id: u64) {
         match event {
             NetEvent::World {
@@ -330,19 +368,21 @@ impl App {
                 // can, xp): istemci envanteri host'ta degil burada saklanir
                 // (host-yetkili envanter yok; istemciye guvenilir).
                 let saved = load_client_player(seed, &self.settings.player_name);
+                let newcomer = saved.as_ref().is_none_or(|p| p.pos.is_none());
                 g.apply_player_save(saved, self.net.session.as_mut());
                 let g = &mut self.game;
                 // Kayitli konum dogus noktasindan uzak olabilir: ayaginin alti hazir olsun
                 let pc = cell_of(g.player.pos);
                 prepare_area(&mut g.world, pc.0.div_euclid(16), pc.2.div_euclid(16), 2);
                 g.in_game = true;
-                self.state = State::Playing;
+                g.loading_new = false;
+                self.net.joining = Some(Joining { newcomer, ..Default::default() });
+                self.state = State::Loading;
                 self.net.status = "Bağlandı".to_string();
                 // Host esya / blok isteklerini son bilinen konuma gore dogrular:
                 // ilk istekten once konumumuz bilinsin
                 self.send_player_state();
                 self.net.position_timer = 0.0;
-                self.grab_mouse();
             }
             NetEvent::Chat(message) => {
                 // Adi sunucu yazar ("ad: yazi"); ag uyarisi kimseninkine uymaz
@@ -357,7 +397,12 @@ impl App {
             NetEvent::Fell { at, dir, cells } => self.net.pending_fells.push((at, dir, cells)),
             NetEvent::Chunk { cx, cz, data } => self.game.world.apply_remote_chunk(cx, cz, data),
             // Host kendi adimizi / gorunumumuzu da bize yollar: kendimizi cizmeyiz
-            NetEvent::Name { id, .. } | NetEvent::PlayerSkin { id, .. } | NetEvent::PlayerState { id, .. }
+            NetEvent::Name { id, .. } if id == local_id => {
+                if let Some(join) = self.net.joining.as_mut() {
+                    join.synced = true;
+                }
+            }
+            NetEvent::PlayerSkin { id, .. } | NetEvent::PlayerState { id, .. }
                 if id == local_id => {}
             NetEvent::Name { id, name } => {
                 // Host: yeni gelen oyuncu dunyadaki blok yonlerini de alsin

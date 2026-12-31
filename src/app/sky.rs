@@ -59,6 +59,17 @@ fn light_visible(world: &World, dir: Vec3, p: Vec3) -> f32 {
     (open(p) as u8 + open(p + vec3(0.3, 0.45, 0.3)) as u8) as f32 * 0.5
 }
 
+/// Goz bir seyin (yapi, agac, tepe) golgesinde mi, 0..1: huzme yalnizca oradan
+/// gorunur, acik alanda isigin onunu kesen bir sey yoktur
+pub fn behind_cover(world: &World, dir: Vec3, eye: Vec3) -> f32 {
+    let side = dir.cross(Vec3::Y).normalize_or(Vec3::X);
+    let up = side.cross(dir);
+    let around = [(0.0, 0.0), (1.2, 0.0), (-1.2, 0.0), (0.0, 1.2), (0.0, -1.2)];
+    let lit: f32 = around.iter().map(|&(a, b)| light_visible(world, dir, eye + side * a + up * b)).sum();
+    let t = ((1.0 - lit / around.len() as f32 - 0.15) / 0.55).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// Gunes ve Ay'in piksel deseni (yuvarlak, basamakli kenar): 0 bos, 1 kenar,
 /// 2 orta halka, 3 ic
 const DISC: [&[u8; 11]; 11] = [

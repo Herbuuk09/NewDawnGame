@@ -68,8 +68,10 @@ pub struct PostFrame {
     pub camera: Camera3D,
     pub shadow: ShadowFrame,
     pub sky: SkyLight,
-    /// Kameranin gokyuzunu gormesi 0..1: kapali yerde huzme yok
+    /// Huzmelerin gucu 0..1: gokyuzu gorunmeli ve kamera bir golgenin icinde olmali
     pub open: f32,
+    /// Kamera bir seyin golgesinde 0..1: sisteki golge cizgileri de yalnizca orada
+    pub cover: f32,
     /// Yalnizca kapali yerde azalir (bulut kesmez): uzaktaki pusun isigi
     pub air: f32,
     /// Otomatik pozlama kapaliyken parlaklik carpani (bkz. `exposure_for`)
@@ -563,7 +565,7 @@ impl PostFx {
                     front: front.extend(0.0),
                     sun: frame.sky.dir.extend(strength),
                     size: inv(size),
-                    sun_light: frame.sky.color.powf(2.2).extend(0.0),
+                    sun_light: frame.sky.color.powf(2.2).extend(frame.cover),
                     level: vec4(l.daylight, l.min, l.curve, l.torch),
                     torch: torch.extend(0.0),
                     vox: v.vox,

@@ -331,6 +331,8 @@ impl App {
         }
         let open = (sky::smooth_light(&g.world, camera_position).0 / 3.0).min(1.0);
         gfx.sky_open += (open - gfx.sky_open) * (1.0 - (-f.dt * 4.0).exp());
+        let cover = sky::behind_cover(&g.world, sky.dir, camera_position);
+        gfx.sun_cover += (cover - gfx.sun_cover) * (1.0 - (-f.dt * 3.0).exp());
         // Sis altimizdaki yere oturur; ucurumun kenarinda birden dusmesin
         let c = cell_of(camera_position);
         let ground = crate::world::terrain_height(c.0, c.2, g.world.terrain()).max(crate::blocks::SEA) as f32;
@@ -342,7 +344,8 @@ impl App {
             sky,
             // Bulut Gunes'i kapatinca huzmeler de soner
             air: gfx.sky_open,
-            open: gfx.sky_open * (1.0 - clouds.strength * sky::cloud_cover(camera_position, sky.dir, hours)),
+            cover: gfx.sun_cover,
+            open: gfx.sky_open * gfx.sun_cover * (1.0 - clouds.strength * sky::cloud_cover(camera_position, sky.dir, hours)),
             exposure: 1.0,
             light: Default::default(),
             voxels,

@@ -181,6 +181,13 @@ fn client_gets_saved_world_names_and_validated_edits() {
     // Katilma satiri sistem satiri olarak herkese
     assert!(net.client_saw(0, |e| matches!(e, NetEvent::System { text } if text == "[Ağ] Ali oyuna katıldı")));
 
+    // Yukleme ekrani kendi adini bekler: dunya o ana dek gelmis olmali
+    let own = net.clients[0].local_id();
+    let at = |f: &dyn Fn(&NetEvent) -> bool| net.client_events[0].iter().position(f);
+    let chunk = at(&|e| matches!(e, NetEvent::Chunk { .. }));
+    let named = at(&|e| matches!(e, NetEvent::Name { id, .. } if *id == own));
+    assert!(chunk.is_some() && named.is_some() && chunk < named);
+
     // Bakis yonu iki yone de ulasmali (istemcinin yaw'i sarilmis gelir)
     net.pump(
         "bakis yonu",

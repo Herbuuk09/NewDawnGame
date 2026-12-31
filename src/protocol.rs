@@ -838,11 +838,12 @@ pub fn validate_drop(
 }
 
 /// Oyuncu (ayak konumu) esyanin bilinen son konumuna toplama icin yeterince yakin mi?
+/// Esya asagi dusmus olabilir (sunucu dususu bilmez): bilinen yerin alti serbest.
 pub fn validate_pickup(item: [f32; 3], player: [f32; 3]) -> bool {
     let dx = item[0] - player[0];
     let dz = item[2] - player[2];
     dx * dx + dz * dz <= MAX_PICKUP_DISTANCE * MAX_PICKUP_DISTANCE
-        && (item[1] - player[1]).abs() <= MAX_PICKUP_HEIGHT
+        && player[1] - item[1] <= MAX_PICKUP_HEIGHT
 }
 
 /// Basit jeton kovasi: en fazla `burst` istek birden, saniyede `per_sec` yenilenir
@@ -1261,6 +1262,8 @@ mod tests {
         assert!(reg.set_pos(b, [0.0, 10.0, 0.0]));
         assert!(validate_pickup(reg.get(b).unwrap().pos, [1.0, 12.0, 0.0]));
         assert!(!validate_pickup([0.0, 0.0, 0.0], [0.0, 40.0, 0.0]));
+        // Ucurumdan dusen esya dipte toplanir
+        assert!(validate_pickup([0.0, 60.0, 0.0], [0.0, 20.0, 0.0]));
         assert_eq!(reg.spawn_messages().len(), 1);
         // Sure dolunca silinir; yeni eid eskileri tekrar kullanmaz
         assert!(reg.expire(t0 + Duration::from_secs(ITEM_LIFETIME_SECS)).is_empty());

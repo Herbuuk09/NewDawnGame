@@ -13,6 +13,8 @@ const SUBMERGED: f32 = 0.6;
 /// Ag esyasinin akintiyla gidebilecegi yol (blok). Sunucu toplama uzakligini
 /// kendi bildigi yerden olcer (protocol::MAX_PICKUP_DISTANCE, 6 blok).
 const DRIFT_MAX: f32 = 4.0;
+/// Ag esyasi atilinca da en cok bu kadar uzaga gider (ucurumdan atilan esya)
+const THROW_MAX: f32 = 5.0;
 
 /// Ag esyasi: toplama istegine bu kadar sn cevap gelmezse yeniden istenir
 pub const PICKUP_RETRY_SECS: f32 = 1.0;
@@ -215,6 +217,13 @@ impl DroppedItems {
                 *t += dt;
             }
 
+            // Yuklenmemis chunk tas sayilir: esya orada durur. Yoksa host'ta
+            // her karede yukari itilir, toplamak isteyen istemci uzak sanilir
+            let c = cell_of(item.pos);
+            if !world.is_full(c.0.div_euclid(16), c.2.div_euclid(16)) {
+                continue;
+            }
+
             // Blogun icinde kaldiysa (ustune blok kondu) yukari it
             if let Some(top) = solid_top(world, item.pos) {
                 item.pos.y = top + ITEM_HALF + 0.01;
@@ -256,6 +265,12 @@ impl DroppedItems {
                 item.pos += to_player / dist * (6.0 * dt).min(dist);
             }
 
+            if item.eid.is_some() {
+                let away = vec2(item.pos.x - item.from.x, item.pos.z - item.from.z);
+                if away.length() > THROW_MAX && away.dot(vec2(item.vel.x, item.vel.z)) > 0.0 {
+                    (item.vel.x, item.vel.z) = (0.0, 0.0);
+                }
+            }
             // X / Z
             for axis in [0usize, 2] {
                 let mut np = item.pos;
@@ -393,11 +408,10 @@ mod tests {
     /// Ag esyasi: yakindaki esya icin tek istek, cevap gelmezse ~1 sn sonra tekrar
     #[test]
     fn networked_pickup_requests_once_then_retries() {
-        let world = World::new(0);
+        let world = pool();
         let mut dropped = DroppedItems::new();
         let mut inv = Inventory::new();
-        // Dunyanin ustunde: yuklenmemis chunk CH'nin altinda duvar sayilir
-        let feet = vec3(0.0, crate::CH as f32 + 100.0, 0.0);
+        let feet = vec3(8.0, crate::CH as f32 + 100.0, 8.0);
         let at = feet + vec3(0.0, 0.9, 0.0);
         dropped.insert_networked(7, at, Vec3::ZERO, STONE, 3, 0.5);
         dropped.insert_networked(7, at, Vec3::ZERO, STONE, 3, 0.5); // ayni eid ikinci kez gelmez
@@ -421,6 +435,18 @@ mod tests {
         assert!(dropped.remove_eid(7));
         assert!(!dropped.remove_eid(7));
         assert!(dropped.items.is_empty());
+    }
+
+    /// Host'un yuklemedigi yerde esya kimildamaz: toplama uzakligi dogru olculur
+    #[test]
+    fn items_wait_where_the_world_is_not_loaded() {
+        let mut dropped = DroppedItems::new();
+        let at = vec3(3.0, 30.0, 4.0);
+        dropped.insert_networked(1, at, vec3(2.0, 3.0, 0.0), STONE, 1, 0.5);
+        for _ in 0..100 {
+            dropped.update(&World::new(0), 0.05, vec3(0.0, 300.0, 0.0), true, &mut Inventory::new(), &mut Vec::new());
+        }
+        assert_eq!(dropped.items[0].pos, at);
     }
 
     #[test]
@@ -458,11 +484,10 @@ mod tests {
 
     #[test]
     fn local_items_still_picked_up_directly() {
-        let world = World::new(0);
+        let world = pool();
         let mut dropped = DroppedItems::new();
         let mut inv = Inventory::new();
-        // Dunyanin ustunde: yuklenmemis chunk CH'nin altinda duvar sayilir
-        let feet = vec3(0.0, crate::CH as f32 + 100.0, 0.0);
+        let feet = vec3(8.0, crate::CH as f32 + 100.0, 8.0);
         let vel = Vec3::ZERO;
         dropped.insert_local(feet + vec3(0.0, 0.9, 0.0), vel, STONE, 2, 0.0);
         let mut requests = Vec::new();

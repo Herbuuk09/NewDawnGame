@@ -3,16 +3,18 @@ use super::*;
 // ======================= CULLING =======================
 // Backface culling (chunk duzeyinde): kameraya arkasini donmus yuzleri cizme.
 // dir: 0=ust 1=alt 2=+x 3=-x 4=+z 5=-z
+// Sinir chunk'in dis yuzudur: basamak, dal ve merdivenin yuzleri blok izgarasinda
+// degil blogun icinde durur, kenardaki blogun icinden de gorunurler
 pub fn chunk_face_hidden(dir: u8, cx: i32, cz: i32, max_y: i32, eye: Vec3) -> bool {
     let min_x = cx as f32 * 16.0;
     let min_z = cz as f32 * 16.0;
     match dir {
-        0 => eye.y < 0.5,
-        1 => eye.y > max_y as f32 - 0.5,
-        2 => eye.x < min_x + 0.5,
-        3 => eye.x > min_x + 14.5,
-        4 => eye.z < min_z + 0.5,
-        5 => eye.z > min_z + 14.5,
+        0 => eye.y < -0.5,
+        1 => eye.y > max_y as f32 + 0.5,
+        2 => eye.x < min_x - 0.5,
+        3 => eye.x > min_x + 15.5,
+        4 => eye.z < min_z - 0.5,
+        5 => eye.z > min_z + 15.5,
         _ => false,
     }
 }
@@ -468,6 +470,17 @@ const RAY_SLACK: f32 = 2.0;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Basamagin -X yuzu blogun ortasinda (x = 15) durur: goz kenardaki blogun
+    /// icindeyken de gorunur
+    #[test]
+    fn faces_inside_the_border_blocks_stay_visible() {
+        for (dir, eye) in [(3, vec3(14.9, 20.0, 8.0)), (2, vec3(0.1, 20.0, 8.0)), (5, vec3(8.0, 20.0, 14.9)), (4, vec3(8.0, 20.0, 0.1))] {
+            assert!(!chunk_face_hidden(dir, 0, 0, 40, eye), "{dir}");
+        }
+        assert!(chunk_face_hidden(3, 0, 0, 40, vec3(16.0, 20.0, 8.0)));
+        assert!(chunk_face_hidden(2, 0, 0, 40, vec3(-1.0, 20.0, 8.0)));
+    }
 
     #[test]
     fn occlusion_never_hides_flat_open_terrain() {

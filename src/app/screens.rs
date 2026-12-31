@@ -146,10 +146,11 @@ impl App {
             State::Multiplayer => self.draw_multiplayer_menu(f),
             State::Loading => {
                 let g = &self.game;
-                let (progress, phase) = g
-                    .area_loader
-                    .as_ref()
-                    .map_or((0.0, "Hazırlanıyor"), |l| (l.progress(), l.phase()));
+                let (progress, phase) = match (&self.net.joining, &g.area_loader) {
+                    (Some(join), _) => (if join.synced { 0.7 } else { 0.3 }, "Dünya sunucudan alınıyor"),
+                    (None, Some(l)) => (l.progress(), l.phase()),
+                    (None, None) => (0.0, "Hazırlanıyor"),
+                };
                 draw_loading(g.loading_new, &g.world_info.name, g.world.seed, progress, phase);
             }
         }
@@ -231,7 +232,7 @@ impl App {
                 g.hunger.reset();
                 g.energy = Energy::new();
                 g.breath.reset();
-                g.player.place(g.spawn);
+                g.player.place(loading::clear_of_blocks(&g.world, g.spawn));
                 self.grab_mouse();
             }
         } else if self.menus.mob_map.open {
@@ -505,6 +506,7 @@ impl App {
         net.pending_blocks.clear();
         net.pending_facings.clear();
         net.pending_fells.clear();
+        net.joining = None;
         net.status.clear();
         self.game.in_game = false;
         self.game.thaw();
@@ -531,7 +533,9 @@ impl App {
             }
             PauseAction::OpenToInternet => {
                 // Bu dunya (kayitli yapilariyla) baska bilgisayarlardan oynanabilir olur.
-                let (terrain, spawn) = (self.game.world.terrain(), self.game.spawn);
+                // Katilanlar dunyanin kendi noktasinda dogar, host'un yataginda degil
+                let terrain = self.game.world.terrain();
+                let spawn = loading::world_spawn(terrain);
                 match self.start_hosting(terrain, spawn) {
                     Ok(()) => {
                         self.state = State::Playing;

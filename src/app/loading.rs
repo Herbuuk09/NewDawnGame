@@ -46,17 +46,34 @@ pub fn random_seed() -> u32 {
     )
 }
 
+/// Dunyanin kendi dogus noktasi (yatak secilmediyse)
+pub fn world_spawn(terrain: Terrain) -> Vec3 {
+    let (x, z) = find_spawn(terrain);
+    vec3(x as f32, terrain_height(x, z, terrain) as f32 + 1.0, z as f32)
+}
+
+/// `at` bir yapinin icinde kaldiysa ustundeki ilk bos yer (yuklenmemis yerde aynen)
+pub fn clear_of_blocks(world: &World, mut at: Vec3) -> Vec3 {
+    let c = cell_of(at);
+    if !world.is_full(c.0.div_euclid(16), c.2.div_euclid(16)) {
+        return at;
+    }
+    let solid = |p: Vec3| {
+        let c = cell_of(p);
+        is_solid(world.get(c.0, c.1, c.2))
+    };
+    while solid(at + vec3(0.0, 0.25, 0.0)) || solid(at + vec3(0.0, 1.25, 0.0)) {
+        at.y += 1.0;
+    }
+    at
+}
+
 pub fn start_world(terrain: Terrain) -> (World, Vec3) {
     let mut world = World::new(terrain.seed);
     world.rivers = terrain.rivers;
     world.tall_trees = terrain.tall_trees;
     world.wild_grass = terrain.wild_grass;
-    let sp = find_spawn(terrain);
-    let spawn = vec3(
-        sp.0 as f32,
-        terrain_height(sp.0, sp.1, terrain) as f32 + 1.0,
-        sp.1 as f32,
-    );
+    let spawn = world_spawn(terrain);
     prepare_spawn(&mut world, spawn);
     (world, spawn)
 }
@@ -72,6 +89,10 @@ impl App {
     /// Dunya yukleme (once "yukleniyor" yazisi cizilir, sonraki karede uretilir)
     pub(super) fn step_loading(&mut self) {
         if self.state != State::Loading {
+            return;
+        }
+        if self.net.joining.is_some() {
+            self.step_joining();
             return;
         }
         if let Some(load) = self.game.pending_load.take() {
@@ -135,12 +156,7 @@ impl App {
             PendingLoad::New { name, seed, god_mode } => {
                 g.loading_new = true;
                 g.world = World::new(seed);
-                let sp = find_spawn(seed.into());
-                g.spawn = vec3(
-                    sp.0 as f32,
-                    terrain_height(sp.0, sp.1, seed.into()) as f32 + 1.0,
-                    sp.1 as f32,
-                );
+                g.spawn = world_spawn(seed.into());
                 g.world_info = SaveInfo {
                     folder: unique_folder(&name, seed),
                     name,

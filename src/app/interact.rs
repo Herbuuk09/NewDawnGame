@@ -571,6 +571,7 @@ impl App {
                 let msg = if free {
                     // Ayak yatagin ustunde (blok ustu y + 0.5)
                     g.spawn = vec3(cell.0 as f32, cell.1 as f32 + 0.5, cell.2 as f32);
+                    g.own_bed = true;
                     g.world.unsaved_changes = true;
                     if !is_client && !crate::daytime::is_day(g.world.time_of_day) {
                         g.world.time_of_day = crate::daytime::MORNING_HOUR;
