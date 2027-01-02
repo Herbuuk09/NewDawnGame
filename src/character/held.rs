@@ -31,7 +31,7 @@ pub(super) fn draw_item(m: Mat4, id: u8, textures: &HashMap<(u8, u8), Texture2D>
         }
         return;
     }
-    add_item(&mut batch, &(m * item_place(id)), id, 0);
+    add_item(&mut batch, &(m * item_place(id)), id, 0, None);
     batch.flush();
     let mut fire = CubeBatch::new();
     add_item_flame(&mut fire, &(m * item_place(id)), id, 0);
@@ -69,20 +69,21 @@ pub fn lying_item(id: u8) -> Mat4 {
 }
 
 /// Esyanin voxel modelini ekler; `level`: incelik (bkz. item_models::level_at).
-/// Modeli yoksa (blok) false
-pub fn add_item(batch: &mut CubeBatch, m: &Mat4, id: u8, level: usize) -> bool {
+/// `eye`: bakilan yer; verilirse arkasi donuk yuzler hic islenmez (modeller
+/// kapalidir, gorunmezler). Modeli yoksa (blok) false
+pub fn add_item(batch: &mut CubeBatch, m: &Mat4, id: u8, level: usize, eye: Option<Vec3>) -> bool {
     let Some((model, tint)) = crate::item_models::find(id) else {
         return false;
     };
     // Modelin yumusak golgesi dokusunda; dunyadaki yon yalnizca biraz ekler
     let shades = crate::item_models::DIRS.map(|d| {
         let k = 0.62 + 0.42 * models::face_shade(m.transform_vector3(d).normalize_or_zero(), 1.0);
-        Color::new(tint.r * k, tint.g * k, tint.b * k, 1.0)
+        tinted(Color::new(tint.r * k, tint.g * k, tint.b * k, 1.0))
     });
+    let eye = eye.map(|e| m.inverse().transform_point3(e));
     let texture = crate::item_models::texture();
-    for q in &model.levels[level].quads {
-        batch.quad(Some(&texture), m, q.corners, q.uv, shades[q.dir]);
-    }
+    let faces = model.levels[level].quads.iter().filter(|q| eye.is_none_or(|e| crate::item_models::DIRS[q.dir].dot(e - q.corners[0]) > 0.0));
+    batch.quads(&texture, m, faces.map(|q| (&q.corners, &q.uv, shades[q.dir])));
     true
 }
 

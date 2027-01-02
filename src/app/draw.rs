@@ -73,7 +73,7 @@ pub(super) fn last_moment(g: &Game) -> (Vec3, Pose, Vec3) {
 /// Oyuncular, hayvanlar, esyalar ve kapilar da golge haritasina cizilir
 fn draw_entity_shadows(
     g: &mut Game,
-    gfx: &Gfx,
+    gfx: &mut Gfx,
     net: &Net,
     pose: &Pose,
     (frame, pass): (crate::render::ShadowFrame, miniquad::RenderPass),
@@ -83,6 +83,11 @@ fn draw_entity_shadows(
     // Yerden yukseldikce oyuncunun golgesi kuculur, sonunda kaybolur
     let own_shadow = shadow_size(&g.world, g.player.render_pos());
     for cascade in frame.stale() {
+        let used = std::cell::Cell::new(0);
+        let mark = |_: u64, min: Vec3, max: Vec3| {
+            used.set(used.get() | frame.tiles(cascade, min, max, rel));
+            true
+        };
         set_camera(&crate::render::ShadowCamera(frame.cascade(cascade), frame.viewport(cascade)));
         unsafe {
             let gl = get_internal_gl().quad_gl;
@@ -90,9 +95,10 @@ fn draw_entity_shadows(
             gl.push_model_matrix(Mat4::from_translation(-rel));
         }
         crate::character::clear_light_tint();
-        sky::draw_special_blocks(&g.world, &gfx.textures.blocks, camera_position, &crate::render::SceneLight::default(), &|_, _, _| true);
+        sky::draw_special_blocks(&g.world, &gfx.textures.blocks, camera_position, &crate::render::SceneLight::default(), &mark);
         if !g.health.dead && own_shadow > 0.02 {
             let feet = own_place(g);
+            mark(0, feet - 0.8, feet + vec3(0.8, 2.0, 0.8));
             let middle = feet + vec3(0.0, 0.9, 0.0);
             let shrink = Mat4::from_translation(middle) * Mat4::from_scale(Vec3::splat(own_shadow)) * Mat4::from_translation(-middle);
             unsafe {
@@ -104,12 +110,15 @@ fn draw_entity_shadows(
             }
         }
         for r in net.remotes.values().filter(|r| r.visible()) {
+            mark(0, r.avatar.place() - 0.8, r.avatar.place() + vec3(0.8, 2.0, 0.8));
             draw_character(r.avatar.place(), &r.avatar.pose(), &r.look, 1.0);
         }
-        draw_corpses(&g.world.corpses, camera_position, &|_| WHITE, &|_, _, _| true);
-        g.mobs.draw_shadows(camera_position, frame.cascade(cascade), rel);
-        g.falling.draw(&gfx.textures.blocks, |_| WHITE, &|_, _, _| true);
-        g.dropped.draw(&gfx.textures.blocks, camera_position, crate::clock::now() as f32, &|_| WHITE, &|_, _, _| true);
+        draw_corpses(&g.world.corpses, camera_position, &|_| WHITE, &mark);
+        g.mobs.draw_shadows(camera_position, frame.cascade(cascade), rel, &mark);
+        g.falling.draw(&gfx.textures.blocks, |_| WHITE, &mark);
+        g.dropped.draw(&gfx.textures.blocks, camera_position, None, crate::clock::now() as f32, &|_| WHITE, &mark);
+        // Cizimler hala sirada: karolar bu an yalnizca arazi
+        gfx.shadow_map.save(cascade, used.get());
         unsafe {
             get_internal_gl().quad_gl.pop_model_matrix();
         }
@@ -224,7 +233,8 @@ impl App {
         }
         // Sahne ekrana: MSAA indirme / FXAA (Dev-A, render/target.rs)
         if let Some(frame) = self.gfx.post_frame.take() {
-            self.gfx.scene_target.present(&frame);
+            let waking = self.state == State::Intro;
+            self.gfx.scene_target.present(&frame, waking);
         }
         mark("arayuz");
         if self.state == State::Intro {
@@ -358,6 +368,7 @@ impl App {
             voxels,
             tones,
             water: Vec4::ZERO,
+            rel,
             sunlit: map.is_some(),
             fog: sky::fog(g.world.time_of_day, crate::clock::now() as f32, camera_position.y, gfx.fog_ground),
             dt: f.dt,
@@ -368,7 +379,9 @@ impl App {
             },
         });
         mark("gokyuzu");
-        crate::render::set_hdr(gfx.scene_target.hdr());
+        let halves = gfx.scene_target.halves();
+        gfx.chunk_renderer.halves = halves;
+        crate::render::set_hdr(gfx.scene_target.hdr(), halves);
         crate::render::set_bright_view(render_camera.matrix(), rel);
         set_camera(&render_camera);
         // macroquad ile cizilenler (oyuncular, hayvanlar, esyalar, parcaciklar,
@@ -377,7 +390,8 @@ impl App {
             get_internal_gl().quad_gl.push_model_matrix(Mat4::from_translation(-rel));
         }
         gfx.scene_target.bind();
-        clear_background(daytime::sky_color(g.world.time_of_day));
+        // Kubbe her yeri orter; siyah temizlik ekran kartinda bedavadir
+        clear_background(BLACK);
         // Isik: gokyuzu isigi gun isigiyla (gece ay isigi kadar), mesale rengi
         let day = daytime::daylight(g.world.time_of_day);
         let warm = t.light_warm;
@@ -440,7 +454,16 @@ impl App {
         gfx.view_proj = camera.matrix();
         let chosen = locked.map_or(gfx.view_proj, |s| s.view_proj);
         let draw_started = Instant::now();
-        gfx.probe.begin(self.settings.occlusion_culling && !g.world.fading(), locked.is_some(), camera_position, g.world.remeshed);
+        let culling = Culling {
+            frustum: self.settings.frustum_culling,
+            backface: self.settings.backface_culling,
+            occlusion: self.settings.occlusion_culling,
+            sprigs: self.settings.leaf_quality > 0,
+        };
+        gfx.selection = gfx.selection.take().filter(|s| locked.is_none() && s.fits(&g.world, chosen, seen_from, f.chunk, f.radius, culling));
+        if gfx.selection.is_none() {
+            gfx.probe.begin(self.settings.occlusion_culling && !g.world.fading(), locked.is_some(), camera_position, g.world.remeshed);
+        }
         mark("secim");
         let (stats, late) = draw_chunks(
             &g.world,
@@ -453,21 +476,17 @@ impl App {
             seen_from,
             f.chunk,
             f.radius,
-            Culling {
-                frustum: self.settings.frustum_culling,
-                backface: self.settings.backface_culling,
-                occlusion: self.settings.occlusion_culling,
-                sprigs: self.settings.leaf_quality > 0,
-            },
+            culling,
             &gfx.occlusion.hidden,
             &mut gfx.probe,
             &scene_light,
             &shadow,
+            &mut gfx.selection,
         );
         gfx.render_stats = stats;
         mark("gokyuzu_cizim");
         let (hour, scattering) = (g.world.time_of_day, self.settings.atmospheric_scattering);
-        crate::render::draw_sky(|| sky::draw_sky_bodies(camera_position, hour, crate::clock::now() as f32, scattering));
+        gfx.sky_mesh.draw((gfx.scene_target.pass(), gfx.scene_target.size()), camera_position, hour, scattering, || sky::sky_shapes(hour, crate::clock::now() as f32, scattering));
         mark("varliklar");
         // Mesale ve kapilar (ince geometri: ayri cizilir)
         let now = get_time();
@@ -523,7 +542,7 @@ impl App {
             b.add(bench::S_MOB_DRAW, mobs_started);
         }
         g.falling.draw(&gfx.textures.blocks, tint, &seen);
-        g.dropped.draw(&gfx.textures.blocks, seen_from, crate::clock::now() as f32, &tint, &seen);
+        g.dropped.draw(&gfx.textures.blocks, seen_from, Some(camera_position), crate::clock::now() as f32, &tint, &seen);
         let target = (gfx.scene_target.pass(), gfx.scene_target.size());
         sky::draw_clouds(&mut gfx.cloud_mesh, target, (render_camera.matrix(), rel, camera_position), g.world.time_of_day, hours);
         crate::character::clear_light_tint();
@@ -537,13 +556,16 @@ impl App {
         // Su en son: icinde kalan govde, esya ve bloklari orter; alttan
         // bakinca da gokyuzu ve bulutlar onun arkasinda kalir
         mark("su");
-        let behind = if late.water.is_empty() && late.fading_water.is_empty() { None } else { gfx.scene_target.copy_depth(late.water_area) };
+        let kept_water = gfx.selection.as_mut().map(|s| std::mem::take(&mut s.water)).unwrap_or_default();
+        let surface = if late.kept { Pieces::Kept(&kept_water) } else { Pieces::Fresh(&late.water) };
+        let behind = if surface.is_empty() && late.fading_water.is_empty() { None } else { gfx.scene_target.copy_depth(late.water_area) };
         let water = crate::render::ChunkPass::Water { behind, near: camera.z_near, far: camera.z_far };
-        for (items, layer) in [(&late.water, water), (&late.fading, crate::render::ChunkPass::Fading), (&late.fading_water, water)] {
+        let mut drawn_water = Default::default();
+        for (i, (items, layer)) in [(surface, water), (Pieces::Fresh(&late.fading), crate::render::ChunkPass::Fading), (Pieces::Fresh(&late.fading_water), water)].into_iter().enumerate() {
             if items.is_empty() {
                 continue;
             }
-            gfx.chunk_renderer.draw(
+            let batch = gfx.chunk_renderer.draw(
                 gfx.scene_target.pass(),
                 gfx.scene_target.size(),
                 render_camera.matrix(),
@@ -556,6 +578,12 @@ impl App {
                 camera_position - rel,
                 &mut gfx.probe,
             );
+            if i == 0 {
+                drawn_water = batch;
+            }
+        }
+        if let Some(s) = gfx.selection.as_mut() {
+            s.water = if late.kept { kept_water } else { drawn_water };
         }
 
         unsafe {
@@ -566,7 +594,7 @@ impl App {
         if view.draw_hand && !g.health.dead && pose.ledge.x <= 0.0 {
             draw_hand(g, gfx, f, rel);
         }
-        crate::render::set_hdr(false);
+        crate::render::set_hdr(false, false);
     }
 
     /// Diger oyuncularin isimleri (kafalarinin ustunde)

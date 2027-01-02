@@ -147,6 +147,19 @@ impl CubeBatch {
         i.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
+    /// Ayni dokudan cok sayida dortgen (`quad` gibi); renkler isikla carpilmis gelir
+    pub(super) fn quads<'a>(&mut self, texture: &Texture2D, m: &Mat4, quads: impl Iterator<Item = (&'a [Vec3; 4], &'a [[f32; 2]; 4], Color)>) {
+        let part = self.part(Some(texture), 4);
+        for (corners, uv, color) in quads {
+            if part.1.len() + 4 > crate::MAX_DRAW_VERTICES - 64 {
+                Self::draw_part(part);
+            }
+            let base = part.1.len() as u16;
+            part.1.extend([0, 1, 2, 3].map(|k| Vertex::new2(m.transform_point3(corners[k]), Vec2::from(uv[k]), color)));
+            part.2.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
+        }
+    }
+
     /// Yuz basina dokulu kup (`draw_block_cube_faces` ile ayni geometri / UV)
     pub fn block_cube(&mut self, m: &Mat4, center: Vec3, size: Vec3, textures: [&Texture2D; CUBE_FACES], color: Color) {
         for (f, (corners, uv)) in block_cube_corners(center, size).into_iter().enumerate() {

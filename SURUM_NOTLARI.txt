@@ -5,6 +5,17 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.35.0 ===
+
+Performans
+- En yuksek goruntu ayarlarinda FPS iki kata, suda uc kata yaklasti. Olcum (1280x720): dahili Radeon 740M manzarada 39 -> 67, suda 20 -> 61; RTX 5050 manzarada 178 -> yaklasik 300, suda 133 -> yaklasik 270.
+- Golgeler, isik, sudaki yansima ve gokyuzu daha az isle cizilir, goruntu ayni kalir.
+- Agir isik hesaplari karelere bolundu: kareler arasi sure daha esit.
+- FPS ekranin hizinda takiliyorsa Ayarlar > VSync kapatilinca artis gorunur.
+
+Degisiklik
+- Su dalgalarinin deseni biraz degisti.
+
 === Pre-Alpha v0.34.2 ===
 
 Duzeltme

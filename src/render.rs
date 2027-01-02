@@ -12,13 +12,16 @@ mod postfx;
 pub mod pool;
 mod postfx_shaders;
 mod probe;
+mod rate;
 mod shadow;
+mod sky;
 mod target;
 mod voxels;
 mod water;
 pub use atlas::*;
 pub use clouds::*;
 pub use flame::*;
+pub use sky::{SkyMesh, SkyShape, SkyVertex};
 pub use gles::portable;
 use gles::glsl_sources;
 pub use mesh::*;
@@ -54,6 +57,16 @@ vec3 fine_pos(float top, float l) {
 float uv_unit(float top) { return top >= 16.0 ? 0.0625 : 1.0; }
 "#;
 
+/// Kucuk renk biciminin (target.rs SMALL_FORMAT: 6, 6 ve 5 bit) basamaklari
+/// gorunmesin: 4x4 desen, bir basamak genisliginde
+const DITHER_GLSL: &str = r#"
+float bayer(vec2 p) { p = mod(floor(p), 2.0); return fract(p.x * 0.5 + p.y * 0.75); }
+vec3 dither(vec3 c, float amount) {
+    float at = bayer(gl_FragCoord.xy) + bayer(gl_FragCoord.xy * 0.5) * 0.25 - 0.46875;
+    return max(c + exp2(floor(log2(max(c, 0.0001)))) * vec3(0.015625, 0.015625, 0.03125) * (at * amount), 0.0);
+}
+"#;
+
 /// `PLACE`: mesh kokeni (GpuMesh::origin), cizim kokune gore. Havuzda (pool.rs)
 /// vertex'in tampondaki yerinden bulunur ve `Origin` cizim kokunun tersidir.
 const PLACE_GLSL: [&str; 2] = [
@@ -71,6 +84,7 @@ fn terrain_source(source: &str, pooled: bool, kind: &str) -> String {
         .replace("//VOXELS", VOXEL_GLSL)
         .replace("//WAVES", WAVE_GLSL)
         .replace("//FINE", FINE_GLSL)
+        .replace("//DITHER", DITHER_GLSL)
 }
 
 const CHUNK_VERTEX: &str = r#"#version 100
@@ -162,18 +176,34 @@ uniform highp vec4 Eye;
 uniform sampler2D Clouds;
 uniform highp vec4 Cloud;
 // Sudaki yansima (isin izleme): gokyuzunun rengi ufukta (Gunes'in tarafi ve
-// karsisi) ve tepede. SkySun.w: acik, SkyFar.w: bulutun parlakligi
+// karsisi) ve tepede. SkySun.w: acik, SkyFar.w: bulutun parlakligi, SkyTop.w: bloklarin bittigi yukseklik
 uniform mediump vec4 SkySun;
 uniform mediump vec4 SkyFar;
-uniform highp vec3 SkyTop;
+uniform highp vec4 SkyTop;
 //VOXELS
 //WAVES
+//DITHER
 // Akinti (rg: hiz, b: cevredeki engeller, a: su) ve halkalar (rg: egim, b: sirt; blok basina 4)
 uniform sampler2D Flow;
 uniform sampler2D Ripple;
 // Suyun arkasindaki sahnenin derinligi; xy: yakin, uzak, zw: 1 / ekran (0: derinlik yok)
 uniform sampler2D Behind;
 uniform highp vec4 Deep;
+// Dalganin ve doku ton farkinin hazir gurultusu (`noise_pixels`)
+uniform sampler2D Tone;
+
+// Turevlerin olculdugu aralik: bir piksel, `ND_COARSE`da iki
+#ifdef ND_COARSE
+const float PIXEL = 0.5;
+#else
+const float PIXEL = 1.0;
+#endif
+#ifdef ND_SOLID
+const bool gone = false;
+#else
+// Delikli dokunun cizilmeyen pikseli (`ND_QUAD`)
+bool gone = false;
+#endif
 
 // Hucrenin isigi: rgb = renk * parlaklik, a = isigin gokyuzunden gelen payi.
 // Ayni formul: SceneLight::tint. `n` = yuzun yonu (bilinmiyorsa 0)
@@ -206,6 +236,93 @@ vec4 cell_light(vec3 n) {
 // Gunes gormeyen yerin payi ve dogrudan isigin gucu (tepe yuzu oglen ~1.3)
 const float AMBIENT = 0.62;
 const float DIRECT = 0.74;
+
+#if defined(ND_QUAD) || defined(ND_COARSE)
+#ifdef ND_QUAD
+const float LANES = 4.0;
+// Ekranin bir pikseline inen 2x2 pikselin ortalamasi; dordunde de ayni cikar
+vec3 quad_mean(vec3 v) {
+    vec2 side = mod(floor(gl_FragCoord.xy), 2.0) - 0.5;
+    v -= side.x * dFdxFine(v);
+    return v - side.y * dFdyFine(v);
+}
+#else
+const float LANES = 1.0;
+vec3 quad_mean(vec3 v) { return v; }
+#endif
+
+// `at` cevresindeki dort doku pikseli (`s`e gore egimli duzlemle): golgede mi
+// (0 / 1); `depth`: derinlikleri
+vec4 shadow_four(vec3 s, vec2 o, vec2 slope, float tile, out vec4 depth) {
+    highp vec2 at = s.xy + o;
+    depth = textureGather(ShadowMap, vec2(at.x * 0.5 + tile, at.y));
+    // Okunan piksellerin ortalari, `s`ten uzaklik olarak
+    highp vec2 low = (floor(at / Shadow.x - 0.5) + 0.5) * Shadow.x - s.xy;
+    vec4 x = low.x + vec4(0.0, Shadow.x, Shadow.x, 0.0);
+    vec4 y = low.y + vec4(Shadow.x, Shadow.x, 0.0, 0.0);
+    return step(depth, s.z + x * slope.x + y * slope.y - 0.03 / Shadow.w);
+}
+
+// Bir haritadan golge: once kapatan aranir, sonra kenarin genisligince
+// ornek alinir; her okuma dort doku pikselidir. `ND_QUAD`da okumalari dort piksel paylasir ve ayni sonucu alir
+// (ekranda zaten ortalanirlar); yuzun disina tasan (cizilmeyen) piksel sayilmaz.
+// Degiskenler asagidaki tek pikselli hali gibi.
+vec2 map_shadow(vec3 s, vec3 nl, float ndl, float radius, float tile, float lift) {
+    float blocks = 2.0 * radius;
+    float texel = Shadow.x * blocks;
+    vec2 slope = ndl > 0.0 ? nl.xy / max(nl.z, 0.12) * (radius / Shadow.w) : vec2(0.0);
+    if (lift > 0.0) slope *= smoothstep(0.0, 0.1, ndl);
+    vec2 pixel = floor(gl_FragCoord.xy);
+    float turn = 6.28318 * fract(52.9829189 * fract(dot(floor(pixel * 0.5), vec2(0.06711056, 0.00583715))));
+#ifdef ND_QUAD
+    vec2 odd = mod(pixel, 2.0);
+    float mine = gl_HelperInvocation || gone ? 0.0 : 1.0;
+    float q = odd.x + 2.0 * odd.y;
+#else
+    const float mine = 1.0;
+    const float q = 0.0;
+#endif
+    // Altin aci sarmali: her adimda `LANES` kez altin aci
+#ifdef ND_QUAD
+    const mat2 STEP = mat2(-0.9847135, -0.1741818, 0.1741818, -0.9847135);
+    vec2 start = vec2(cos(turn + q * 2.3999632), sin(turn + q * 2.3999632));
+#else
+    const mat2 STEP = mat2(-0.7373688, 0.6754903, -0.6754903, -0.7373688);
+    vec2 start = vec2(cos(turn), sin(turn));
+#endif
+    vec2 spin = start;
+    float search = max(0.3, texel * 2.0) / blocks;
+    vec2 seen = vec2(0.0);
+    vec4 d;
+    // Yakin haritada ayni yol daha cok doku pikselidir
+    float looks = LANES == 1.0 && tile > 0.25 ? 6.0 : 4.0;
+    for (float i = q; i < looks; i += LANES) {
+        vec4 hit = shadow_four(s, spin * (sqrt((i + 0.5) / looks) * search), slope, tile, d);
+        spin = STEP * spin;
+        seen += vec2(dot(hit, vec4(0.25)), dot(hit, s.z - d) * 0.25);
+    }
+    vec3 sum = quad_mean(vec3(seen, LANES == 1.0 ? looks : 1.0) * mine);
+    if (sum.x <= 0.0) return vec2(1.0, 0.0);
+    float gap = max(sum.y / sum.x, 0.0) * 2.0 * Shadow.w;
+    if (sum.x >= sum.z) return vec2(0.0, gap);
+    float width = clamp(gap * 0.010, texel * 1.5, max(0.25, texel * 1.5)) / blocks;
+    // Dortlu okuma kenari yarim piksel genisletir: sarmal o kadar daralir
+    width = sqrt(width * width - Shadow.x * Shadow.x);
+    // Keskin kenar birkac doku pikselidir, genis kenar kumlanmasin diye cok okunur
+    float wide = width / Shadow.x;
+    float each = ceil(clamp(wide * 2.0, Shadow.z * 0.17, Shadow.z * 0.67) / LANES);
+    float open = 0.0;
+    spin = start;
+    for (float i = 0.0; i < each; i++) {
+        open += dot(vec4(1.0) - shadow_four(s, spin * (sqrt((i * LANES + q + 0.5) / (each * LANES)) * width), slope, tile, d), vec4(0.25));
+        spin = STEP * spin;
+    }
+    vec3 all = quad_mean(vec3(open / each, 1.0, 0.0) * mine);
+    return vec2(all.x / all.y, gap);
+}
+#else
+// Dort piksel ayni yoldan gitsin diye (`ND_QUAD`); burada her piksel kendi yolunda
+vec3 quad_mean(vec3 v) { return v; }
 
 // Bir haritadan golge. `s`: haritadaki yer (0..1), `radius`: haritanin
 // yaricapi (blok), `tile`: ikili dokunun hangi yarisi, `lift`: `soft_shadow`. x: isik goruyor mu
@@ -250,6 +367,7 @@ vec2 map_shadow(vec3 s, vec3 nl, float ndl, float radius, float tile, float lift
     }
     return vec2(open / Shadow.z, gap);
 }
+#endif
 
 // x, y: `map_shadow`; z: haritanin kenarina yakinlik (1 = harita yok).
 // `lift`: yer, yuzun bu kadar blok onunden olculur
@@ -261,14 +379,15 @@ vec3 soft_shadow(vec3 n, float ndl, float lift) {
     vec3 near = vec3(far.xy * Near.x + Near.yz, far.z) + nf * vec3(Near.x, Near.x, 1.0) * (texel * Near.w * 0.7 + lift);
     far += nf * (texel * Shadow.y * 0.7 + lift);
     vec2 ne = abs(near.xy);
-    float leave = smoothstep(0.86, 0.96, max(ne.x, ne.y));
+    vec2 fe = abs(far.xy);
+    vec2 use = quad_mean(vec3(smoothstep(0.86, 0.96, max(ne.x, ne.y)), smoothstep(0.86, 0.98, max(fe.x, fe.y)), 0.0)).xy;
+    float leave = use.x;
     vec2 close = vec2(1.0, 0.0);
     if (leave < 1.0) {
         close = map_shadow(near * 0.5 + 0.5, nl, ndl, Near.w, 0.5, lift);
         if (leave <= 0.0) return vec3(close, 0.0);
     }
-    vec2 fe = abs(far.xy);
-    float edge = smoothstep(0.86, 0.98, max(fe.x, fe.y));
+    float edge = use.y;
     if (edge >= 1.0) return vec3(1.0, 0.0, 1.0);
     vec2 wide = map_shadow(far * 0.5 + 0.5, nl, ndl, Shadow.y, 0.0, lift);
     return vec3(mix(close, wide, leave), edge);
@@ -308,23 +427,39 @@ vec3 sky_seen(vec3 p, vec3 d) {
     return c;
 }
 
-// Isin izleme: bloktan bloga ilerler, ilk dolu blogun isikli rengi; yoksa gokyuzu
+// Isin izleme: bloktan bloga ilerler, ilk dolu blogun isikli rengi; yoksa
+// gokyuzu. Bos hucre, icinde durdugu bos kupun enini tasir (voxels.rs `pack`):
+// kup tek adimda gecilir, ugranan dolu blok degismez.
 vec3 trace(vec3 p, vec3 d) {
     highp vec3 o = p + 0.5;
     highp vec3 cell = floor(o);
     vec3 s = vec3(d.x < 0.0 ? -1.0 : 1.0, d.y < 0.0 ? -1.0 : 1.0, d.z < 0.0 ? -1.0 : 1.0);
     vec3 dd = 1.0 / max(abs(d), vec3(0.0001));
     highp vec3 next = (s * (cell - o) + s * 0.5 + 0.5) * dd;
+    // Hacimden ya da yansimanin sondugu uzakliktan (52 blok) cikana dek
+    highp vec3 wall = mix(vec3(Eye.x - 52.0, 0.0, Eye.z - 52.0), vec3(Eye.x + 52.0, min(SkyTop.w - 0.5, 127.4), Eye.z + 52.0), step(0.0, s));
+    highp vec3 ends = (wall + 0.5 - o) * s * dd;
+    highp float end = min(ends.x, min(ends.y, ends.z));
+    float size = 1.0;
     for (int i = 0; i < 96; i++) {
-        vec3 m = next.x < next.y ? (next.x < next.z ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0))
-                                 : (next.y < next.z ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0));
-        next += m * dd;
-        cell += m * s;
+        // Kupten cikmadan her eksende atilabilen adim ve cikilan uzaklik
+        vec3 at = mod(cell + vec3(Vox.z, 0.0, Vox.w), size);
+        vec3 room = mix(at, size - 1.0 - at, step(0.0, s));
+        highp vec3 leave = next + room * dd;
+        vec3 m = leave.x < leave.y ? (leave.x < leave.z ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0))
+                                   : (leave.y < leave.z ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0));
+        highp float now = dot(leave, m);
+        if (now >= end) break;
+        vec3 steps = mix(clamp(ceil((now - next) / dd), vec3(0.0), room), room + 1.0, m);
+        next += steps * dd;
+        cell += steps * s;
+        vec4 v = vox_color(cell, 0.0);
+        if (v.a < 0.5) {
+            size = floor(v.b * 255.0 + 0.5);
+            continue;
+        }
         // Uzaktaki blogun yansimasi gokyuzune karisir
         float close = vox_near(cell, Eye.xyz, 36.0, 52.0);
-        if (close <= 0.0 || !vox_inside(cell)) break;
-        vec4 v = vox_color(cell, 0.0);
-        if (v.a < 0.5) continue;
         vec3 front = cell - m * s;
         vec2 l = FLAT_SAMPLE(VoxLight, vox_uv(front, 0.0)).rg;
         float sky = l.r * Light.x;
@@ -357,22 +492,32 @@ float ring_noise(highp vec2 p, float size) {
     return mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y);
 }
 
+// `ring_noise`, sayilari hazir dokudan (`NOISES`); `from`: oradaki yeri
+float ready_noise(highp vec2 p, float size, vec2 from) {
+    p = mod(p, size);
+    highp vec2 i = floor(p);
+    vec2 f = p - i;
+    return FLAT_SAMPLE(Tone, (i + f * f * (3.0 - 2.0 * f) + from + 0.5) / 1024.0).r;
+}
+#define WIDE_WAVE(p) ready_noise(p, 288.0, vec2(0.0))
+#define FINE_WAVE(p) ready_noise(p, 672.0, vec2(292.0, 0.0))
+
 // Dalganin yuksekligi, `p` dunyadaki yer. Durgun suda yerinde kipirdar;
 // akintida desen suyla ilerler (iki kopya halinde: biri basa donerken digeri
 // gorunur), akis zayifladikca durgun hale karisir.
 float water_height(highp vec2 p, float t) {
     vec2 sway = vec2(sin(t * 0.3), cos(t * 0.4)) * 0.7;
-    float h = (ring_noise(p * 1.125 + sway, 288.0) - 0.5) * 1.15 + (ring_noise(p * 2.625 - sway.yx * 1.4, 672.0) - 0.5) * 0.7;
+    float h = (WIDE_WAVE(p * 1.125 + sway) - 0.5) * 1.15 + (FINE_WAVE(p * 2.625 - sway.yx * 1.4) - 0.5) * 0.7;
     vec2 v = (EXACT_SAMPLE(Flow, (p + 0.5) / 256.0).rg - 128.0 / 255.0) * 4.0;
     float moving = smoothstep(0.04, 0.35, length(v));
     if (moving > 0.0) {
         // Kopyalar her yerde ayni anda degismesin
-        float phase = t / 3.9269908 + ring_noise(p * 0.125, 32.0);
+        float phase = t / 3.9269908 + ready_noise(p * 0.125, 32.0, vec2(52.0, 292.0));
         float a = fract(phase);
         highp vec2 pa = p - v * ((a - 0.5) * 3.9269908);
         highp vec2 pb = p - v * ((fract(phase + 0.5) - 0.5) * 3.9269908);
-        float ha = ring_noise(pa * 1.125, 288.0) * 1.15 + ring_noise(pa * 2.625, 672.0) * 0.6;
-        float hb = ring_noise(pb * 1.125 + 31.0, 288.0) * 1.15 + ring_noise(pb * 2.625 + 57.0, 672.0) * 0.6;
+        float ha = WIDE_WAVE(pa * 1.125) * 1.15 + FINE_WAVE(pa * 2.625) * 0.6;
+        float hb = WIDE_WAVE(pb * 1.125 + 31.0) * 1.15 + FINE_WAVE(pb * 2.625 + 57.0) * 0.6;
         h = mix(h, mix(ha, hb, abs(a - 0.5) * 2.0) - 0.875, moving);
     }
     float ring = 1.0 - smoothstep(22.0, 28.0, distance(p, Eye.xz + Wave.xy + 256.0 * floor((p - Eye.xz - Wave.xy) / 256.0 + 0.5)));
@@ -475,12 +620,11 @@ vec4 water_ceiling(vec4 c, vec2 tilt) {
 // Ayni dokunun tekrari goze batmasin: blogun yerinden varyant, ayna ve
 // ceyrek donus secilir. Doku yeri dunyadan gelir: birlestirilmis yuzler
 // yeniden kurulunca secim degismez. xy: dokudaki yer (0..1), z: varyant,
-// w: bloklar boyunca suren hafif ton farki
-vec4 varied_uv() {
-    vec3 n = floor(face_normal() + 0.5);
+// w: bloklar boyunca suren hafif ton farki (`toned`). `n`: yuzun yonu
+vec4 varied_uv(vec3 n, highp vec3 pos, bool toned) {
     // wpos kameranin cevresine gore: Wave.xy dunyadaki yere cevirir (256'da
     // basa doner; asagidaki ton deseni de)
-    highp vec3 p = wpos + 0.5 + vec3(Wave.x, 0.0, Wave.y);
+    highp vec3 p = pos + 0.5 + vec3(Wave.x, 0.0, Wave.y);
     highp vec3 b = mod(floor(p - n * 0.25), 256.0);
     highp vec2 at = abs(n.y) > 0.5 ? p.xz : vec2(p.x * n.z - p.z * n.x, -p.y);
     highp vec3 h = fract((b + n * 7.0) * vec3(0.1031, 0.1030, 0.0973));
@@ -493,8 +637,9 @@ vec4 varied_uv() {
         if (mod(floor(turn), 2.0) > 0.5) f = vec2(-f.y, f.x);
         if (turn >= 2.0) f = -f;
     }
+    if (!toned) return vec4(clamp(f + 0.5, 0.0, 0.9999), floor(pick), 1.0);
     highp vec2 wide = floor(at * 16.0) / 16.0;
-    float tone = ring_noise(wide * 0.1875 + b.y * 3.0 * abs(n.y), 48.0) * 0.65 + ring_noise(wide * 0.5625 + 40.0, 144.0) * 0.35;
+    float tone = ready_noise(wide * 0.1875 + b.y * 3.0 * abs(n.y), 48.0, vec2(0.0, 292.0)) * 0.65 + ready_noise(wide * 0.5625 + 40.0, 144.0, vec2(0.0, 344.0)) * 0.35;
     return vec4(clamp(f + 0.5, 0.0, 0.9999), floor(pick), 0.95 + 0.10 * tone);
 }
 
@@ -516,7 +661,7 @@ vec3 sunlight(vec3 albedo) {
     bool wet = lit.w < -0.5;
     float vis = 0.0;
     // Dogrudan isik almayan yerde golge ve bulut sonucu degistirmez
-    if (direct * share > 0.0 && (wet || lit.y > 0.0)) {
+    if (quad_mean(vec3(direct * share > 0.0 && (wet || lit.y > 0.0) ? 1.0 : 0.0)).x > 0.0) {
         // Isigin yalayip gectigi kar yuzu (oglen dogu ve bati) isigi yine icine alir;
         // haritada kendi golgesine bir girip bir cikar, blok blok yanip sonerdi
         float lift = snow * 0.45 * (1.0 - smoothstep(0.1, 0.35, abs(ndl)));
@@ -548,13 +693,27 @@ void main() {
     // (eskiden kenardaki pikseller yarim cizilir, desen blok sinirinda bozulurdu)
     // Bitkide tekrar yok: MSAA'da kenar pikseli dokunun disina tasip basa
     // sarar, otun dibi tepesinde havada kesik koyu bir cizgi olurdu
+#ifdef ND_COARSE
+    // Isik ekran pikseli basina bir kez, doku eskisi gibi dort yerden
+    vec3 across = floor(face_normal() + 0.5);
+    vec4 mean = vec4(0.0);
+    float tone = 1.0;
+    for (int i = 0; i < 4; i++) {
+    vec2 corner = vec2(float(i & 1), float(i >> 1)) * 0.5 - 0.25;
+    vec4 at = vec4(fract(uv + dFdx(uv) * corner.x + dFdy(uv) * corner.y), 0.0, 1.0);
+    if (cell.z > 0.5) {
+        at = varied_uv(across, wpos + dFdx(wpos) * corner.x + dFdy(wpos) * corner.y, i == 0);
+        if (i == 0) tone = at.w;
+    }
+#else
 #ifdef ND_SOLID
     vec4 at = vec4(fract(uv), 0.0, 1.0);
 #else
     vec4 at = vec4(lit.w > 2.5 ? clamp(uv, 0.0, 0.9999) : fract(uv), 0.0, 1.0);
 #endif
 #ifdef ND_DERIV
-    if (cell.z > 0.5) at = varied_uv();
+    if (cell.z > 0.5) at = varied_uv(floor(face_normal() + 0.5), wpos, true);
+#endif
 #endif
     highp vec2 t = (floor(at.xy * (0.5 / Inset.x)) + 0.5) * (2.0 * Inset.x);
     // MIPMAP (Dev-A): ATLAS_SAMPLE seviyeyi fract'siz UV'den secer (dikis
@@ -562,11 +721,23 @@ void main() {
     // Inset.z / Inset.w: mipmap'li atlasta doku yuvanin ortasinda (bkz.
     // BlockAtlas::shader_inset; mipmap kapaliyken 1 ve 0, eskisiyle ayni).
     gl_FragColor = ATLAS_SAMPLE(Texture, cell.xy + (Inset.w + t * Inset.z + vec2(at.z, 0.0)) * Inset.y,
-        uv * (Inset.z * Inset.y));
+        uv * (Inset.z * Inset.y * PIXEL));
+#ifdef ND_COARSE
+    mean += gl_FragColor * 0.25;
+    }
+    gl_FragColor = vec4(mean.rgb * tone, mean.a);
+#else
     gl_FragColor.rgb *= at.w;
+#endif
 #ifndef ND_SOLID
     // Cam gibi delikli dokular: saydam pikseller cizilmez (su gecisinde 0)
-    if (gl_FragColor.a < Light.w) discard;
+    gone = gl_FragColor.a < Light.w;
+#ifdef ND_QUAD
+    // Dordu de bos degilse komsulari golgeyi paylassin diye sonda atilir
+    if (quad_mean(vec3(gone ? 0.0 : 1.0)).x <= 0.0) discard;
+#else
+    if (gone) discard;
+#endif
 #endif
 #ifdef ND_DERIV
 #ifdef ND_WATER
@@ -577,7 +748,7 @@ void main() {
     if (top) {
         float far = distance(wpos, Eye.xyz);
         // Bir ekran pikseline sigan su karesi: uzakta desen titremeden silinir
-        highp vec2 wide = max(abs(dFdx(wpos.xz)), abs(dFdy(wpos.xz))) * 8.0;
+        highp vec2 wide = max(abs(dFdx(wpos.xz)), abs(dFdy(wpos.xz))) * (8.0 * PIXEL);
         float fine = 1.0 - smoothstep(1.0, 4.0, max(wide.x, wide.y));
         highp vec2 at = mod(wpos.xz + Wave.xy, 256.0);
         vec3 waves = water_waves(at, fine);
@@ -610,8 +781,14 @@ void main() {
 #endif
     // 2'den parlagi alevdir (postfx.rs bloom); arazi oraya cikmaz
     gl_FragColor.rgb = min(gl_FragColor.rgb, 1.9);
+#if (defined(ND_QUAD) || defined(ND_COARSE)) && !defined(ND_WATER)
+    gl_FragColor.rgb = dither(gl_FragColor.rgb, 1.0);
+#endif
 #ifdef ND_WATER
     if (FADE > 0.0) gl_FragColor.a = (Light.w < 0.25 ? gl_FragColor.a : 1.0) * FADE;
+#endif
+#if defined(ND_QUAD) && !defined(ND_SOLID)
+    if (gone) discard;
 #endif
 }"#;
 
@@ -675,7 +852,7 @@ struct ChunkUniforms {
     cloud: Vec4,
     sky_sun: Vec4,
     sky_far: Vec4,
-    sky_top: Vec3,
+    sky_top: Vec4,
     vox: Vec4,
     wave: Vec4,
     deep: Vec4,
@@ -826,6 +1003,9 @@ pub enum ChunkPass {
 /// hesabi hic bulunmaz; ekran karti arkada kalani boyamadan eler.
 pub struct ChunkRenderer {
     opaque: Program,
+    /// `opaque`, `cut` ve `water`, sahne ekranin iki katiyken (`halves`): bkz. quad_shader_sources
+    quad: Option<[(Program, bool); 3]>,
+    pub halves: bool,
     cut: Program,
     /// Su ve detay gecisi: seffaf ama derinlik yazar: ortam golgesi, sis ve isik
     /// huzmeleri dibin degil su yuzunun derinligini gorur
@@ -837,6 +1017,7 @@ pub struct ChunkRenderer {
     /// Mesh'ler ortak havuzda (pool.rs): doku baglarken miniquad'in istedigi
     /// bos indeks tamponu. None: her mesh kendi tamponuyla cizilir
     pooled: Option<miniquad::BufferId>,
+    tone: miniquad::TextureId,
 }
 
 #[derive(Clone, Copy)]
@@ -896,6 +1077,22 @@ fn joined<'a>(ranges: impl Iterator<Item = &'a DrawRange>, mut each: impl FnMut(
     }
 }
 
+/// `Tone` dokusundaki (1024 x 1024) rastgele kareler: yeri (x, y) ve basa
+/// dondugu boy. Su dalgasi (ilk iki, akinti) ve doku tonu (48, 144) okur.
+const NOISES: [(usize, usize, usize); 5] = [(0, 0, 288), (292, 0, 672), (0, 292, 48), (52, 292, 32), (0, 344, 144)];
+
+/// Son sutun ve satir ilkinin aynisi: dogrusal okuma kenarda da dogru
+fn noise_pixels() -> Vec<u8> {
+    let mut pixels = vec![0; 1024 * 1024 * 4];
+    for (left, top, size) in NOISES {
+        for (x, y) in (0..=size).flat_map(|y| (0..=size).map(move |x| (x, y))) {
+            let h = (((x % size) as f64 * 12.9898 + (y % size) as f64 * 78.233).sin() * 43758.5453).rem_euclid(1.0);
+            pixels[((top + y) * 1024 + left + x) * 4..][..4].fill((h * 255.0).round() as u8);
+        }
+    }
+    pixels
+}
+
 impl ChunkRenderer {
     pub fn new() -> Self {
         if pool::start() {
@@ -914,7 +1111,7 @@ impl ChunkRenderer {
         // MIPMAP (Dev-A): GLSL surumune gore aday shader'lar (atlas.rs);
         // hicbiri turev desteklemezse mipmap kapali kalir (mip_ok = false).
         let meta = || ShaderMeta {
-            images: ["Texture", "ShadowMap", "Clouds", "VoxColor", "VoxLight", "Flow", "Ripple", "Behind"].map(String::from).to_vec(),
+            images: ["Texture", "ShadowMap", "Clouds", "VoxColor", "VoxLight", "Flow", "Ripple", "Behind", "Tone"].map(String::from).to_vec(),
             uniforms: UniformBlockLayout {
                 uniforms: vec![
                     UniformDesc::new("Projection", UniformType::Mat4),
@@ -932,7 +1129,7 @@ impl ChunkRenderer {
                     UniformDesc::new("Cloud", UniformType::Float4),
                     UniformDesc::new("SkySun", UniformType::Float4),
                     UniformDesc::new("SkyFar", UniformType::Float4),
-                    UniformDesc::new("SkyTop", UniformType::Float3),
+                    UniformDesc::new("SkyTop", UniformType::Float4),
                     UniformDesc::new("Vox", UniformType::Float4),
                     UniformDesc::new("Wave", UniformType::Float4),
                     UniformDesc::new("Deep", UniformType::Float4),
@@ -953,6 +1150,14 @@ impl ChunkRenderer {
             }
         };
         let (solid, cut) = (lighter("ND_SOLID"), lighter("ND_CUT"));
+        // Delikli doku kaba boyanmaz: deligin kenari ekran pikselinden incedir
+        let mut shared = |kind: &str| {
+            let coarse = kind != "ND_CUT" && rate::available();
+            let [v, f] = quad_shader_sources(&ctx.info().glsl_support, &terrain_source(CHUNK_VERTEX, pooled, kind), &terrain_source(CHUNK_FRAGMENT, pooled, kind), coarse)?;
+            let shader = ctx.new_shader(ShaderSource::Glsl { vertex: &v, fragment: &f }, meta()).map_err(|e| eprintln!("Paylasimli golge kapali ({kind}): {e}")).ok()?;
+            Some((shader, coarse))
+        };
+        let quad = if solid != full { shared("ND_SOLID").zip(shared("ND_CUT")).zip(shared("ND_WATER")) } else { None };
         // [World-RAM] ChunkVertex ile ayni boyut (8 bayt)
         let attributes = [
             VertexAttribute::new("position", VertexFormat::Short4),
@@ -993,19 +1198,30 @@ impl ChunkRenderer {
             let hidden = PipelineParams { color_write: (false, false, false, false), ..opaque_params };
             (Program::new(ctx, solid, attributes, hidden), Program::new(ctx, cut, attributes, opaque_params))
         });
-        let water = Program::new(ctx, full, attributes, PipelineParams { color_blend: blend, ..opaque_params });
+        let water_params = PipelineParams { color_blend: blend, ..opaque_params };
+        let water = Program::new(ctx, full, attributes, water_params);
         let cut = Program::new(ctx, cut, attributes, opaque_params);
+        let quad = quad.map(|((solid, cut), water)| {
+            [(solid, opaque_params), (cut, opaque_params), (water, water_params)].map(|((shader, coarse), params)| (Program::new(ctx, shader, attributes, params), coarse))
+        });
         // Sonuncusu renk yazar: renk yazmayan hat bagli kalsa ilk temizlik bosa giderdi
         let opaque = Program::new(ctx, solid, attributes, opaque_params);
         let ctx = unsafe { get_internal_gl() }.quad_context;
         let pooled = pooled.then(|| ctx.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(&[0u16; 3])));
+        let tone = ctx.new_texture_from_data_and_format(
+            &noise_pixels(),
+            TextureParams { width: 1024, height: 1024, min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default() },
+        );
         Ok(ChunkRenderer {
             opaque,
+            quad,
+            halves: false,
             cut,
             water,
             shadow,
             mip_ok,
             pooled,
+            tone,
         })
     }
 
@@ -1080,15 +1296,16 @@ impl ChunkRenderer {
         view_proj: Mat4,
         rel: Vec3,
         atlas: &BlockAtlas,
-        items: &[DrawItem],
+        items: Pieces,
         layer: ChunkPass,
         light: &SceneLight,
         shadow: &ShadowFrame,
         eye: Vec3,
         probe: &mut Probe,
-    ) {
+    ) -> pool::Batch {
+        let mut kept = pool::Batch::default();
         if items.is_empty() {
-            return;
+            return kept;
         }
         let mut gl = unsafe { get_internal_gl() };
         // Daha once siraya alinmis macroquad cizimleri once islensin
@@ -1122,7 +1339,7 @@ impl ChunkRenderer {
             ),
             sky_sun: light.mirror.map_or(Vec4::ZERO, |m| m.sky.sun.extend(1.0)),
             sky_far: light.mirror.map_or(Vec4::ZERO, |m| m.sky.far.extend(m.cloud)),
-            sky_top: light.mirror.map_or(Vec3::ZERO, |m| m.sky.top),
+            sky_top: light.mirror.map_or(Vec4::ZERO, |m| m.sky.top.extend(m.voxels.top)),
             vox: light.mirror.map_or(Vec4::ZERO, |m| m.voxels.vox),
             // xy su kapaliyken de dolu: bloklarin dokusu dunyadaki yerden secilir
             wave: {
@@ -1142,26 +1359,44 @@ impl ChunkRenderer {
         let clouds = light.clouds.texture.unwrap_or(shadow.texture);
         let (vox_color, vox_light) = light.mirror.map_or((shadow.texture, shadow.texture), |m| (m.voxels.color, m.voxels.light));
         let (flow, ripple) = light.water.map_or((shadow.texture, shadow.texture), |w| (w.flow, w.ripple));
+        let quad = self.quad.as_ref().filter(|_| self.halves);
         // Saydamlik kesmesi: opakta delikli doku (cam), suda yok
-        let (program, behind) = match layer {
-            ChunkPass::Opaque => (&self.opaque, None),
-            ChunkPass::Cut => (&self.cut, None),
+        let (kind, behind) = match layer {
+            ChunkPass::Opaque => (0, None),
+            ChunkPass::Cut => (1, None),
             // Suyun hatti: karistirir ve derinlik yazar
-            ChunkPass::Fading => (&self.water, None),
+            ChunkPass::Fading => (2, None),
             ChunkPass::Water { behind, near, far } => {
                 uniforms.light.w = 0.0;
                 if behind.is_some() {
                     uniforms.deep = vec4(near, far, 1.0 / size.0.max(1) as f32, 1.0 / size.1.max(1) as f32);
                 }
-                (&self.water, behind)
+                (2, behind)
             }
         };
+        let (program, coarse) = match quad {
+            Some(q) if !matches!(layer, ChunkPass::Fading) => (&q[kind].0, q[kind].1),
+            _ => ([&self.opaque, &self.cut, &self.water][kind], false),
+        };
+        let _rate = coarse.then(rate::Coarse::start);
         let behind = behind.unwrap_or(shadow.texture);
         ctx.apply_pipeline(&program.pipeline);
         ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
-        let images = [tex, shadow.texture, clouds, vox_color, vox_light, flow, ripple, behind];
+        let images = [tex, shadow.texture, clouds, vox_color, vox_light, flow, ripple, behind, self.tone];
         if let Some(anchor) = self.pooled {
             ctx.apply_bindings_from_slice(&[], anchor, &images);
+            let items = match items {
+                Pieces::Fresh(items) => items,
+                Pieces::Kept(batch) => {
+                    if !program.place((-rel).extend(0.0)) {
+                        uniforms.origin = (-rel).extend(0.0);
+                        ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
+                    }
+                    batch.draw(|_, _| {});
+                    ctx.end_render_pass();
+                    return kept;
+                }
+            };
             // Gecis orani uniform: ayni orandakiler tek cagrida
             let mut done = 0;
             for group in items.chunk_by(|a, b| a.fade == b.fade) {
@@ -1177,14 +1412,18 @@ impl ChunkRenderer {
                     ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
                 }
                 batch.draw(|i, begins| if begins { probe.start(&items[i]) } else { probe.end() });
+                kept = batch.kept();
             }
             ctx.end_render_pass();
-            return;
+            return kept;
         }
         // Ayni mesh'in araliklari arka arkaya: tampon sadece degisince baglanir.
         // NOT: mesh basina kendi VAO'su (glBindVertexArray) denendi; NVIDIA
         // surucusunde attribute'lari yeniden baglamaktan YAVAS cikti.
-        let mut rest = items;
+        let Pieces::Fresh(mut rest) = items else {
+            ctx.end_render_pass();
+            return kept;
+        };
         while let Some(first) = rest.first() {
             // Ayni mesh'in arka arkaya gelen araliklari bir grup
             let n = rest.iter().take_while(|i| std::ptr::eq(i.mesh, first.mesh)).count();
@@ -1215,10 +1454,28 @@ impl ChunkRenderer {
             }
         }
         ctx.end_render_pass();
+        kept
     }
 }
 
 const GL_CURRENT_PROGRAM: u32 = 0x8B8D;
+
+/// Cizilecek arazi: bu karede secilen parcalar ya da onceki karenin havuzdaki
+/// araliklari (bkz. scene.rs `Selection`)
+#[derive(Clone, Copy)]
+pub enum Pieces<'a> {
+    Fresh(&'a [DrawItem<'a>]),
+    Kept(&'a pool::Batch),
+}
+
+impl Pieces<'_> {
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Pieces::Fresh(items) => items.is_empty(),
+            Pieces::Kept(batch) => batch.is_empty(),
+        }
+    }
+}
 
 /// Gercek frustum culling: kamera matrisinden 6 duzlem.
 /// Eski kod sadece kameranin tam arkasindaki ~50 derecelik koniyi atiyordu,
@@ -1226,6 +1483,9 @@ const GL_CURRENT_PROGRAM: u32 = 0x8B8D;
 pub struct Frustum {
     planes: [Vec4; 6],
 }
+
+/// Yarim aci bu kadar genisler (tanjanti): 75 derecede 1,2 derece
+const WIDER: f32 = 1.04;
 
 impl Frustum {
     pub fn from_matrix(m: Mat4) -> Self {
@@ -1244,8 +1504,45 @@ impl Frustum {
     pub fn aabb_inside(&self, min: Vec3, max: Vec3) -> bool {
         self.planes.iter().all(|p| {
             let n = p.truncate();
-            let v = Vec3::select(n.cmpge(Vec3::ZERO), min, max);
-            n.dot(v) + p.w >= 0.0
+            n.dot(Vec3::select(n.cmpge(Vec3::ZERO), min, max)) + p.w >= 0.0
+        })
+    }
+
+    /// Ayni kamera, yanlara `WIDER` kadar genis acili
+    pub fn wider(m: Mat4) -> Self {
+        Self::from_matrix(Mat4::from_scale(vec3(1.0 / WIDER, 1.0 / WIDER, 1.0)) * m)
+    }
+
+    /// `view`in gordugu yer yanlardan tasmiyor mu (kose isinlari yan
+    /// duzlemlerin icinde)
+    pub fn holds(&self, view: Mat4) -> bool {
+        let back = view.inverse();
+        [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].into_iter().all(|(x, y)| {
+            let ray = back.project_point3(vec3(x, y, 0.9)) - back.project_point3(vec3(x, y, -1.0));
+            self.planes[..4].iter().all(|p| p.truncate().dot(ray) >= 0.0)
+        })
+    }
+
+    /// Kutu gorus alaninin disindaysa None; yoksa kestigi duzlemlerin bitleri
+    /// (0: butunuyle icinde). Kutunun parcalari yalnizca onlara sorulur
+    /// (`visible_past`).
+    pub fn crossed(&self, min: Vec3, max: Vec3) -> Option<u8> {
+        let mut crossed = 0;
+        for (i, p) in self.planes.iter().enumerate() {
+            let n = p.truncate();
+            let plus = n.cmpge(Vec3::ZERO);
+            if n.dot(Vec3::select(plus, max, min)) + p.w < -1.0 {
+                return None;
+            }
+            crossed |= ((n.dot(Vec3::select(plus, min, max)) + p.w < 0.0) as u8) << i;
+        }
+        Some(crossed)
+    }
+
+    pub fn visible_past(&self, crossed: u8, min: Vec3, max: Vec3) -> bool {
+        self.planes.iter().enumerate().filter(|(i, _)| crossed >> i & 1 == 1).all(|(_, p)| {
+            let n = p.truncate();
+            n.dot(Vec3::select(n.cmpge(Vec3::ZERO), max, min)) + p.w >= -1.0
         })
     }
 
@@ -1281,5 +1578,15 @@ mod tests {
         assert!(!chunk(-200.0, -8.0)); // arkada
         assert!(!chunk(50.0, 400.0)); // yanda, gorus disinda
         assert!(chunk(-8.0, -8.0)); // kameranin icinde oldugu chunk
+        // Kesilen duzlemlerle ayni cevap
+        for i in 0..40 {
+            let (min, size) = (vec3(i as f32 * 9.0 - 100.0, 0.0, i as f32 * 4.0 - 60.0), vec3(16.0, 40.0, 16.0));
+            let crossed = f.crossed(min, min + size);
+            assert_eq!(crossed.is_some(), f.aabb_visible(min, min + size));
+            if let Some(c) = crossed {
+                let part = (min + size * 0.5, min + size);
+                assert_eq!(f.visible_past(c, part.0, part.1), f.aabb_visible(part.0, part.1));
+            }
+        }
     }
 }

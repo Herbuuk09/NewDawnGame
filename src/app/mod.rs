@@ -460,6 +460,8 @@ pub struct Gfx {
     /// Tepelerin arkasinda kalan chunk'lar (cizilmez)
     pub occlusion: OcclusionCache,
     pub probe: crate::render::Probe,
+    /// Son secilen arazi (bkz. scene.rs)
+    pub selection: Option<crate::scene::Selection>,
     pub(crate) sight: crate::sight::Sight,
     pub chunk_renderer: ChunkRenderer,
     /// Bu karenin isik ayarlari (gun isigi, mesale; bkz. draw_scene)
@@ -479,6 +481,8 @@ pub struct Gfx {
     pub fog_ground: f32,
     pub clouds: super::app::sky::CloudMap,
     pub cloud_mesh: crate::render::Clouds,
+    pub sky_mesh: crate::render::SkyMesh,
+    pub kept_hud: crate::ui::KeptHud,
     /// Cevredeki bloklarin rengi ve isigi: seken isik, sis, sudaki yansima
     pub voxels: crate::render::VoxelVolume,
     /// Akinti ve halka dokulari
@@ -614,9 +618,12 @@ impl App {
             scene_target: SceneTarget::new(),
             occlusion: OcclusionCache::new(),
             probe: Default::default(),
+            selection: None,
             sight: Default::default(),
             chunk_renderer: ChunkRenderer::new(),
             cloud_mesh: crate::render::Clouds::new(),
+            sky_mesh: crate::render::SkyMesh::new(),
+            kept_hud: crate::ui::KeptHud::new(),
             scene_light: crate::render::SceneLight::default(),
             shadow_map: crate::render::ShadowMap::new(),
             post_frame: None,

@@ -2,7 +2,7 @@
 //! (ince geometri chunk mesh'ine sigmaz), ekran kenari kararmasi (vinyet).
 use super::*;
 use crate::character::{block_cube_textures, clear_light_tint, set_light_tint, CubeBatch};
-use crate::render::{CloudLook, Clouds, SceneLight, SkyLight, CLOUD_BASE, CLOUD_CELL, CLOUD_FROM, CLOUD_THICK};
+use crate::render::{CloudLook, Clouds, SceneLight, SkyLight, SkyShape, SkyVertex, CLOUD_BASE, CLOUD_CELL, CLOUD_FROM, CLOUD_THICK};
 use crate::sight::{sight_id, Seen};
 use crate::world::light::{block_of, sky_of};
 use crate::world::{door_box, torch_flame, torch_matrix, TORCH_STICK};
@@ -90,8 +90,8 @@ const CRATERS: [(usize, usize); 9] = [(3, 3), (4, 3), (3, 4), (7, 4), (7, 6), (6
 
 /// Gokyuzunde `dir` yonunde duran yuvarlak cisim. `color`: (deger, sutun,
 /// satir) -> renk; ayni renkli yan yana pikseller tek dortgen olur.
-fn sky_disc(batch: &mut CubeBatch, camera: Vec3, dir: Vec3, size: f32, color: impl Fn(u8, usize, usize) -> Color) {
-    let center = camera + dir * SKY_DISTANCE;
+fn sky_disc(shape: &mut SkyShape, dir: Vec3, size: f32, glows: bool, color: impl Fn(u8, usize, usize) -> Color) {
+    let center = dir * SKY_DISTANCE;
     let right = dir.cross(Vec3::Z).normalize_or_zero() * size;
     let up = right.cross(dir).normalize_or_zero() * size;
     let at = |x: usize, y: usize| center + right * (x as f32 / 11.0 - 0.5) + up * (0.5 - y as f32 / 11.0);
@@ -107,34 +107,28 @@ fn sky_disc(batch: &mut CubeBatch, camera: Vec3, dir: Vec3, size: f32, color: im
             while x < 11 && row[x] != b'0' && color(row[x] - b'0', x, y) == c {
                 x += 1;
             }
-            let v = |p: Vec3| macroquad::models::Vertex::new2(p, vec2(0.0, 0.0), c);
-            let (a, b, d, e) = (at(from, y + 1), at(x, y + 1), at(x, y), at(from, y));
-            batch.tri(None, [v(a), v(b), v(d)]);
-            batch.tri(None, [v(a), v(d), v(e)]);
+            shape.quad([at(from, y + 1), at(x, y + 1), at(x, y), at(from, y)].map(|p| SkyVertex::new(p, c, glows)));
         }
     }
 }
 
 /// `dir` yonundeki cismin cevresinde, tam ona ortali yumusak hale.
 /// `reach`: yaricap (radyan), `color.a`: merkezdeki guc
-fn sky_halo(batch: &mut CubeBatch, camera: Vec3, dir: Vec3, reach: f32, color: Color) {
+fn sky_halo(shape: &mut SkyShape, dir: Vec3, reach: f32, glows: bool, color: Color) {
     const AROUND: usize = 28;
     const RINGS: usize = 9;
     let right = dir.cross(Vec3::Z).normalize_or_zero();
     let up = right.cross(dir).normalize_or_zero();
     let turns: [(f32, f32); AROUND + 1] = std::array::from_fn(|i| (i as f32 / AROUND as f32 * TAU).sin_cos());
-    let points: Vec<_> = (0..=RINGS)
-        .flat_map(|ring| {
+    let points = (0..=RINGS).flat_map(|ring| {
             let k = ring as f32 / RINGS as f32;
             let (sin, cos) = (k * reach).sin_cos();
             let color = Color { a: color.a * (1.0 - k).powi(3), ..color };
             turns.map(|(y, x)| {
-                let at = camera + (dir * cos + (right * x + up * y) * sin) * SKY_DISTANCE;
-                macroquad::models::Vertex::new2(at, Vec2::ZERO, color)
+                SkyVertex::new((dir * cos + (right * x + up * y) * sin) * SKY_DISTANCE, color, glows)
             })
-        })
-        .collect();
-    grid(batch, &points, AROUND);
+        });
+    shape.grid(points, AROUND as u16);
 }
 
 /// Gokyuzu kubbesinin kosesi sayisi: cepecevre ve alttan tepeye
@@ -196,27 +190,17 @@ impl Dome {
 }
 
 /// Gokyuzu kubbesi: her yonun kendi rengi (bkz. daytime::sky_color_at)
-fn draw_sky_dome(batch: &mut CubeBatch, camera: Vec3, hour: f32, scattering: bool) {
+fn sky_dome(hour: f32, scattering: bool) -> SkyShape {
     thread_local! {
         static DOME: std::cell::RefCell<Dome> = std::cell::RefCell::new(Dome::new());
     }
-    let points: Vec<_> = DOME.with_borrow_mut(|d| {
+    let mut shape = SkyShape::default();
+    DOME.with_borrow_mut(|d| {
         d.update(hour, scattering);
         let color = |n: usize| d.colors[n / (AROUND + 1) * AROUND + n % (AROUND + 1) % AROUND];
-        d.directions.iter().enumerate().map(|(n, dir)| macroquad::models::Vertex::new2(camera + *dir * SKY_DISTANCE, Vec2::ZERO, color(n))).collect()
+        shape.grid(d.directions.iter().enumerate().map(|(n, dir)| SkyVertex::new(*dir * SKY_DISTANCE, color(n), false)), AROUND as u16);
     });
-    grid(batch, &points, AROUND);
-}
-
-/// Halka halka dizilmis koselerin arasini orer (halka basina `around` + 1 kose)
-fn grid(batch: &mut CubeBatch, points: &[macroquad::models::Vertex], around: usize) {
-    for (low, high) in points.chunks(around + 1).zip(points.chunks(around + 1).skip(1)) {
-        for i in 0..around {
-            let (a, b, c, d) = (low[i], low[i + 1], high[i + 1], high[i]);
-            batch.tri(None, [a, b, c]);
-            batch.tri(None, [a, c, d]);
-        }
-    }
+    shape
 }
 
 /// Gokyuzunun uc rengi: uzak puslar, sis ve sudaki yansima bunlardan karisir
@@ -273,7 +257,7 @@ fn twinkle(star: u32, time: f32) -> f32 {
 
 /// Gece yildizlari: gokle birlikte (Gunes'in yolu boyunca) doner, parildar;
 /// ufka ve aydinliga dogru soner. Parlak olanlar arti bicimli isildar.
-fn draw_stars(batch: &mut CubeBatch, camera: Vec3, hour: f32, time: f32) {
+fn draw_stars(shape: &mut SkyShape, hour: f32, time: f32) {
     let night = 1.0 - daytime::daylight(hour);
     if night < 0.05 {
         return;
@@ -296,13 +280,12 @@ fn draw_stars(batch: &mut CubeBatch, camera: Vec3, hour: f32, time: f32) {
             1 | 2 => Color::new(0.72, 0.83, 1.0, alpha),
             _ => Color::new(1.0, 1.0, 1.0, alpha),
         };
-        let center = camera + dir * SKY_DISTANCE;
+        let center = dir * SKY_DISTANCE;
         let right = dir.cross(Vec3::Z).normalize_or_zero();
         let up = right.cross(dir);
         let mut quad = |w: f32, h: f32, color: Color| {
-            let v = |x: f32, y: f32| macroquad::models::Vertex::new2(center + right * (x * w) + up * (y * h), vec2(0.0, 0.0), color);
-            batch.tri(None, [v(-1.0, -1.0), v(1.0, -1.0), v(1.0, 1.0)]);
-            batch.tri(None, [v(-1.0, -1.0), v(1.0, 1.0), v(-1.0, 1.0)]);
+            let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+            shape.quad(corners.map(|(x, y)| SkyVertex::new(center + right * (x * w) + up * (y * h), color, false)));
         };
         let size = 0.55 + 0.75 * big;
         quad(size, size, color);
@@ -428,52 +411,46 @@ pub fn draw_clouds(clouds: &mut Clouds, target: (Option<miniquad::RenderPass>, (
     clouds.draw(target, view, &look, cloud_density);
 }
 
-/// Gokyuzu, Gunes ve Ay (`render::draw_sky` icinde cagrilir)
-pub fn draw_sky_bodies(camera: Vec3, hour: f32, time: f32, scattering: bool) {
-    clear_light_tint();
+/// Gokyuzu, Gunes ve Ay (bkz. `render::SkyMesh::draw`): kubbe ve otekiler
+pub fn sky_shapes(hour: f32, time: f32, scattering: bool) -> [SkyShape; 2] {
     let sun = sun_direction(hour);
-    let mut batch = CubeBatch::new();
-    draw_sky_dome(&mut batch, camera, hour, scattering);
-    flush_sky(&mut batch, SkyLayer::Dome);
-    draw_stars(&mut batch, camera, hour, time);
+    let mut bodies = SkyShape::default();
+    draw_stars(&mut bodies, hour, time);
     if sun.y > -0.2 {
         let low = 1.0 - (sun.y / 0.4).clamp(0.0, 1.0);
         let rise = ((sun.y + 0.2) / 0.2).clamp(0.0, 1.0);
         // Diskin kendisi ufkun altinda soner: uzaktaki arazinin bosluklarindan
         // kizil bir isik gibi parlayip sonmesin
         let disc = ((sun.y + 0.10) / 0.08).clamp(0.0, 1.0);
-        sky_halo(&mut batch, camera, sun, 0.55, Color::new(1.0, 0.95 - 0.27 * low, 0.80 - 0.42 * low, 0.55 * rise));
-        flush_sky(&mut batch, SkyLayer::Soft);
+        sky_halo(&mut bodies, sun, 0.55, false, Color::new(1.0, 0.95 - 0.27 * low, 0.80 - 0.42 * low, 0.55 * rise));
         // Gunes gozu alir: HDR'da bembeyaz parlar, cevresine tasar; ufukta
         // yumusar ve turuncuya doner
         let k = (1.0 - 0.45 * low) * disc;
         let glow = |a: f32| Color::new(1.0, 0.93 - 0.30 * low, 0.78 - 0.50 * low, a * k);
-        sky_halo(&mut batch, camera, sun, 0.50, glow(0.26));
-        flush_sky(&mut batch, SkyLayer::Halo);
-        sky_halo(&mut batch, camera, sun, 0.20, glow(0.85));
-        sky_disc(&mut batch, camera, sun, SUN_SIZE, |v, _, _| match v {
+        sky_halo(&mut bodies, sun, 0.50, true, glow(0.26));
+        sky_halo(&mut bodies, sun, 0.20, true, glow(0.85));
+        sky_disc(&mut bodies, sun, SUN_SIZE, true, |v, _, _| match v {
             1 => Color::new(1.0, 0.81 - 0.20 * low, 0.28 - 0.10 * low, k),
             2 => Color::new(1.0, 1.0 - 0.22 * low, 0.64 - 0.30 * low, k),
             _ => Color::new(1.0, 1.0 - 0.12 * low, 0.88 - 0.40 * low, k),
         });
-        flush_sky(&mut batch, SkyLayer::Glare);
     }
     let moon = -sun;
     if moon.y > -0.2 {
         // Gece goz karanliga alisir: Ay soluk cizilir ki deseni beyaza patlamasin
         let rise = ((moon.y + 0.2) / 0.2).clamp(0.0, 1.0);
         let dark = 1.0 - daytime::daylight(hour);
-        sky_halo(&mut batch, camera, moon, 0.4, Color::new(0.30, 0.38, 0.58, 0.35 * rise * dark));
+        sky_halo(&mut bodies, moon, 0.4, false, Color::new(0.30, 0.38, 0.58, 0.35 * rise * dark));
         let k = 0.36 + 0.58 * daytime::daylight(hour);
         let tone = |r: f32, g: f32, b: f32| Color::new(r / 255.0 * k, g / 255.0 * k, b / 255.0 * k, 1.0);
-        sky_disc(&mut batch, camera, moon, MOON_SIZE, |v, x, y| match v {
+        sky_disc(&mut bodies, moon, MOON_SIZE, false, |v, x, y| match v {
             1 => tone(140.0, 156.0, 194.0),
             _ if CRATERS.contains(&(x, y)) => tone(162.0, 174.0, 202.0),
             2 => tone(206.0, 214.0, 232.0),
             _ => tone(240.0, 244.0, 252.0),
         });
     }
-    flush_sky(&mut batch, SkyLayer::Soft);
+    [sky_dome(hour, scattering), bodies]
 }
 
 /// `p`deki isik (gokyuzu, blok; 0..15): cevredeki sekiz hucrenin yumusak

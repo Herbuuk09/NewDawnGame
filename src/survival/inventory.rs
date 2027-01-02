@@ -70,7 +70,7 @@ pub fn take_output(cursor: &mut Option<Stack>, output: &mut Option<Stack>) {
 }
 
 // ---------------------------------------------------------------- envanter
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Hash, Debug, Serialize, Deserialize)]
 pub struct Stack {
     pub id: u8,
     pub count: u32,

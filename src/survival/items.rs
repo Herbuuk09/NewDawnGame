@@ -317,7 +317,8 @@ impl DroppedItems {
         picked_any
     }
 
-    pub(crate) fn draw(&self, textures: &HashMap<(u8, u8), Texture2D>, camera: Vec3, time: f32, tint: &dyn Fn(Vec3) -> Color, seen: Seen) {
+    /// `eye`: bakilan yer; golge haritasinda None
+    pub(crate) fn draw(&self, textures: &HashMap<(u8, u8), Texture2D>, camera: Vec3, eye: Option<Vec3>, time: f32, tint: &dyn Fn(Vec3) -> Color, seen: Seen) {
         // Butun esyalar tek biriktiricide: doku basina tek cizim (bkz. CubeBatch)
         let mut batch = crate::character::CubeBatch::new();
         let mut fire = crate::character::CubeBatch::new();
@@ -340,7 +341,7 @@ impl DroppedItems {
                 // Alttaki kopyalar biraz daha kaba
                 let level = (near + usize::from(k > 0)).min(2);
                 let place = m * Mat4::from_translation(off) * crate::character::lying_item(item.id);
-                if crate::character::add_item(&mut batch, &place, item.id, level) {
+                if crate::character::add_item(&mut batch, &place, item.id, level, eye) {
                     // Suya dusen mesale soner
                     if !item.afloat {
                         crate::character::add_item_flame(&mut fire, &place, item.id, level);

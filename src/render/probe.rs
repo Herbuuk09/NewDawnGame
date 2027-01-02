@@ -40,7 +40,9 @@ pub struct Probe {
     on: bool,
     /// Mesh basina gorunmeyen parcalar (araliga gore sirali): cizim her parca
     /// icin degil mesh basina bir kez arar
-    unseen: FastMap<u32, Vec<((u32, u32), Unseen)>>,
+    unseen: FastMap<u32, UnseenList>,
+    /// Son verilen liste surumu
+    version: u32,
     /// Goz son karelerde yerinde mi (oynarken sonuclar ise yaramadan eskir)
     steady: bool,
     past: [Vec3; 3],
@@ -53,17 +55,37 @@ pub struct Probe {
     edits: u32,
 }
 
+#[derive(Default)]
+struct UnseenList {
+    /// Degistikce yenilenir (0 kullanilmaz)
+    version: u32,
+    parts: Vec<((u32, u32), Unseen)>,
+}
+
 #[derive(Clone, Copy)]
-pub struct UnseenParts<'a>(&'a [((u32, u32), Unseen)]);
+pub struct UnseenParts<'a> {
+    /// Listenin surumu; 0: gorunmeyen parca yok
+    pub version: u32,
+    parts: &'a [((u32, u32), Unseen)],
+}
 
 impl UnseenParts<'_> {
+    /// Bu gozden gizlenen parcasi olabilir mi
+    pub fn near(&self, eye: Vec3) -> bool {
+        self.parts.iter().any(|(_, u)| u.misses >= MISSES && u.eye.distance(eye) < STILL)
+    }
+
     /// Parca cizilmese de olur mu
     pub fn hide(&self, item: &DrawItem, eye: Vec3) -> bool {
-        self.0.binary_search_by_key(&(item.start, item.count), |p| p.0).is_ok_and(|i| {
-            let u = &self.0[i].1;
+        !self.parts.is_empty() && self.parts.binary_search_by_key(&(item.start, item.count), |p| p.0).is_ok_and(|i| {
+            let u = &self.parts[i].1;
             u.misses >= MISSES && u.eye.distance(eye) < STILL
         })
     }
+}
+
+fn next(version: u32) -> u32 {
+    version.wrapping_add(1).max(1)
 }
 
 fn key(item: &DrawItem) -> Key {
@@ -98,8 +120,13 @@ impl Probe {
         if self.frame.is_multiple_of(KEEP) {
             let now = self.frame;
             self.unseen.retain(|_, list| {
-                list.retain(|(_, u)| now.wrapping_sub(u.frame) < KEEP);
-                !list.is_empty()
+                let before = list.parts.len();
+                list.parts.retain(|(_, u)| now.wrapping_sub(u.frame) < KEEP);
+                if list.parts.len() != before {
+                    self.version = next(self.version);
+                    list.version = self.version;
+                }
+                !list.parts.is_empty()
             });
             self.settled.retain(|_, s| s.0.distance(eye) < STILL);
         }
@@ -107,6 +134,10 @@ impl Probe {
 
     fn collect(&mut self) {
         use miniquad::gl::*;
+        // Sonuc sormak islemciye surucuyu bekletir: birkac karenin cevabi birlikte alinir
+        if !self.frame.is_multiple_of(4) {
+            return;
+        }
         // Ekran karti iki kare geriden gelir; bitmemis sonuc islemciyi bekletirdi
         while self.asked.front().is_some_and(|(f, _, _)| self.frame.wrapping_sub(*f) >= 2) {
             let ready = self.asked.front().and_then(|(_, _, list)| list.last()).is_none_or(|&(q, _)| {
@@ -131,7 +162,10 @@ impl Probe {
         if id == 0 || seen && !self.unseen.contains_key(&id) {
             return;
         }
+        self.version = next(self.version);
         let list = self.unseen.entry(id).or_default();
+        list.version = self.version;
+        let list = &mut list.parts;
         match list.binary_search_by_key(&range, |p| p.0) {
             Ok(i) if seen => drop(list.remove(i)),
             Ok(i) => list[i].1 = Unseen { misses: list[i].1.misses.saturating_add(1), eye, frame },
@@ -142,7 +176,7 @@ impl Probe {
 
     /// Mesh'in gorunmeyen parcalari. `near`: goze en yakin yeri (blok)
     pub fn unseen(&self, id: u32, near: f32) -> UnseenParts<'_> {
-        UnseenParts(self.unseen.get(&id).filter(|_| near > NEAR).map_or(&[], Vec::as_slice))
+        self.unseen.get(&id).filter(|l| near > NEAR && !l.parts.is_empty()).map_or(UnseenParts { version: 0, parts: &[] }, |l| UnseenParts { version: l.version, parts: &l.parts })
     }
 
     /// Bu karede sayim sirasi bu mesh'te mi (sirayla: hepsi ayni karede degil)

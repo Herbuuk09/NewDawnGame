@@ -25,45 +25,22 @@ void main() {
 }"#;
 
 thread_local! {
-    static SKY: RefCell<Option<Option<[Material; 3]>>> = const { RefCell::new(None) };
     static MATERIAL: RefCell<Option<Option<Material>>> = const { RefCell::new(None) };
     /// Cizim su an HDR sahneye mi gidiyor (degilse alev duz renkle cizilir)
     static HDR: Cell<bool> = const { Cell::new(false) };
+    /// Sahne ekranin iki kati: gokyuzune `DITHER_GLSL` deseni eklenir
+    static HALVES: Cell<bool> = const { Cell::new(false) };
     /// Sahnenin kamerasi (cizim kokune gore) ve kok
     static VIEW: Cell<(Mat4, Vec3)> = const { Cell::new((Mat4::IDENTITY, Vec3::ZERO)) };
     /// Cizilen parlak seylerin ekrandaki yeri: x0, y0, x1, y1 (-1..1)
     static REGION: Cell<Option<[f32; 4]>> = const { Cell::new(None) };
 }
 
-/// Gokyuzu en uzak derinlikte durur: arazinin orttugu yer hic boyanmaz
-const SKY_VERTEX: &str = r#"#version 100
-attribute vec3 position;
-attribute vec4 color0;
-varying lowp vec4 color;
-uniform mat4 Model;
-uniform mat4 Projection;
-void main() {
-    gl_Position = (Projection * Model * vec4(position, 1.0)).xyww;
-    color = color0 / 255.0;
-}"#;
-
-const SKY_FRAGMENT: &str = r#"#version 100
-precision mediump float;
-varying lowp vec4 color;
-void main() {
-    gl_FragColor = color;
-}"#;
-
-const GLARE_FRAGMENT: &str = r#"#version 100
-precision mediump float;
-varying lowp vec4 color;
-void main() {
-    gl_FragColor = vec4(color.rgb * 4.0, color.a);
-}"#;
-
-/// Sahne cizimi baslarken `true` (hedef HDR ise), bitince `false`
-pub fn set_hdr(on: bool) {
+/// Sahne cizimi baslarken `true` (hedef HDR ise), bitince `false`. `halves`:
+/// bkz. SceneTarget::halves
+pub fn set_hdr(on: bool, halves: bool) {
     HDR.with(|h| h.set(on));
+    HALVES.with(|h| h.set(halves));
 }
 
 /// Parlak seylerin ekrandaki yeri bu kamerayla bulunur; `rel`: cizim koku
@@ -77,25 +54,20 @@ pub(super) fn take_region() -> Option<[f32; 4]> {
     REGION.with(|r| r.take())
 }
 
-/// Biriktiricideki parlak ucgenleri `REGION`a katar. `least`: bundan az isik
-/// (renk x saydamlik x 4) bloom esigini (2,2) asamaz.
-fn note_region(batch: &CubeBatch, least: f32) {
-    let (view, rel) = VIEW.with(|v| v.get());
-    let mut region = REGION.with(|r| r.get());
-    for t in batch.triangles() {
-        let light = |v: &macroquad::models::Vertex| {
-            let c = v.color;
-            c[0].max(c[1]).max(c[2]) as f32 * c[3] as f32 * (4.0 / (255.0 * 255.0))
-        };
-        if t.iter().all(|v| light(v) <= least) {
-            continue;
-        }
-        let Some(a) = on_screen(t.map(|v| view * (v.position - rel).extend(1.0))) else {
-            continue;
-        };
-        region = Some(region.map_or(a, |o| [o[0].min(a[0]), o[1].min(a[1]), o[2].max(a[2]), o[3].max(a[3])]));
-    }
-    REGION.with(|r| r.set(region));
+/// Parlak ucgenleri (kirpma uzayinda) `REGION`a katar
+pub(super) fn note_region(triangles: impl Iterator<Item = [Vec4; 3]>) {
+    let region = triangles.filter_map(on_screen).chain(REGION.get()).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+    REGION.set(region);
+}
+
+/// `set_bright_view`in son verdigi
+pub(super) fn bright_view() -> (Mat4, Vec3) {
+    VIEW.get()
+}
+
+/// `set_hdr`in son verdigi: (halves, on)
+pub(super) fn look() -> (bool, bool) {
+    (HALVES.get(), HDR.get())
 }
 
 /// Ucgenin ekrandaki dortgeni (-1..1); ekranin disindaysa None
@@ -125,88 +97,15 @@ pub fn flush_flames(batch: &mut CubeBatch) {
     let material = HDR.with(|h| h.get()).then(material).flatten();
     if let Some(m) = &material {
         gl_use_material(m);
-        note_region(batch, 2.19);
+        let (view, rel) = VIEW.get();
+        // Esik (2,2) altindaki alev yayilmaz
+        let lit = |v: &macroquad::models::Vertex| v.color[0].max(v.color[1]).max(v.color[2]) as f32 * (4.0 / 255.0) > 2.19;
+        note_region(batch.triangles().filter(|t| t.iter().any(lit)).map(|t| t.map(|v| view * (v.position - rel).extend(1.0))));
     }
     batch.flush();
     if material.is_some() {
         gl_use_default_material();
     }
-}
-
-/// Gokyuzunun katmanlari
-#[derive(Clone, Copy, PartialEq)]
-pub enum SkyLayer {
-    /// Kubbe: butunuyle opak
-    Dome,
-    /// Yildizlar, hale, Ay: saydam
-    Soft,
-    /// Gunesin dis halesi ve kendisi: gozu alacak kadar parlak (HDR yoksa duz
-    /// renk). `Halo` tek basina bloom esigini asamaz
-    Halo,
-    Glare,
-}
-
-/// Gokyuzu `draw` ile, opak araziden SONRA cizilir: arazinin orttugu piksel
-/// boyanmaz. Arkasindaki gokyuzuyle karisan her sey (bulut, su) bundan sonradir.
-pub fn draw_sky(draw: impl FnOnce()) {
-    let flush = || unsafe { get_internal_gl() }.flush();
-    // miniquad derinlige yazmayan hatta derinlik testini de kapatir: hat yazar,
-    // yazma burada durdurulur
-    flush();
-    unsafe { miniquad::gl::glDepthMask(0) };
-    draw();
-    flush();
-    unsafe { miniquad::gl::glDepthMask(1) };
-}
-
-pub fn flush_sky(batch: &mut CubeBatch, layer: SkyLayer) {
-    let hdr = HDR.with(|h| h.get());
-    let Some(materials) = sky_materials() else {
-        return batch.flush();
-    };
-    let material = match layer {
-        SkyLayer::Dome => &materials[0],
-        SkyLayer::Halo | SkyLayer::Glare if hdr => &materials[2],
-        _ => &materials[1],
-    };
-    if hdr && layer == SkyLayer::Glare {
-        // Haleler ust uste eklenir: sonuk kenarlari gokyuzuyle birlikte esigi asmaz
-        note_region(batch, 0.5);
-    }
-    gl_use_material(material);
-    batch.flush();
-    gl_use_default_material();
-}
-
-fn sky_materials() -> Option<[Material; 3]> {
-    use miniquad::{BlendFactor, BlendState, BlendValue::SourceAlpha, Equation};
-    let make = |fragment: &str, over: Option<BlendFactor>| {
-        load_material(
-            ShaderSource::Glsl { vertex: &portable(SKY_VERTEX), fragment: &portable(fragment) },
-            MaterialParams {
-                pipeline_params: PipelineParams {
-                    depth_test: miniquad::Comparison::LessOrEqual,
-                    depth_write: true,
-                    color_blend: over.map(|over| BlendState::new(Equation::Add, BlendFactor::Value(SourceAlpha), over)),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-        )
-        .map_err(|e| eprintln!("Gokyuzu shader'i derlenemedi: {e:?}"))
-        .ok()
-    };
-    SKY.with(|slot| {
-        slot.borrow_mut()
-            .get_or_insert_with(|| {
-                Some([
-                    make(SKY_FRAGMENT, None)?,
-                    make(SKY_FRAGMENT, Some(BlendFactor::OneMinusValue(SourceAlpha)))?,
-                    make(GLARE_FRAGMENT, Some(BlendFactor::One))?,
-                ])
-            })
-            .clone()
-    })
 }
 
 fn material() -> Option<Material> {

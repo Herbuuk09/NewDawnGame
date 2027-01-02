@@ -57,8 +57,8 @@ impl Mobs {
     }
 
     /// Golge haritasina: uzaktaki canlinin golgesi secilmez, cizilmez
-    pub fn draw_shadows(&mut self, camera: Vec3, view: Mat4, origin: Vec3) {
-        self.draw_seen(camera, self.active_radius.min(SHADOW_RADIUS), Frustum::from_matrix(view), origin, None, &|_, _, _| true);
+    pub(crate) fn draw_shadows(&mut self, camera: Vec3, view: Mat4, origin: Vec3, seen: Seen) {
+        self.draw_seen(camera, self.active_radius.min(SHADOW_RADIUS), Frustum::from_matrix(view), origin, None, seen);
     }
 
     fn draw_seen(&mut self, camera: Vec3, radius: f32, frustum: Frustum, origin: Vec3, tint: Option<&dyn Fn(Vec3) -> Color>, seen: Seen) {

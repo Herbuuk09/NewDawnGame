@@ -24,7 +24,7 @@ const PER_FRAME: usize = 2;
 /// kokune gore, x ve z), zw cizim kokunun 128'e gore kalani.
 /// Seviye 0 / 1 / 2: hucre 1 / 2 / 4 blok. Hucre: floor(konum + 0.5).
 pub const VOXEL_GLSL: &str = r#"
-uniform sampler2D VoxColor; // rgb: blogun rengi (bos hucrede isigi), a: doluluk
+uniform sampler2D VoxColor; // rgb: blogun rengi (bos hucrede rg isigi, b icindeki bos kupun eni), a: doluluk
 uniform sampler2D VoxLight; // r: gokyuzu, g: blok isigi
 uniform highp vec4 Vox;
 
@@ -73,6 +73,8 @@ pub struct VoxelFrame {
     pub color: miniquad::TextureId,
     pub light: miniquad::TextureId,
     pub vox: Vec4,
+    /// Hacimde bu yuksekligin ustu bostur
+    pub top: f32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -80,6 +82,8 @@ struct Tile {
     key: (i32, i32),
     /// Yuklenen surum; None: bos (chunk henuz hazir degil)
     version: Option<u32>,
+    /// En yuksek dolu blogun ustu
+    top: u32,
 }
 
 #[derive(Default)]
@@ -148,17 +152,18 @@ impl VoxelVolume {
         }
         for &(_, _, key) in todo.iter().skip(PER_FRAME).filter(|t| t.0 == 0) {
             upload(key, &self.open.0, &self.open.1);
-            self.tiles[slot(key.0, key.1)] = Some(Tile { key, version: None });
+            self.tiles[slot(key.0, key.1)] = Some(Tile { key, version: None, top: 0 });
         }
         for &(_, _, key) in todo.iter().take(PER_FRAME) {
             let chunk = world.chunks.get(&key).filter(|c| usable(c));
             let (c, l) = pack(world, key, chunk, &self.colors);
             upload(key, &c, &l);
-            self.tiles[slot(key.0, key.1)] = Some(Tile { key, version: chunk.map(|c| c.version) });
+            self.tiles[slot(key.0, key.1)] = Some(Tile { key, version: chunk.map(|c| c.version), top: filled_top(&c) });
         }
         VoxelFrame {
             color,
             light,
+            top: self.tiles.iter().flatten().map(|t| t.top).max().unwrap_or(0) as f32,
             vox: vec4(
                 (fx * 16) as f32 - rel.x,
                 (fz * 16) as f32 - rel.z,
@@ -249,6 +254,7 @@ fn pack(world: &World, key: (i32, i32), chunk: Option<&Chunk>, colors: &[[u8; 3]
             }
         }
     }
+    mark_empty(&mut color);
     // Kaba seviyeler: 2 x 2 x 2 ortalama (renk doluluga, isik aydinliga gore)
     for l in 1..LEVELS.len() {
         let n = LEVELS[l].2;
@@ -276,6 +282,41 @@ fn pack(world: &World, key: (i32, i32), chunk: Option<&Chunk>, colors: &[[u8; 3]
         }
     }
     (color, light)
+}
+
+/// `pack`in renk dortgenindeki en yuksek dolu hucrenin ustu
+fn filled_top(color: &[u8]) -> u32 {
+    let full = |y: &usize| (0..256).any(|i| color[texel(0, i % 16, *y, i / 16) + 3] != 0);
+    (0..HEIGHT).rev().find(full).map_or(0, |y| y as u32 + 1)
+}
+
+/// Bos hucrelere, icinde durduklari en buyuk bos kupun enini (1..16 blok; yeri
+/// kendi enine hizali) yazar: isin boslukta blok blok ilerlemez
+fn mark_empty(color: &mut [u8]) {
+    let n = 16;
+    let mut empty: Vec<bool> = (0..n * n * HEIGHT).map(|i| color[texel(0, i % n, i / (n * n), i / n % n) + 3] == 0).collect();
+    let mut size = vec![1u8; empty.len()];
+    for wide in [2, 4, 8, 16] {
+        let half = wide / 2;
+        for i in (0..empty.len()).filter(|i| i % n % wide == 0 && i / n % n % wide == 0 && i / (n * n) % wide == 0) {
+            // Kupun bilgisi kosesinde durur
+            empty[i] = (0..8).all(|k| empty[i + (k & 1) * half + (k >> 1 & 1) * half * n + (k >> 2) * half * n * n]);
+            if empty[i] {
+                for y in 0..wide {
+                    for z in 0..wide {
+                        let row = i + y * n * n + z * n;
+                        size[row..row + wide].fill(wide as u8);
+                    }
+                }
+            }
+        }
+    }
+    for (i, &s) in size.iter().enumerate() {
+        let o = texel(0, i % n, i / (n * n), i / n % n);
+        if color[o + 3] == 0 {
+            color[o + 2] = s;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -306,6 +347,29 @@ mod tests {
             let v = i as f32 * 0.25;
             let start = (first_chunk(v) * 16) as f32;
             assert!(v - start >= 56.0 && start + (SPAN * 16) as f32 - v >= 56.0, "{v}");
+        }
+    }
+
+    #[test]
+    fn empty_cells_know_their_empty_cube() {
+        let mut color = vec![0u8; RECT.0 * RECT.1 * 4];
+        let solid = [(3, 4, 5), (0, 0, 0), (9, 20, 9), (15, 100, 2)];
+        for (x, y, z) in solid {
+            color[texel(0, x, y, z) + 3] = 255;
+        }
+        assert_eq!(filled_top(&color), 101);
+        mark_empty(&mut color);
+        let clear = |x: usize, y: usize, z: usize, s: usize| solid.iter().all(|&(a, b, c)| a / s != x / s || b / s != y / s || c / s != z / s);
+        for y in 0..HEIGHT {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let o = texel(0, x, y, z);
+                    if color[o + 3] == 0 {
+                        let s = color[o + 2] as usize;
+                        assert!(s.is_power_of_two() && s <= 16 && clear(x, y, z, s) && (s == 16 || !clear(x, y, z, s * 2)), "{x} {y} {z}: {s}");
+                    }
+                }
+            }
         }
     }
 

@@ -241,7 +241,30 @@ impl App {
             self.menus.map.draw(&mut g.world.map, g.player.pos, g.player.yaw, f.mouse);
         } else if !g.inventory_open && !hidden {
             let pc = cell_of(g.player.pos);
-            draw_top_hud(biome_name(pc.0, pc.2, g.world.terrain()), g.world.time_of_day, g.world.day);
+            let biome = biome_name(pc.0, pc.2, g.world.terrain());
+            let shown = {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut h = DefaultHasher::new();
+                let minute = (g.world.time_of_day * 60.0 + 0.001) as u32;
+                (biome, minute, g.world.day, g.selected, g.name_timer.clamp(0.0, 1.0).to_bits(), g.god_mode).hash(&mut h);
+                g.inventory.slots[..crate::survival::HOTBAR_SLOTS].hash(&mut h);
+                (g.health.hp, g.energy.level().to_bits(), g.hunger.food, g.breath.visible().then(|| g.breath.bubbles())).hash(&mut h);
+                // Dusuk can ve biten enerji titrer, hasar yanip soner
+                let still = g.god_mode || (g.health.hp > crate::survival::HEALTH_STEP && g.energy.level() > 0.0 && g.health.hurt_flash <= 0.0);
+                still.then(|| h.finish())
+            };
+            self.gfx.kept_hud.draw(shown, || {
+                draw_top_hud(biome, g.world.time_of_day, g.world.day);
+                draw_hotbar(&g.inventory, &self.gfx.textures.atlas, g.selected, g.name_timer);
+                if !g.god_mode {
+                    draw_health_bar(g.health.hp, g.health.hurt_flash);
+                    draw_energy_bar(g.energy.level());
+                    draw_hunger_icon(g.hunger.food);
+                    if g.breath.visible() {
+                        draw_air_bar(g.breath.bubbles());
+                    }
+                }
+            });
             // Ctrl+F ile serbest birakilan fare: oyun girdisi kapali
             let state = if self.mouse_free { Some("Fare serbest") } else { g.freeze.map(|_| "Donduruldu") };
             if let Some(t) = state {
@@ -252,15 +275,6 @@ impl App {
             }
             if let Some((_, p, _)) = g.breaking {
                 draw_break_progress(p);
-            }
-            draw_hotbar(&g.inventory, &self.gfx.textures.atlas, g.selected, g.name_timer);
-            if !g.god_mode {
-                draw_health_bar(g.health.hp, g.health.hurt_flash);
-                draw_energy_bar(g.energy.level());
-                draw_hunger_icon(g.hunger.food);
-                if g.breath.visible() {
-                    draw_air_bar(g.breath.bubbles());
-                }
             }
         } else if g.inventory_open {
             // Olcum (--bench-shot inventory): fare konumlanamaz; onizlemenin

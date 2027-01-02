@@ -3,6 +3,7 @@
 mod hud;
 mod icons;
 mod inventory;
+mod kept;
 mod pixel_art;
 mod portrait;
 mod serif;
@@ -15,6 +16,7 @@ mod widgets;
 pub use hud::*;
 pub use icons::{clear_mod_icons, draw_speaking_icon};
 pub use inventory::*;
+pub use kept::KeptHud;
 pub use serif::{with_font, Weight};
 pub use portrait::{draw_portrait, face_icon, PortraitCamera};
 pub use text_input::{TextInput, TextStyle};

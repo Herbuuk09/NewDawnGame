@@ -86,6 +86,8 @@ pub struct PostFrame {
     /// Voxel isik hacmi (yoksa seken isik ve sis cizilmez)
     pub voxels: Option<VoxelFrame>,
     pub tones: SkyTones,
+    /// Cizim koku (dunyadaki yeri)
+    pub rel: Vec3,
     /// Golge haritasi bu karede cizildi mi
     pub sunlit: bool,
     pub fog: FogFrame,
@@ -170,6 +172,13 @@ struct LitUniforms {
 }
 
 #[repr(C)]
+struct SmoothUniforms {
+    half: Vec4,
+    mode: Vec4,
+    back: Mat4,
+}
+
+#[repr(C)]
 struct CompositeUniforms {
     half: Vec4,
     clip: Vec4,
@@ -204,6 +213,25 @@ fn measure_weight() -> f32 {
 /// Bu kadar ara verilirse (menu, dunya yukleme) goz yeni yere alismis baslar
 const ADAPT_RESTART_SECS: f64 = 1.0;
 
+/// Onceki karenin kamerasi. Isik gecisleri iki yariya ayrilir, her karede
+/// biri yenilenir; oteki, yuzeyin onceki karedeki yerinden okunur
+/// (SMOOTH_ALL_FRAGMENT).
+#[derive(Clone, Copy)]
+struct Past {
+    /// Ekran yeri * uzaklik <-> dunya yonu
+    basis: Mat3,
+    eye: Vec3,
+    settings: PostSettings,
+    time: f64,
+    /// Yenilenen yari: AO ve huzmeler mi, seken isik ve sis mi
+    gathered: bool,
+}
+
+/// Onceki kareden bu kadar sonra (sn) ya da goz bu kadar (blok) ziplayinca
+/// gecislerin hepsi yenilenir
+const PAST_SECS: f64 = 0.2;
+const PAST_JUMP: f32 = 4.0;
+
 /// Boyuta bagli hedefler
 struct Targets {
     size: (u32, u32),
@@ -213,6 +241,8 @@ struct Targets {
     half: Option<(miniquad::RenderPass, miniquad::TextureId, (u32, u32))>,
     /// Seken isik, sis ve sahnenin kucuk hali (NEAR_FRAGMENT); `half` ile ayni boy
     lit: Vec<(miniquad::RenderPass, miniquad::TextureId)>,
+    /// `lit`in sonuncusunun onceki karedeki hali: her kare yer degisirler
+    near_past: Option<(miniquad::RenderPass, miniquad::TextureId)>,
     /// `half` ve `lit`in gurultusu alinmis halleri (uc doku) ve gecisleri:
     /// hepsini birden yazan tek gecis ya da doku basina bir
     smooth: Vec<miniquad::TextureId>,
@@ -235,6 +265,9 @@ pub struct PostFx {
     composite: miniquad::Pipeline,
     /// Sahne ekranin iki katiyken: 2x2 pikseli kendisi ortalar
     composite_half: Option<miniquad::Pipeline>,
+    /// Suyun altindaki derinlik (BEHIND_FRAGMENT): yalnizca cok ornekli sahneden
+    behind: Option<miniquad::Pipeline>,
+    behind_target: Option<(miniquad::RenderPass, miniquad::TextureId, (u32, u32))>,
     measure: miniquad::Pipeline,
     bloom_down: miniquad::Pipeline,
     bloom_up: miniquad::Pipeline,
@@ -243,7 +276,11 @@ pub struct PostFx {
     adapt: Option<Adapt>,
     quad: miniquad::Bindings,
     targets: Option<Targets>,
+    past: Option<Past>,
 }
+
+const GL_R32F: u32 = 0x822E;
+const GL_RED: u32 = 0x1903;
 
 /// Cok ornekli sahnenin (renk, derinlik) bagli durdugu doku yuvalari: miniquad
 /// en fazla 12 kullanir
@@ -365,7 +402,7 @@ impl PostFx {
         let smooth = pipeline(ctx, SMOOTH_FRAGMENT, &["Gather", "Source"], vec![U::new("Half", Float4), U::new("Mode", Float4)], Default::default())?;
         let modern = ctx.info().glsl_support;
         let smooth_all = (modern.v130 || modern.v150 || modern.v330)
-            .then(|| pipeline(ctx, SMOOTH_ALL_FRAGMENT, &["Gather", "Bounce", "FogMap"], vec![U::new("Half", Float4), U::new("Mode", Float4)], Default::default()))
+            .then(|| pipeline(ctx, SMOOTH_ALL_FRAGMENT, &["Gather", "Bounce", "FogMap", "Near", "NearPast"], vec![U::new("Half", Float4), U::new("Mode", Float4), U::new("Back", Mat4)], Default::default()))
             .flatten();
         let composite = |ctx: &mut dyn miniquad::RenderingBackend, side: &str| {
             let names = ["Half", "Clip", "Shafts", "Glow", "Eye", "HazeSun", "HazeFar", "View", "ToSun", "Water", "Full"];
@@ -379,6 +416,7 @@ impl PostFx {
         };
         let composite_half = composite(ctx, "#define SIDE 2.0");
         let composite = composite(ctx, "#define SIDE 1.0")?;
+        let behind = direct.then(|| pipeline(ctx, BEHIND_FRAGMENT, &[], Vec::new(), Default::default())).flatten();
         let measure = pipeline(ctx, &from_scene(MEASURE_FRAGMENT), &["Scene"], Vec::new(), Default::default())?;
         let bloom_down = pipeline(ctx, BLOOM_DOWN, &["Source"], vec![U::new("Texel", Float4)], Default::default())?;
         let add = miniquad::BlendState::new(
@@ -410,6 +448,8 @@ impl PostFx {
             smooth_all,
             composite,
             composite_half,
+            behind,
+            behind_target: None,
             measure,
             bloom_down,
             bloom_up,
@@ -417,6 +457,7 @@ impl PostFx {
             adapt: Adapt::new(),
             quad,
             targets: None,
+            past: None,
         })
     }
 
@@ -424,14 +465,55 @@ impl PostFx {
         self.targets.as_ref().map(|t| &t.texture)
     }
 
+    /// Cok ornekli sahnenin derinligini yari boyda bir dokuya yazar; `area`:
+    /// dortgen (x0, y0, x1, y1), `size`: dokunun boyu. Yapilamiyorsa None
+    pub fn copy_behind(&mut self, size: (u32, u32), area: Area) -> Option<miniquad::TextureId> {
+        let pipeline = self.behind?;
+        if self.behind_target.is_none_or(|t| t.2 != size) {
+            self.release_behind();
+            let ctx = unsafe { get_internal_gl() }.quad_context;
+            let texture = ctx.new_render_texture(miniquad::TextureParams {
+                width: size.0,
+                height: size.1,
+                min_filter: miniquad::FilterMode::Nearest,
+                mag_filter: miniquad::FilterMode::Nearest,
+                ..Default::default()
+            });
+            super::target::size_texture(ctx, texture, size.0, size.1, GL_R32F, GL_RED);
+            self.behind_target = Some((ctx.new_render_pass(texture, None), texture, size));
+            if !pass_complete(self.behind_target?.0).0 {
+                self.release_behind();
+                self.behind = None;
+                return None;
+            }
+        }
+        let (pass, texture, _) = self.behind_target?;
+        let ctx = unsafe { get_internal_gl() }.quad_context;
+        self.quad.images.clear();
+        ctx.begin_pass(Some(pass), miniquad::PassAction::Nothing);
+        ctx.apply_pipeline(&pipeline);
+        cut(ctx, area);
+        ctx.apply_bindings(&self.quad);
+        ctx.draw(0, 3, 1);
+        ctx.end_render_pass();
+        Some(texture)
+    }
+
+    fn release_behind(&mut self) {
+        if let Some((pass, ..)) = self.behind_target.take() {
+            unsafe { get_internal_gl() }.quad_context.delete_render_pass(pass);
+        }
+    }
+
     pub fn release(&mut self) {
+        self.release_behind();
         if let Some(t) = self.targets.take() {
             let ctx = unsafe { get_internal_gl() }.quad_context;
             ctx.delete_render_pass(t.output);
             if let Some((pass, ..)) = t.half {
                 ctx.delete_render_pass(pass);
             }
-            for pass in t.lit.into_iter().map(|l| l.0).chain(t.smooth_passes) {
+            for pass in t.lit.into_iter().chain(t.near_past).map(|l| l.0).chain(t.smooth_passes) {
                 ctx.delete_render_pass(pass);
             }
             for (pass, ..) in t.bloom {
@@ -445,6 +527,7 @@ impl PostFx {
             return;
         }
         self.release();
+        self.past = None;
         let ctx = unsafe { get_internal_gl() }.quad_context;
         let hs = (size.0.div_ceil(divisor), size.1.div_ceil(divisor));
         let gather = ctx.new_render_texture(miniquad::TextureParams {
@@ -479,9 +562,11 @@ impl PostFx {
             })
         };
         let pass_of = |t: &miniquad::TextureId| unsafe { get_internal_gl() }.quad_context.new_render_pass(*t, None);
+        let mut near_past = None;
         let (mut lit, mut smooth, mut smooth_passes) = (Vec::new(), Vec::new(), Vec::new());
         if half.is_some() {
             lit.extend((0..3).map(|_| texture()).map(|t| (pass_of(&t), t)));
+            near_past = Some(texture()).map(|t| (pass_of(&t), t));
             smooth.extend((0..3).map(|_| texture()));
             if self.smooth_all.is_some() {
                 let pass = unsafe { get_internal_gl() }.quad_context.new_render_pass_mrt(&smooth, None, None);
@@ -521,7 +606,7 @@ impl PostFx {
             }
             bloom.push((pass, texture, level));
         }
-        self.targets = Some(Targets { size, out, divisor, half, lit, smooth, smooth_passes, bloom, output, texture: Texture2D::from_miniquad_texture(output_tex) });
+        self.targets = Some(Targets { size, out, divisor, half, lit, near_past, smooth, smooth_passes, bloom, output, texture: Texture2D::from_miniquad_texture(output_tex) });
     }
 
     /// Otomatik pozlama ve goz uyumunu bir kare ilerletir; kapaliysa ya da
@@ -562,7 +647,8 @@ impl PostFx {
         Some(texture)
     }
 
-    /// Sahneyi isler; sonuc `texture()`. `depth` yoksa sadece ton esleme.
+    /// Sahneyi isler; sonuc `texture()`, `to_screen` ise (ve sahne ekranin iki
+    /// katiysa) dogrudan ekran: o zaman `true` dondurur. `depth` yoksa sadece ton esleme.
     /// `out`: sonucun boyu (sahneninki ya da tam yarisi). `scale`: sahnenin
     /// ekrana gore buyuklugu (grafik kalitesi). `resolve`: sahne cok ornekliyse
     /// verilen dortgeni (x0, y0, x1, y1) `scene` dokusuna indirir
@@ -574,16 +660,22 @@ impl PostFx {
         out: (u32, u32),
         scale: f32,
         frame: &PostFrame,
+        to_screen: bool,
         resolve: &dyn Fn([i32; 4]),
-    ) {
+    ) -> bool {
         let out = if self.composite_half.is_some() { out } else { size };
+        let to_screen = to_screen && out != size;
         self.ensure(size, out, light_divisor(scale));
         unsafe { get_internal_gl() }.flush();
         mark("pozlama");
         let adapted = self.step_adaptation(scene, frame);
-        let Some(t) = self.targets.as_ref() else {
-            return;
+        let Some(t) = self.targets.as_mut() else {
+            return false;
         };
+        if let Some((now, past)) = t.lit.get_mut(2).zip(t.near_past.as_mut()) {
+            std::mem::swap(now, past);
+        }
+        let t = &*t;
         let s = frame.settings;
         let cam = &frame.camera;
         let gl = unsafe { get_internal_gl() };
@@ -594,6 +686,7 @@ impl PostFx {
         let bloom = bright.is_some();
         let half = t.half.filter(|_| s.half() || flames > 0).zip(depth);
         let mut drawn = [false; 2];
+        let last = self.past.take();
         let shafts = if s.volumetric { // Gunduz huzmeler sicak: gokyuzunun ve bulutun beyazindan ayrilir
             let warm = if frame.sky.color.x > frame.sky.color.z { vec3(1.0, 0.86, 0.62) } else { Vec3::ONE };
             frame.sky.color.powf(2.2) * warm * frame.sky.scatter * frame.open
@@ -617,17 +710,26 @@ impl PostFx {
                 grid: inv(hs),
                 flames: std::array::from_fn(|i| frame.flames.get(i).copied().unwrap_or_default()),
             };
+            // Iki yarisi da gerekliyse her karede biri: seken isik tek basina
+            // ortam golgesi, huzme ve sisin toplami kadar surer
+            let (now, eye) = (get_time(), cam.position + frame.rel);
+            let whole = (s.bounce() || s.fog) && frame.voxels.is_some() && self.smooth_all.is_some();
+            let last = last.filter(|p| whole && p.settings == s && now - p.time < PAST_SECS && p.eye.distance(eye) < PAST_JUMP);
+            let gathers = last.is_none_or(|p| !p.gathered);
+            let lights = last.is_none_or(|p| p.gathered);
+            let basis = Mat3::from_cols(right * uniforms.proj.x, up * tan, front);
             mark("ao_huzme");
             let (near_pass, near) = t.lit[2];
-            if s.ao || s.ssgi {
+            if s.ao || s.ssgi || whole {
                 self.quad.images = vec![depth, scene];
                 ctx.begin_pass(Some(near_pass), miniquad::PassAction::Nothing);
                 ctx.apply_pipeline(&self.near);
                 ctx.apply_bindings(&self.quad);
-                ctx.apply_uniforms(miniquad::UniformsSource::table(&[uniforms.proj, uniforms.size]));
+                ctx.apply_uniforms(miniquad::UniformsSource::table(&[vec4((lights && s.ssgi) as u8 as f32, 0.0, cam.z_near, cam.z_far), uniforms.size]));
                 ctx.draw(0, 3, 1);
                 ctx.end_render_pass();
             }
+            if gathers {
             self.quad.images = vec![depth, frame.shadow.texture, near];
             ctx.begin_pass(Some(pass), miniquad::PassAction::Nothing);
             ctx.apply_pipeline(&self.gather);
@@ -635,6 +737,7 @@ impl PostFx {
             ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
             ctx.draw(0, 3, 1);
             ctx.end_render_pass();
+            }
             // Seken isik + temas golgesi, sonra sis
             let l = &frame.light;
             let torch = Vec3::from(l.torch_color).powf(2.2);
@@ -651,6 +754,10 @@ impl PostFx {
                 let (true, Some(pipeline), Some(v), Some(&(pass, _))) = (wanted, pipeline, frame.voxels, t.lit.get(i)) else {
                     continue;
                 };
+                drawn[i] = true;
+                if !(if i == 0 { lights } else { gathers }) {
+                    continue;
+                }
                 let uniforms = LitUniforms {
                     shadow: frame.shadow.matrix,
                     proj: vec4(tan * cam.aspect.unwrap_or(1.0), tan, cam.z_near, cam.z_far),
@@ -677,7 +784,6 @@ impl PostFx {
                 ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
                 ctx.draw(0, 3, 1);
                 ctx.end_render_pass();
-                drawn[i] = true;
             }
             // Gurultu burada, az sayida pikselde temizlenir; birlestirme tam
             // cozunurlukte yalnizca dort komsu okur
@@ -685,12 +791,18 @@ impl PostFx {
             let sources = [Some(gathered), drawn[0].then(|| t.lit[0].1), drawn[1].then(|| t.lit[1].1)];
             if let (Some(all), [pass]) = (&self.smooth_all, &t.smooth_passes[..]) {
                 self.quad.images = sources.iter().map(|s| s.unwrap_or(gathered)).collect();
+                self.quad.images.extend([near, t.near_past.map_or(near, |p| p.1)]);
+                let back = last.map_or(Mat4::IDENTITY, |p| {
+                    let turn = p.basis.inverse();
+                    Mat4::from_mat3(turn * basis) + Mat4::from_cols(Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, (turn * (eye - p.eye)).extend(0.0))
+                });
                 ctx.begin_pass(Some(*pass), miniquad::PassAction::Nothing);
                 ctx.apply_pipeline(all);
                 ctx.apply_bindings(&self.quad);
-                ctx.apply_uniforms(miniquad::UniformsSource::table(&[inv(hs), vec4(on(drawn[0]), on(drawn[1]), 0.0, 0.0)]));
+                ctx.apply_uniforms(miniquad::UniformsSource::table(&SmoothUniforms { half: inv(hs), mode: vec4(on(drawn[0]), on(drawn[1]), on(!gathers), on(!lights)), back }));
                 ctx.draw(0, 3, 1);
                 ctx.end_render_pass();
+                self.past = whole.then_some(Past { basis, eye, settings: s, time: now, gathered: gathers });
             } else {
             for (i, (source, &pass)) in sources.into_iter().zip(&t.smooth_passes).enumerate() {
                 let Some(source) = source else {
@@ -780,12 +892,13 @@ impl PostFx {
             if drawn[1] { t.smooth[2] } else { frame.shadow.texture },
         ];
         mark("birlestirme");
-        ctx.begin_pass(Some(t.output), miniquad::PassAction::Nothing);
+        ctx.begin_pass((!to_screen).then_some(t.output), miniquad::PassAction::Nothing);
         ctx.apply_pipeline(self.composite_half.as_ref().filter(|_| out != size).unwrap_or(&self.composite));
         ctx.apply_bindings(&self.quad);
         ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
         ctx.draw(0, 3, 1);
         ctx.end_render_pass();
+        to_screen
     }
 }
 

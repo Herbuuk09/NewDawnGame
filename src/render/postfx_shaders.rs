@@ -28,6 +28,19 @@ vec3 scene_color(vec2 t) {
 float scene_depth(vec2 t) { return texelFetch(DepthMS, scene_pixel(t), 0).r; }",
 ];
 
+/// Suyun altinda kalan sahnenin derinligi, ekran pikseli basina bir: cok
+/// ornekli derinligin dort pikselinden en uzagi (kenarda su dipsiz kalmasin)
+pub(super) const BEHIND_FRAGMENT: &str = r#"#version 100
+precision highp float;
+varying highp vec2 uv;
+uniform sampler2DMS DepthMS;
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy) * 2;
+    float d = 0.0;
+    for (int i = 0; i < 4; i++) d = max(d, texelFetch(DepthMS, p + ivec2(i & 1, i >> 1), 0).r);
+    gl_FragColor = vec4(d, uv, 1.0);
+}"#;
+
 /// Dusuk cozunurluk: GATHER'in pikselleriyle ayni yerlerden sahnenin rengi
 /// (dogrusal) ve uzakligi (el: 0). Dagitilmis ornekler (ortam golgesi, seken
 /// isik) 4K dokulardan degil buradan okur: ekran kartinin onbellegine sigar.
@@ -35,13 +48,14 @@ pub(super) const NEAR_FRAGMENT: &str = r#"#version 100
 precision highp float;
 varying highp vec2 uv;
 //SCENE
-uniform vec4 Proj; // z, w: yakin, uzak
+uniform vec4 Proj; // x: renk de gerekli, z, w: yakin, uzak
 uniform vec4 Size; // tam cozunurluk (piksel), 1 / tam cozunurluk
 void main() {
     vec2 t = (floor(uv * Size.xy) + 0.5) * Size.zw;
     float d = scene_depth(t);
     float z = d < 0.0501 ? 0.0 : min(Proj.z * Proj.w / (Proj.w - d * (Proj.w - Proj.z)), 60000.0);
-    gl_FragColor = vec4(pow(clamp(scene_color(t), 0.0, 1.6), vec3(2.2)), z);
+    gl_FragColor = vec4(0.0, 0.0, 0.0, z);
+    if (Proj.x > 0.5) gl_FragColor.rgb = pow(clamp(scene_color(t), 0.0, 1.6), vec3(2.2));
 }"#;
 
 /// Dusuk cozunurluk (postfx.rs `light_divisor`). Cikis: r = aciklik (1 = golgesiz), g = havadaki isik,
@@ -189,7 +203,8 @@ uniform sampler2D Near; // NEAR_FRAGMENT
 uniform vec4 Mode; // voxel GI, SSGI, contact shadow acik
 uniform vec4 Grid; // Near'in boyu (piksel), 1 / boyu
 
-// Yarim kureye bes koni: hucreler uzaklastikca buyur
+// Yarim kureye bes koni: hucreler uzaklastikca buyur. Yandaki dordun karsilikli
+// ikisi bir pikselde, oteki ikisi komsusunda: 4x4 bulaniklastirma birlestirir
 // Isik, carpilan blogun kendisinden degil koninin geldigi bos hucreden okunur
 // (`own`: yuzeyin onundeki hucre): ince duvarin disindaki gun isigi iceri sizmaz
 vec3 cone_trace(vec3 p, vec3 n, vec2 own, float noise) {
@@ -199,11 +214,12 @@ vec3 cone_trace(vec3 p, vec3 n, vec2 own, float noise) {
     vec3 from = p + n * 0.55;
     vec3 home = floor(p + n * 0.5 + 0.5);
     vec3 grain = vec3(0.8192, 0.6711, 0.5497) * (noise * 16.0);
-    vec2 turn = vec2(cos(noise * 1.5707963), sin(noise * 1.5707963));
-    for (int i = 0; i < 5; i++) {
-        vec3 d = i == 4 ? n : normalize(n * 0.62 + (a * turn.x + b * turn.y) * 0.78);
-        turn = vec2(-turn.y, turn.x); // ceyrek donus
-        float weight = i == 4 ? 0.28 : 0.18;
+    float angle = (noise + mod(floor(noise * 16.0), 2.0)) * 1.5707963;
+    vec2 turn = vec2(cos(angle), sin(angle));
+    for (int i = 0; i < 3; i++) {
+        vec3 d = i == 2 ? n : normalize(n * 0.62 + (a * turn.x + b * turn.y) * 0.78);
+        turn = -turn;
+        float weight = i == 2 ? 0.28 : 0.36;
         float left = 1.0;
         float t = 0.55 + noise * 0.6;
         vec3 last = home;
@@ -219,15 +235,18 @@ vec3 cone_trace(vec3 p, vec3 n, vec2 own, float noise) {
             if (left < 0.05 || !vox_inside(cell)) break;
             // rgb: dolu hucrede renk, bos hucrede isik (voxels.rs pack)
             vec4 block = vox_color(cell, 0.0);
+            // Icinde durdugu bos kup kaba hucreyi de kaplar (voxels.rs)
+            bool hollow = false;
             if (block.a < 0.5) {
+                hollow = block.b * 255.0 + 0.5 > size;
                 // Isik blok basina en cok bir seviye (1/15) degisir; aradaki
                 // bloktan cok artiyorsa iki okuma arasinda bir duvar atlanmistir
                 if (max(block.r - seen.x, block.g - seen.y) > (dot(abs(cell - last), vec3(1.0)) + 0.5) / 15.0) break;
                 seen = block.rg;
                 last = cell;
             }
-            if (level > 0.5) block = vox_color(cell, level);
-            if (block.a > 0.02) {
+            if (!hollow && level > 0.5) block = vox_color(cell, level);
+            if (!hollow && block.a > 0.02) {
                 // Gunes bos hucrenin ortasindan sorulur: duvarla tavanin
                 // birlestigi yerde golge haritasi yanilir, kose parlardi
                 sum += pow(block.rgb, vec3(2.2)) * lit_level(seen, last, 0.62) * (block.a * left * weight);
@@ -615,42 +634,83 @@ void main() {
 }"#;
 
 /// `SMOOTH_FRAGMENT`in ucu bir arada: agirliklar bir kez hesaplanir. Yeni
-/// GLSL (coklu cikis) ister; yoksa uc ayri gecis.
+/// GLSL (coklu cikis) ister; yoksa uc ayri gecis. Gecislerin yarisi bu karede
+/// yenilenmediyse (postfx.rs `Past`) onceki karedeki yerinden okunur.
 pub(super) const SMOOTH_ALL_FRAGMENT: &str = r#"#version 100
 precision highp float;
 varying highp vec2 uv;
 uniform sampler2D Gather;
 uniform sampler2D Bounce;
 uniform sampler2D FogMap;
+uniform sampler2D Near; // bu karenin ve oncekinin uzakliklari (a)
+uniform sampler2D NearPast;
 uniform vec4 Half; // boy (piksel), 1 / boy
-uniform vec4 Mode; // x: seken isik var, y: sis var
+uniform vec4 Mode; // seken isik var, sis var; onceki kareden: Gather ile FogMap, Bounce
+uniform mat4 Back; // (ekran yeri * uzaklik, uzaklik) -> onceki karede ayni sey
 layout(location = 0) out vec4 out_gather;
 layout(location = 1) out vec4 out_bounce;
 layout(location = 2) out vec4 out_fog;
+
+vec3 g = vec3(0.0);
+vec4 b = vec4(0.0);
+vec4 f = vec4(0.0);
+
+void add(ivec2 at, float w, bool own, bool rest) {
+    if (own) g += texelFetch(Gather, at, 0).rga * w;
+    if (rest && Mode.x > 0.5) b += texelFetch(Bounce, at, 0) * w;
+    if (own && Mode.y > 0.5) f += texelFetch(FogMap, at, 0) * w;
+}
+
 void main() {
     ivec2 base = ivec2(gl_FragCoord.xy);
     ivec2 top = ivec2(Half.xy) - 1;
-    float z = texelFetch(Gather, base, 0).b;
+    float z = texelFetch(Near, base, 0).a;
     float k = -1.0 / (0.05 + 0.03 * z);
-    vec3 g = vec3(0.0);
-    vec4 b = vec4(0.0);
-    vec4 f = vec4(0.0);
+    bool old_own = Mode.z > 0.5;
+    bool old_rest = Mode.w > 0.5;
     float total = 0.0;
     for (int y = -1; y <= 2; y++) {
         for (int x = -1; x <= 2; x++) {
             ivec2 at = clamp(base + ivec2(x, y), ivec2(0), top);
-            vec4 v = texelFetch(Gather, at, 0);
-            float w = exp(abs(v.b - z) * k) + 0.00001;
-            g += v.rga * w;
-            if (Mode.x > 0.5) b += texelFetch(Bounce, at, 0) * w;
-            if (Mode.y > 0.5) f += texelFetch(FogMap, at, 0) * w;
+            float w = exp(abs(texelFetch(Near, at, 0).a - z) * k) + 0.00001;
+            add(at, w, !old_own, !old_rest);
             total += w;
         }
     }
-    g /= total;
+    float past = total;
+    if (old_own || old_rest) {
+        // Yuzeyin onceki karedeki yeri. El kamerayla gelir: yerinde durur
+        vec2 from = vec2(base);
+        float far = z;
+        if (z > 0.0) {
+            vec4 p = Back * vec4((uv * 2.0 - 1.0) * z, z, 1.0);
+            if (p.z > 0.0) {
+                from = floor(((p.xy / p.z * 0.5 + 0.5) * Half.xy - 0.5) * 16.0 + 0.5) / 16.0;
+                far = p.z;
+            }
+        }
+        // Dort pikselin gurultusu her kaymada tam ortalansin: pencere hep 4
+        // piksel, kesirli yerde kenarlari yarim
+        vec2 first = floor(from);
+        vec2 part = from - first;
+        past = 0.0;
+        for (int y = -1; y <= 3; y++) {
+            float wy = y < 0 ? 1.0 - part.y : (y > 2 ? part.y : 1.0);
+            if (wy <= 0.0) continue;
+            for (int x = -1; x <= 3; x++) {
+                float wx = x < 0 ? 1.0 - part.x : (x > 2 ? part.x : 1.0);
+                if (wx <= 0.0) continue;
+                ivec2 at = clamp(ivec2(first) + ivec2(x, y), ivec2(0), top);
+                float w = (exp(abs(texelFetch(NearPast, at, 0).a - far) * k) + 0.00001) * wx * wy;
+                add(at, w, old_own, old_rest);
+                past += w;
+            }
+        }
+    }
+    g /= old_own ? past : total;
     out_gather = vec4(g.xy, z, g.z);
-    out_bounce = b / total;
-    out_fog = f / total;
+    out_bounce = b / (old_rest ? past : total);
+    out_fog = f / (old_own ? past : total);
 }"#;
 
 /// Birlestirme. `SIDE`: cikisin bir pikseline dusen sahne pikseli (kenar
@@ -841,7 +901,7 @@ void main() {
     vec3 spread = bright - dark;
     if (low && level) around(middle, d[0], (near + far) * 0.5);
     vec3 shown = vec3(0.0);
-    if (level && max(spread.r, max(spread.g, spread.b)) < 0.02) {
+    if (level && max(spread.r, max(spread.g, spread.b)) < 0.08) {
         shown = tone(mean, middle, near);
     } else {
         for (int i = 0; i < COUNT; i++) {

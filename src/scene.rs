@@ -1,6 +1,7 @@
 //! 3B dunya sahnesinin cizimi: gorunen chunk'larin secilmesi (culling),
 //! siralanmasi ve GPU'da cizilmesi.
-use super::render::{BlockAtlas, ChunkPass, ChunkRenderer, DrawItem, Frustum, GpuMesh, Probe, ShadowFrame, FAR_EVERY, NEAR_EVERY};
+use super::render::{BlockAtlas, ChunkPass, ChunkRenderer, DrawItem, Frustum, GpuMesh, Picked, Probe, ShadowFrame, Pieces, TileRange, FAR_EVERY, NEAR_EVERY};
+use super::render::pool::{edits, Batch};
 use super::world::{chunk_d2, chunk_face_hidden, fade_value, region_span, ColumnCache, Hidden, HorizonMap, World, REGION_TILES, SPRIG_DIR};
 use macroquad::miniquad;
 use macroquad::prelude::*;
@@ -20,7 +21,7 @@ pub struct RenderStats {
 }
 
 /// Hangi culling yontemleri acik
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Culling {
     pub frustum: bool,
     pub backface: bool,
@@ -138,6 +139,42 @@ pub struct LateItems<'a> {
     pub fading_water: Vec<DrawItem<'a>>,
     /// `water`in ekranda kapladigi dortgen (-1..1)
     pub water_area: Option<[f32; 4]>,
+    /// Onceki karenin secimi cizildi: suyu da oradan (`Selection::water`)
+    pub kept: bool,
+}
+
+/// Secilen arazi, ekran kartinin istedigi halde. Hizli ekran kartinda kareler
+/// arasinda kamera neredeyse oynamaz: secim birkac kare yeniden kullanilir.
+pub struct Selection {
+    /// Secim yapilirkenki (biraz genis) gorus alani, goz ve an
+    view: Frustum,
+    eye: Vec3,
+    reach: f32,
+    time: f64,
+    /// Secimin bagli oldugu oteki seyler: dunya, chunk, yaricap, ayarlar, havuz
+    of: (u32, (i32, i32), i32, Culling, u32),
+    stats: RenderStats,
+    opaque: Batch,
+    cut: Batch,
+    pub water: Batch,
+    water_boxes: Vec<[Vec3; 2]>,
+}
+
+/// Secim en cok bu kadar sure (sn) ve goz bu kadar (blok) oynayana dek durur;
+/// icinde agac ve bloklarin arkasinda diye atlanan parca varsa daha az
+const KEEP_SECS: f64 = 0.03;
+const KEEP_MOVE: f32 = 0.2;
+const KEEP_MOVE_UNSEEN: f32 = 0.04;
+
+impl Selection {
+    /// `of`, `view` ve `eye` ile cizilecek kareye uyuyor mu
+    pub fn fits(&self, world: &World, view: Mat4, eye: Vec3, center: (i32, i32), radius: i32, culling: Culling) -> bool {
+        !world.fading()
+            && get_time() - self.time < KEEP_SECS
+            && self.eye.distance(eye) < self.reach
+            && edits().is_some_and(|e| self.of == (world.id, center, radius, culling, e))
+            && self.view.holds(view)
+    }
 }
 
 /// Kutunun ekranda kapladigi dortgen (-1..1); gorunmuyorsa None. Dalga suyun
@@ -156,6 +193,20 @@ fn box_on_screen(view: Mat4, [lo, hi]: [Vec3; 2]) -> Option<[f32; 4]> {
     }
     (area[0] < area[2] && area[1] < area[3]).then_some(area)
 }
+
+/// Bolgenin gorunen karelerine degen ve `seen` olan parcalari `picked`e toplar
+fn pick(picked: &mut Picked, mesh: &GpuMesh, tiles: u64, seen: impl Fn(&TileRange) -> bool) {
+    picked.ranges.clear();
+    for t in mesh.tiles.iter().filter(|t| t.tiles & tiles != 0 && seen(t)) {
+        match picked.ranges.iter_mut().rev().find(|r| r.2 == t.water) {
+            Some(r) if t.start - r.0 - r.1 <= TILE_GAP => r.1 = t.start + t.count - r.0,
+            _ => picked.ranges.push((t.start, t.count, t.water)),
+        }
+    }
+}
+
+/// Yuzlerin yonu (`chunk_face_hidden` sirasiyla)
+const FACING: [Vec3; 6] = [Vec3::Y, Vec3::NEG_Y, Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z];
 
 /// Gorunen chunk'lari secer, siralar ve GPU'da cizer.
 ///
@@ -183,9 +234,22 @@ pub fn draw_chunks<'a>(
     probe: &mut Probe,
     light: &crate::render::SceneLight,
     shadow: &ShadowFrame,
+    kept: &mut Option<Selection>,
 ) -> (RenderStats, LateItems<'a>) {
+    let area = |boxes: &[[Vec3; 2]]| {
+        boxes.iter().filter_map(|b| box_on_screen(render.0, b.map(|p| p - render.1))).reduce(|a, b| {
+            [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+        })
+    };
+    if let Some(k) = kept {
+        crate::render::timing::mark("arazi");
+        for (batch, layer) in [(&k.opaque, ChunkPass::Opaque), (&k.cut, ChunkPass::Cut)] {
+            renderer.draw(pass, target_size, render.0, render.1, atlas, Pieces::Kept(batch), layer, light, shadow, render.2, probe);
+        }
+        return (k.stats, LateItems { water: Vec::new(), fading: Vec::new(), fading_water: Vec::new(), water_area: area(&k.water_boxes), kept: true });
+    }
     let mut stats = RenderStats::default();
-    let frustum = Frustum::from_matrix(view_proj);
+    let (frustum, screen) = (Frustum::wider(view_proj), Frustum::from_matrix(view_proj));
     let radius_sq = radius * radius;
     let cam_x = camera.x - 8.0;
     let cam_z = camera.z - 8.0;
@@ -206,10 +270,10 @@ pub fn draw_chunks<'a>(
         }
         let min = vec3(cx as f32 * 16.0 - 3.0, -1.0, cz as f32 * 16.0 - 3.0);
         let max = vec3(min.x + 21.0, c.max_y as f32 + 2.0, min.z + 21.0);
-        if culling.frustum && !frustum.aabb_visible(min, max) {
+        let Some(crossed) = frustum.crossed(min, max).or((!culling.frustum).then_some(u8::MAX)) else {
             continue;
-        }
-        let whole = frustum.aabb_inside(min, max);
+        };
+        let whole = crossed == 0 && screen.aabb_inside(min, max);
         if culling.occlusion && occluded.chunks.contains(&(cx, cz)) {
             continue;
         }
@@ -234,25 +298,22 @@ pub fn draw_chunks<'a>(
         let (rx, rz) = (rk.0, rk.1);
         let size = region_span(rk) as f32 * 16.0;
         let (x0, z0) = (rx as f32 * size, rz as f32 * size);
-        if culling.frustum {
-            let min = vec3(x0 - 3.0, -1.0, z0 - 3.0);
-            let max = vec3(x0 + size + 3.0, r.max_y as f32 + 2.0, z0 + size + 3.0);
-            if !frustum.aabb_visible(min, max) {
-                continue;
-            }
-        }
+        let (min, max) = (vec3(x0 - 3.0, -1.0, z0 - 3.0), vec3(x0 + size + 3.0, r.max_y as f32 + 2.0, z0 + size + 3.0));
+        let Some(crossed) = frustum.crossed(min, max).or((!culling.frustum).then_some(u8::MAX)) else {
+            continue;
+        };
         let taken = world.region_taken(rk);
         if taken >= 1.0 {
             continue;
         }
         let mut tiles = !occluded.regions.get(&rk).copied().filter(|_| culling.occlusion).unwrap_or(0);
         // Butunuyle ekranda olan bolgenin karelerine tek tek bakilmaz
-        let whole = frustum.aabb_inside(vec3(x0 - 3.0, -1.0, z0 - 3.0), vec3(x0 + size + 3.0, r.max_y as f32 + 2.0, z0 + size + 3.0));
-        if culling.frustum && !whole {
+        let whole = crossed == 0 && screen.aabb_inside(min, max);
+        if culling.frustum && crossed != 0 {
             let step = size / REGION_TILES as f32;
             for i in 0..REGION_TILES * REGION_TILES {
                 let (x, z) = (x0 + (i % REGION_TILES) as f32 * step, z0 + (i / REGION_TILES) as f32 * step);
-                if tiles >> i & 1 == 1 && !frustum.aabb_visible(vec3(x - 3.0, -1.0, z - 3.0), vec3(x + step + 3.0, r.max_y as f32 + 2.0, z + step + 3.0)) {
+                if tiles >> i & 1 == 1 && !frustum.visible_past(crossed, vec3(x - 3.0, -1.0, z - 3.0), vec3(x + step + 3.0, r.max_y as f32 + 2.0, z + step + 3.0)) {
                     tiles &= !(1 << i);
                 }
             }
@@ -281,6 +342,7 @@ pub fn draw_chunks<'a>(
 
     let mut opaque: Vec<DrawItem> = Vec::with_capacity(visible.len() * 2);
     let mut water: Vec<DrawItem> = Vec::new();
+    let mut unseen_any = false;
     for &(near, (cx, cz), max_y, mesh, tiles, fade, whole) in &visible {
         // Sayim sirasi gelen mesh'in butun parcalari ayri cizilir; obur
         // karelerde yalnizca gorunenler. Ekrandan tasanin gorunmeyen yani da
@@ -294,8 +356,22 @@ pub fn draw_chunks<'a>(
         let ask = due && probe.unsettled(mesh.id, every);
         let part = |start: u32, len: u32, cut: bool, probe: bool| DrawItem { mesh, start, count: len, fade, probe, cut };
         let unseen = probe.unseen(mesh.id, gap);
+        unseen_any |= unseen.near(camera);
         let seen = |d: &DrawItem| d.probe || fade > 0.0 || !unseen.hide(d, camera);
         if !mesh.tiles.is_empty() {
+            if !due && fade == 0.0 {
+                let mut picked = mesh.picked.borrow_mut();
+                let fresh = picked.tiles == tiles && picked.unseen == unseen.version && (unseen.version == 0 || picked.eye.distance_squared(camera) < 0.0001);
+                if !fresh {
+                    pick(&mut picked, mesh, tiles, |t| !unseen.hide(&part(t.start, t.count, false, false), camera));
+                    (picked.tiles, picked.unseen, picked.eye) = (tiles, unseen.version, camera);
+                }
+                for &(start, count, is_water) in &picked.ranges {
+                    let list = if is_water { &mut water } else { &mut opaque };
+                    list.push(part(start, count, mesh.cut && !is_water, false));
+                }
+                continue;
+            }
             for t in mesh.tiles.iter().filter(|t| t.tiles & tiles != 0) {
                 let item = part(t.start, t.count, mesh.cut && !t.water, if t.water { due } else { ask });
                 if !seen(&item) {
@@ -316,7 +392,7 @@ pub fn draw_chunks<'a>(
             if r.dir == SPRIG_DIR && (!culling.sprigs || near > SPRIG_DISTANCE * SPRIG_DISTANCE) {
                 continue;
             }
-            let hidden = culling.backface && r.dir < 6 && chunk_face_hidden(r.dir, cx, cz, max_y, camera);
+            let hidden = culling.backface && r.dir < 6 && chunk_face_hidden(r.dir, cx, cz, max_y, camera + FACING[r.dir as usize] * KEEP_MOVE);
             if hidden {
                 continue;
             }
@@ -338,14 +414,24 @@ pub fn draw_chunks<'a>(
     stats.vertices = visible.iter().map(|v| v.3.vertex_count).sum();
     // Gorunurluk mutlak matrisle; cizim kameraya yakin koke gore (bkz. ChunkRenderer::draw)
     crate::render::timing::mark("arazi");
-    for (items, layer) in [(&opaque, ChunkPass::Opaque), (&cut, ChunkPass::Cut)] {
-        renderer.draw(pass, target_size, render.0, render.1, atlas, items, layer, light, shadow, render.2, probe);
-    }
+    let [opaque, cut] = [(&opaque, ChunkPass::Opaque), (&cut, ChunkPass::Cut)]
+        .map(|(items, layer)| renderer.draw(pass, target_size, render.0, render.1, atlas, Pieces::Fresh(items), layer, light, shadow, render.2, probe));
     let (fading_water, water): (Vec<DrawItem>, Vec<DrawItem>) = water.into_iter().partition(|i| i.fade > 0.0);
-    let water_area = water.iter().filter_map(|i| i.mesh.water_box).filter_map(|b| box_on_screen(render.0, b.map(|p| p - render.1))).reduce(|a, b| {
-        [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+    let water_boxes: Vec<[Vec3; 2]> = water.iter().filter_map(|i| i.mesh.water_box).collect();
+    let water_area = area(&water_boxes);
+    *kept = edits().filter(|_| fading.is_empty() && fading_water.is_empty()).map(|e| Selection {
+        view: frustum,
+        eye: camera,
+        reach: if unseen_any { KEEP_MOVE_UNSEEN } else { KEEP_MOVE },
+        time: get_time(),
+        of: (world.id, center, radius, culling, e),
+        stats,
+        opaque,
+        cut,
+        water: Batch::default(),
+        water_boxes,
     });
-    (stats, LateItems { water, fading, fading_water, water_area })
+    (stats, LateItems { water, fading, fading_water, water_area, kept: false })
 }
 
 /// Golge haritasinin kapsadigi butun mesh'ler (kamera arkasindakiler ve
@@ -358,7 +444,7 @@ pub fn draw_chunk_shadows(
     frame: &ShadowFrame,
     rel: Vec3,
 ) {
-    for cascade in frame.stale() {
+    for cascade in frame.bare() {
         crate::render::timing::mark(if cascade == 0 { "golge_uzak" } else { "golge_yakin" });
         let frustum = Frustum::from_matrix(frame.cascade(cascade));
         let mut meshes: Vec<&GpuMesh> = Vec::new();

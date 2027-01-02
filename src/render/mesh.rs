@@ -279,6 +279,18 @@ impl PackedGeometry {
     }
 }
 
+/// Uzak bolgenin gorunen karelerinden cikan parcalari. Ayni kareler gorundukce
+/// her karede bastan toplanmaz: uzakta yuzlerce bolge, binlerce parca var.
+#[derive(Default)]
+pub struct Picked {
+    pub tiles: u64,
+    /// Gorunmeyen parca listesinin surumu ve goz (bkz. probe.rs; 0: liste yok)
+    pub unseen: u32,
+    pub eye: Vec3,
+    /// (baslangic, uzunluk, su mu)
+    pub ranges: Vec<(u32, u32, bool)>,
+}
+
 /// Bir chunk'in GPU'daki geometrisi. Arka plan iscisinin urettigi vertex'ler ilk
 /// cizimden once (ana thread'de) GPU'ya yuklenir; boylece mesh uretimi ve
 /// testler grafik baglami olmadan calisir.
@@ -300,6 +312,8 @@ pub struct GpuMesh {
     /// Suyun kapladigi kutu (dunyadaki yeri)
     pub water_box: Option<[Vec3; 2]>,
     pub tiles: Vec<TileRange>,
+    /// Son karede cizilen parcalari (bkz. `Picked`)
+    pub picked: std::cell::RefCell<Picked>,
     /// Delikli yuzu var mi; golge dusuren yuzu var mi
     pub cut: bool,
     pub casts: bool,
@@ -318,6 +332,7 @@ impl GpuMesh {
             water: geometry.water,
             water_box: geometry.water_box,
             tiles: geometry.tiles,
+            picked: Default::default(),
             cpu: Some(geometry.vertices),
             pooled: None,
             buffers: None,

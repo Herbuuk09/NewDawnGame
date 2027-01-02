@@ -97,6 +97,7 @@ struct Pool {
     vao: u32,
     /// miniquad'in kendi VAO'su
     outer_vao: u32,
+    edits: u32,
 }
 
 thread_local! {
@@ -133,6 +134,7 @@ pub fn start() -> bool {
         places_texture,
         vao,
         outer_vao: outer_vao as u32,
+        edits: 0,
     };
     POOL.with(|p| *p.borrow_mut() = Some(pool));
     true
@@ -147,12 +149,19 @@ pub fn active() -> bool {
     POOL.with(|p| p.borrow().is_some())
 }
 
+/// Her mesh eklenince ve silinince degisir: once toplanan `Batch`lerin yerleri
+/// artik baska mesh'in olabilir. Havuz yoksa None.
+pub fn edits() -> Option<u32> {
+    POOL.with(|p| p.borrow().as_ref().map(|p| p.edits))
+}
+
 /// Vertex'leri havuza koyar; donen sayi ilkinin sirasi. Havuz yoksa None.
 pub fn put(vertices: &[ChunkVertex], origin: [f32; 3]) -> Option<u32> {
     POOL.with(|p| {
         let mut p = p.borrow_mut();
         let p = p.as_mut()?;
         let units = (vertices.len() as u32).div_ceil(UNIT);
+        p.edits = p.edits.wrapping_add(1);
         let start = p.space.take(units).or_else(|| {
             p.grow(units);
             p.space.take(units)
@@ -173,6 +182,7 @@ pub fn give_back(start: u32, len: u32) {
     // Oyun kapanirken havuz mesh'lerden once yok olmus olabilir
     let _ = POOL.try_with(|p| {
         if let Some(p) = p.borrow_mut().as_mut() {
+            p.edits = p.edits.wrapping_add(1);
             p.space.give(start / UNIT, len.div_ceil(UNIT));
             // Dunya kapandi: ekran kartinin bellegi bosalsin
             if p.space.used == 0 {
@@ -264,6 +274,16 @@ impl Batch {
         if let Some(id) = alone {
             self.alone.push((from, self.counts.len() - from, id));
         }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.counts.is_empty()
+    }
+
+    /// Ayni araliklar, hicbiri ayri cizilmeden: sonraki karelerde yine cizilsin
+    pub fn kept(mut self) -> Self {
+        self.alone.clear();
+        self
     }
 
     /// Bagli shader'la cizer. `watch(kimlik, basliyor mu)`: ayri cizilen

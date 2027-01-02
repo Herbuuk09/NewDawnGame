@@ -4,7 +4,7 @@ members = ["android"]
 
 [package]
 name = "new_dawn"
-version = "0.34.2-pre-alpha"
+version = "0.35.0-pre-alpha"
 edition = "2021"
 
 [lib]

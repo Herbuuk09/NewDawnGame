@@ -92,7 +92,14 @@ pub struct SceneTarget {
     no_direct: bool,
     /// Son islem acik: sahne kayan noktali (HDR) hedefe cizilir
     hdr: bool,
+    /// Sahnenin rengi yari boydaki bicimde (`SMALL_FORMAT`)
+    small: bool,
+    /// `texture`in son tazelendigi an
+    kept: f64,
 }
+
+/// bkz. SceneTarget::present
+const KEEP_SECS: f64 = 1.0;
 
 struct Behind {
     pass: miniquad::RenderPass,
@@ -100,6 +107,8 @@ struct Behind {
     /// Kopyalanan ve kopyalayan GL framebuffer'lari
     from: u32,
     to: u32,
+    /// Kopya bir kez denendi, hata vermedi
+    tried: bool,
 }
 
 struct Msaa {
@@ -132,6 +141,8 @@ impl SceneTarget {
             post_samples: 1,
             no_direct: false,
             hdr: false,
+            small: false,
+            kept: f64::NEG_INFINITY,
         }
     }
 
@@ -188,9 +199,12 @@ impl SceneTarget {
         self.aa = aa;
         self.scale = scale;
         self.wanted_samples = samples;
-        if self.pass.is_some() && self.size == (width, height) && !samples_changed && !hdr_changed {
+        let small = self.halves_at((width, height)) && !cfg!(target_os = "android");
+        if self.pass.is_some() && self.size == (width, height) && !samples_changed && !hdr_changed && self.small == small {
             return;
         }
+        self.small = small;
+        self.kept = f64::NEG_INFINITY;
         self.release();
         if samples > 1 && self.create_msaa(width, height, samples) {
             return;
@@ -207,7 +221,8 @@ impl SceneTarget {
     /// bundan bulunur); surucu kopyalayamazsa None. `area`: suyun kapladigi
     /// dortgen (ekranda -1..1), yalnizca orasi kopyalanir; None: hicbir yer.
     pub fn copy_depth(&mut self, area: Option<[f32; 4]>) -> Option<miniquad::TextureId> {
-        let b = self.behind.as_ref()?;
+        let halves = self.halves() && self.msaa.as_ref().is_some_and(|m| m.direct.is_some());
+        let b = self.behind.as_mut()?;
         let mut gl = unsafe { get_internal_gl() };
         // Siradaki cizimler (karakterler, esyalar) once hedefe gitsin
         gl.flush();
@@ -219,19 +234,25 @@ impl SceneTarget {
         if x0 >= x1 || y0 >= y1 {
             return Some(b.depth);
         }
+        // Ekranin iki kati sahnede su ekran pikseli basina tek derinlik okur
+        let small = self.post.as_mut().filter(|_| halves);
+        if let Some(t) = small.and_then(|p| p.copy_behind((self.size.0 / 2, self.size.1 / 2), [x0 / 2, y0 / 2, (x1 + 1) / 2, (y1 + 1) / 2])) {
+            return Some(t);
+        }
         let failed = unsafe {
             use miniquad::gl::*;
-            let mut previous: GLint = 0;
-            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &mut previous);
-            while glGetError() != 0 {}
+            // Hata bir kez sorulur: her sorgu islemciye surucuyu bekletir
+            if !b.tried {
+                while glGetError() != 0 {}
+            }
             glScissor(0, 0, w, h);
             glBindFramebuffer(GL_READ_FRAMEBUFFER, b.from);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, b.to);
             glBlitFramebuffer(x0, y0, x1, y1, x0, y0, x1, y1, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-            let failed = glGetError() != 0;
-            glBindFramebuffer(GL_FRAMEBUFFER, previous as GLuint);
-            failed
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            !b.tried && glGetError() != 0
         };
+        b.tried = true;
         let depth = b.depth;
         if failed {
             eprintln!("Su icin derinlik kopyalanamadi");
@@ -285,7 +306,7 @@ impl SceneTarget {
         let pass = ctx.new_render_pass(color, Some(depth));
         let (ok, to) = pass_complete(pass);
         if ok {
-            self.behind = Some(Behind { pass, depth, from, to });
+            self.behind = Some(Behind { pass, depth, from, to, tried: false });
         } else {
             ctx.delete_render_pass(pass);
         }
@@ -368,6 +389,17 @@ impl SceneTarget {
         }
     }
 
+    /// Sahne ekranin tam iki kati mi: dort pikseli ekranda birdir, ortalamasini
+    /// son islem alir
+    pub fn halves(&self) -> bool {
+        self.halves_at(self.size)
+    }
+
+    fn halves_at(&self, size: (u32, u32)) -> bool {
+        let (w, h) = miniquad::window::screen_size();
+        self.hdr && !aa_fxaa(self.aa) && size == (w as u32 * 2, h as u32 * 2)
+    }
+
     fn color_format(&self) -> miniquad::TextureFormat {
         if self.hdr {
             miniquad::TextureFormat::RGBA16F
@@ -428,7 +460,11 @@ impl SceneTarget {
                 self.size = (width, height);
                 // Derinlik indirme iki tarafta ayni bicimi ister
                 self.depth = resolve_depth.filter(|_| format == miniquad::TextureFormat::Depth32);
-                let direct = if wants_direct { sampled_textures(draw_fb, width, height, samples) } else { None };
+                let direct = if wants_direct { sampled_textures(draw_fb, width, height, samples, if self.small { SMALL_FORMAT } else { miniquad::gl::GL_RGBA16F }) } else { None };
+                if self.small && direct.is_some() {
+                    // Indirme iki tarafta ayni bicimi ister
+                    size_texture(unsafe { get_internal_gl() }.quad_context, resolve_color, width, height, SMALL_FORMAT, miniquad::gl::GL_RGB);
+                }
                 self.msaa = Some(Msaa {
                     resolve_pass,
                     draw_fb,
@@ -522,15 +558,16 @@ impl SceneTarget {
 
     /// Sahneyi ekrana (varsayilan kamera ile tum ekrana) cizer: once MSAA
     /// indirme, sonra son islem (AO, volumetrik isik, ACES), FXAA seciliyse filtreli cizim. Sahnenin dokusu yoksa bir sey yapmaz.
-    pub fn present(&mut self, frame: &PostFrame) {
+    /// `keep`: goruntu bu karede `texture`da da gerekli. Gerekmedikce ara dokuya
+    /// ugramaz; kapaktaki resim icin doku yine de arada bir tazelenir.
+    pub fn present(&mut self, frame: &PostFrame, keep: bool) {
         mark("ornek_indirme");
         self.resolve();
+        let halves = self.halves();
         if self.hdr {
             if let (Some(post), Some(scene)) = (self.post.as_mut(), self.texture.as_ref()) {
                 // Sahne ekranin tam iki katiysa dort pikselin ortalamasini son islem alir
-                let (w, h) = miniquad::window::screen_size();
-                let (w, h) = (w as u32, h as u32);
-                let out = if !aa_fxaa(self.aa) && self.size == (w * 2, h * 2) { (w, h) } else { self.size };
+                let out = if halves { (self.size.0 / 2, self.size.1 / 2) } else { self.size };
                 let direct = self.msaa.as_ref().filter(|m| m.direct.is_some());
                 let resolve = |[x0, y0, x1, y1]: [i32; 4]| {
                     let Some(m) = direct.filter(|_| x0 < x1 && y0 < y1) else {
@@ -544,7 +581,12 @@ impl SceneTarget {
                         glBindFramebuffer(GL_READ_FRAMEBUFFER, m.resolve_fb);
                     }
                 };
-                post.run(scene.raw_miniquad_id(), self.depth, self.size, out, self.scale, frame, &resolve);
+                let now = get_time();
+                let keep = keep || !halves || now - self.kept > KEEP_SECS;
+                if post.run(scene.raw_miniquad_id(), self.depth, self.size, out, self.scale, frame, !keep, &resolve) {
+                    return;
+                }
+                self.kept = now;
             }
         }
         mark("ekrana");
@@ -585,16 +627,20 @@ fn max_samples() -> i32 {
 type TexImageMultisample = unsafe extern "system" fn(u32, i32, u32, i32, i32, u8);
 const GL_TEXTURE_2D_MULTISAMPLE: u32 = 0x9100;
 
-/// Shader cok ornekli dokudan okuyabiliyor mu (`SCENE_GLSL`)
+/// Shader cok ornekli dokudan okuyabiliyor mu (`SCENE_GLSL`). Her karede
+/// sorulur, surucuye bir kez (uzanti listesi yuzlerce cagridir).
 fn multisample_textures() -> bool {
-    matches!(unsafe { get_internal_gl() }.quad_context.info().backend, miniquad::Backend::OpenGl)
-        && !load(c"glTexImage2DMultisample").is_null()
-        && has_extensions(&["GL_ARB_texture_multisample"])
+    static ANSWER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ANSWER.get_or_init(|| {
+        matches!(unsafe { get_internal_gl() }.quad_context.info().backend, miniquad::Backend::OpenGl)
+            && !load(c"glTexImage2DMultisample").is_null()
+            && has_extensions(&["GL_ARB_texture_multisample"])
+    })
 }
 
 /// miniquad cok ornekli hedefi okunamayan tampona (renderbuffer) cizer. Ayni
 /// framebuffer'a okunabilen dokular baglanir, tamponlarin bellegi birakilir.
-fn sampled_textures(framebuffer: u32, width: u32, height: u32, samples: i32) -> Option<[u32; 2]> {
+fn sampled_textures(framebuffer: u32, width: u32, height: u32, samples: i32, color_format: u32) -> Option<[u32; 2]> {
     use miniquad::gl::*;
     type GetAttachment = unsafe extern "system" fn(u32, u32, u32, *mut i32);
     let (image, attachment) = (load(c"glTexImage2DMultisample"), load(c"glGetFramebufferAttachmentParameteriv"));
@@ -602,7 +648,7 @@ fn sampled_textures(framebuffer: u32, width: u32, height: u32, samples: i32) -> 
         return None;
     }
     let (image, attachment) = unsafe { (std::mem::transmute::<*const std::ffi::c_void, TexImageMultisample>(image), std::mem::transmute::<*const std::ffi::c_void, GetAttachment>(attachment)) };
-    let parts = [(GL_COLOR_ATTACHMENT0, GL_RGBA16F), (GL_DEPTH_ATTACHMENT, DEPTH_FORMAT)];
+    let parts = [(GL_COLOR_ATTACHMENT0, color_format), (GL_DEPTH_ATTACHMENT, DEPTH_FORMAT)];
     let mut textures = [0u32; 2];
     unsafe {
         glGenTextures(2, textures.as_mut_ptr());
@@ -648,10 +694,20 @@ fn resolve_depth_texture(ctx: &mut dyn miniquad::RenderingBackend, width: u32, h
 }
 
 /// OpenGL ES'te boyutlu 32 bit derinlik yalnizca kayan noktali olur
-const DEPTH_FORMAT: u32 = if cfg!(target_os = "android") { 0x8CAC } else { miniquad::gl::GL_DEPTH_COMPONENT32 };
+pub(super) const DEPTH_FORMAT: u32 = if cfg!(target_os = "android") { 0x8CAC } else { miniquad::gl::GL_DEPTH_COMPONENT32 };
 
 /// Derinlik dokusunu boyutlu 32 bit bicimle yeniden tanimlar
 pub(super) fn size_depth_texture(ctx: &mut dyn miniquad::RenderingBackend, id: miniquad::TextureId, width: u32, height: u32) {
+    size_texture(ctx, id, width, height, DEPTH_FORMAT, miniquad::gl::GL_DEPTH_COMPONENT);
+}
+
+/// R11F_G11F_B10F: 1'den parlagi da tutar, RGBA16F'in yarisi kadar yer kaplar;
+/// dahili ekran kartinda bellek hizi kareyi sinirlar. Kaba basamaklari
+/// gorunmesin diye sahneye desen eklenir (`DITHER_GLSL`): ekranin bir
+/// pikseline inen dort piksel desenin icinde ortalanir.
+const SMALL_FORMAT: u32 = 0x8C3A;
+
+pub(super) fn size_texture(ctx: &mut dyn miniquad::RenderingBackend, id: miniquad::TextureId, width: u32, height: u32, format: u32, parts: u32) {
     use miniquad::gl::*;
     #[allow(irrefutable_let_patterns)]
     if let miniquad::RawId::OpenGl(raw) = unsafe { ctx.texture_raw_id(id) } {
@@ -662,11 +718,11 @@ pub(super) fn size_depth_texture(ctx: &mut dyn miniquad::RenderingBackend, id: m
             glTexImage2D(
                 GL_TEXTURE_2D,
                 0,
-                DEPTH_FORMAT as i32,
+                format as i32,
                 width as i32,
                 height as i32,
                 0,
-                GL_DEPTH_COMPONENT,
+                parts,
                 GL_FLOAT,
                 std::ptr::null(),
             );

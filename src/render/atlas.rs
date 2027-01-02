@@ -488,6 +488,16 @@ pub fn chunk_shader_sources(
     out
 }
 
+/// Dolu bloklarin shader'i, ekranin bir pikseline inen dort piksel golge
+/// orneklerini paylassin diye (`ND_QUAD`) ya da dordu bir kerede boyansin diye
+/// (`coarse`, `ND_COARSE`; bkz. rate.rs): GLSL 4.50 ister, yoksa None
+pub fn quad_shader_sources(support: &miniquad::GlslSupport, vertex: &str, fragment: &str, coarse: bool) -> Option<[String; 2]> {
+    let (v, f, _) = chunk_shader_sources(support, vertex, fragment).into_iter().next().filter(|_| support.v330 || support.v150 || support.v130)?;
+    // Suruculer baglamin surumunden yeni GLSL'i de derler
+    let way = if coarse { "ND_COARSE" } else { "ND_QUAD" };
+    Some([v, f].map(|s| format!("#version 450\n#define {way}\n{}", s.split_once('\n').map_or("", |(_, body)| body))))
+}
+
 /// Chunk shader'ini kurar: adaylari sirayla dener. Dondurur: (shader,
 /// mipmap destekli mi). Son aday (duz GLSL 100) de derlenmezse hata.
 pub fn new_chunk_shader(
