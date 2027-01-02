@@ -98,6 +98,38 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Telefonda ilk acilis: kisa gorus, hafif isik (ayarlardan acilabilir)
+    fn phone_defaults(&mut self) {
+        self.view_distance = 4;
+        self.lod_distance = 8;
+        self.graphics_quality = 0;
+        self.mob_radius = self.mob_radius.min(4).max(MIN_MOB_RADIUS);
+        self.frustum_culling = true;
+        self.backface_culling = true;
+        self.occlusion_culling = true;
+        self.shadows = 0;
+        for effect in [
+            &mut self.ambient_occlusion,
+            &mut self.volumetric,
+            &mut self.subsurface,
+            &mut self.aces,
+            &mut self.bloom,
+            &mut self.glow,
+            &mut self.auto_exposure,
+            &mut self.eye_adaptation,
+            &mut self.light_adaptation,
+            &mut self.dark_adaptation,
+            &mut self.global_illumination,
+            &mut self.ssgi,
+            &mut self.contact_shadows,
+            &mut self.volumetric_fog,
+            &mut self.atmospheric_scattering,
+            &mut self.ray_tracing,
+        ] {
+            *effect = false;
+        }
+    }
+
     pub fn path() -> PathBuf {
         crate::paths::game_dir().join("ayarlar.txt")
     }
@@ -160,6 +192,9 @@ impl Settings {
             mic_sensitivity: 50.0,
             pending_save: false,
         };
+        if cfg!(target_os = "android") {
+            s.phone_defaults();
+        }
         let mut display_mode_seen = false;
         if let Ok(text) = std::fs::read_to_string(Settings::path()) {
             for line in text.lines() {

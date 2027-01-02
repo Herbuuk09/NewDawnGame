@@ -1388,6 +1388,10 @@ impl TextInput {
         }
         ev.changed |= self.type_chars(typed, cmd, alt, t);
         ev.submit |= submit;
+        #[cfg(target_os = "android")]
+        if ev.submit {
+            macroquad::miniquad::window::show_keyboard(false);
+        }
         ev
     }
 
@@ -1405,6 +1409,8 @@ impl TextInput {
         let t = get_time();
         let mut hit = false;
         if clicked && over {
+            #[cfg(target_os = "android")]
+            macroquad::miniquad::window::show_keyboard(true);
             let (lx, ly) = self.local(inner, mouse);
             let i = self.index_at(lx, ly, line_h);
             let near = (mouse - self.clicks.1).length() < 6.0;

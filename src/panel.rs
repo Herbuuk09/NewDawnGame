@@ -42,6 +42,11 @@ pub fn active() -> bool {
     crate::paths::launch_args().panel.is_some()
 }
 
+/// Pencere ekranin disinda mi durur: panel ya da gizli olcum
+fn hidden() -> bool {
+    active() || crate::paths::launch_args().bench.as_ref().is_some_and(|b| b.hidden)
+}
+
 #[cfg(windows)]
 mod win {
     #[link(name = "user32")]
@@ -72,32 +77,40 @@ mod win {
 /// Pencere acilmadan once: odagi sonra geri verebilmek icin on plandaki pencere
 pub fn before_window() {
     #[cfg(windows)]
-    if active() {
+    if hidden() {
         PREVIOUS.store(unsafe { win::GetForegroundWindow() }, Ordering::Relaxed);
     }
 }
 
-/// Pencere acilinca: ekranin disina al, odagi geri ver, sunucuyu baslat
-pub fn start() {
-    let Some(port) = crate::paths::launch_args().panel else {
-        return;
-    };
-    #[cfg(windows)]
+#[cfg(windows)]
+fn move_away() {
+    let (w, h) = crate::paths::launch_args().resolution.filter(|_| !active()).unwrap_or((1280, 720));
     unsafe {
-        let mut h = 0isize;
-        win::EnumThreadWindows(win::GetCurrentThreadId(), win::first_visible, &mut h as *mut isize as isize);
-        if h != 0 {
+        let mut window = 0isize;
+        win::EnumThreadWindows(win::GetCurrentThreadId(), win::first_visible, &mut window as *mut isize as isize);
+        if window != 0 {
             // Cercevesiz, gorev cubugunda gorunmez, tiklamayla etkinlesmez
-            win::SetWindowLongPtrW(h, -16, 0x9000_0000u32 as i32 as isize); // WS_POPUP | WS_VISIBLE
-            win::SetWindowLongPtrW(h, -20, 0x0800_0080); // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
-            win::SetWindowPos(h, 0, -30000, -30000, 1280, 720, 0x0034); // NOZORDER | NOACTIVATE | FRAMECHANGED
-            WINDOW.store(h, Ordering::Relaxed);
+            win::SetWindowLongPtrW(window, -16, 0x9000_0000u32 as i32 as isize); // WS_POPUP | WS_VISIBLE
+            win::SetWindowLongPtrW(window, -20, 0x0800_0080); // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+            win::SetWindowPos(window, 0, -30000, -30000, w as i32, h as i32, 0x0034); // NOZORDER | NOACTIVATE | FRAMECHANGED
+            WINDOW.store(window, Ordering::Relaxed);
             let prev = PREVIOUS.load(Ordering::Relaxed);
             if prev != 0 {
                 win::SetForegroundWindow(prev);
             }
         }
     }
+}
+
+/// Pencere acilinca: ekranin disina al, odagi geri ver, sunucuyu baslat
+pub fn start() {
+    #[cfg(windows)]
+    if hidden() {
+        move_away();
+    }
+    let Some(port) = crate::paths::launch_args().panel else {
+        return;
+    };
     // Kart degisiminde eski surec portu yeni birakiyor olabilir
     let mut listener = TcpListener::bind(("127.0.0.1", port));
     for _ in 0..if crate::gpu::inherited().is_some() { 100 } else { 0 } {

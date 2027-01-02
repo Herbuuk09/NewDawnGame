@@ -1,5 +1,15 @@
 use super::*;
 
+/// Dokusunda delik var mi (pikseli tek tek atilir)
+fn cut(m: &RawMesh) -> bool {
+    crate::render::has_holes(m.tex.0) || crate::blocks::is_plant(m.tex.0)
+}
+
+/// Golge dusuren yuzler bastadir; delikli dokular her grubun sonunda
+fn draw_order(m: &RawMesh) -> (bool, bool, u8) {
+    (m.dir >= PLANT_DIR, cut(m), m.dir)
+}
+
 // ======================= MESH URETIMI =======================
 /// Bir chunk'in butun parcalarini tek vertex dizisine paketler (arka plan
 /// iscisinde calisir; ana thread'e kopyalanacak bir sey kalmaz):
@@ -11,7 +21,7 @@ use super::*;
 /// ortak dortgen indekslerini kullanir (bkz. render::QUAD_INDICES).
 pub fn pack_geometry(output: MeshOutput) -> PackedGeometry {
     let MeshOutput { mut opaque, water, light, specials } = output;
-    opaque.sort_by_key(|m| m.dir);
+    opaque.sort_by_key(draw_order);
     let total: usize = opaque.iter().chain(water.iter()).map(|m| m.vertices.len()).sum();
     let mut vertices: Vec<ChunkVertex> = Vec::with_capacity(total);
     let mut ranges: Vec<DrawRange> = Vec::new();
@@ -34,17 +44,20 @@ pub fn pack_geometry(output: MeshOutput) -> PackedGeometry {
         start
     };
     for raw in opaque {
-        let (dir, count) = (raw.dir, index_of(raw.vertices.len()));
+        let (dir, count, cut) = (raw.dir, index_of(raw.vertices.len()), cut(&raw));
         if count == 0 {
             continue;
         }
         let start = append(raw, &mut vertices, false);
         match ranges.last_mut() {
-            Some(r) if r.dir == dir && r.start + r.count == start => r.count += count,
-            _ => ranges.push(DrawRange { dir, start, count }),
+            Some(r) if r.dir == dir && r.cut == cut && r.start + r.count == start => r.count += count,
+            _ => ranges.push(DrawRange { dir, start, count, cut }),
         }
     }
     let water_start = index_of(vertices.len());
+    let water_box = water.iter().flat_map(|m| m.vertices.iter().map(|v| Vec3::from(v.pos))).fold(None, |b: Option<[Vec3; 2]>, p| {
+        Some(b.map_or([p, p], |[lo, hi]| [lo.min(p), hi.max(p)]))
+    });
     for raw in water {
         append(raw, &mut vertices, true);
     }
@@ -59,7 +72,9 @@ pub fn pack_geometry(output: MeshOutput) -> PackedGeometry {
             dir: 255,
             start: water_start,
             count: water_count,
+            cut: false,
         }),
+        water_box,
         tiles: Vec::new(),
     }
 }
@@ -938,7 +953,7 @@ mod tests {
     fn compact_vertex_positions_are_bit_exact() {
         fn check(out: MeshOutput) -> usize {
             let mut opaque: Vec<&RawMesh> = out.opaque.iter().collect();
-            opaque.sort_by_key(|m| m.dir);
+            opaque.sort_by_key(|m| draw_order(m));
             let expected: Vec<([f32; 3], u8, [u8; 2])> = opaque
                 .iter()
                 .copied()
@@ -1020,7 +1035,7 @@ mod tests {
         assert!(v.iter().all(|x| x.tex()[2] == cell[0] && x.tex()[3] == cell[1]));
         // Ortak dortgen indeksleri: iki dortgen = 12 indeks
         assert_eq!(quad_indices::<u16>(2), vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
-        assert_eq!(packed.opaque, vec![DrawRange { dir: 2, start: 0, count: 12 }]);
+        assert_eq!(packed.opaque, vec![DrawRange { dir: 2, start: 0, count: 12, cut: false }]);
         assert!(packed.water.is_none());
     }
 }

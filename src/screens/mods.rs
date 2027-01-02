@@ -2,6 +2,7 @@
 //! klasorunu acma ve oyunu kapatmadan yeniden yukleme.
 use crate::mods::registry;
 use crate::theme::{self, Style};
+use crate::touch::mouse_wheel;
 use macroquad::prelude::*;
 
 pub enum ModsAction {

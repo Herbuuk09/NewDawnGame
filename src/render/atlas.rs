@@ -54,6 +54,19 @@ pub const VARIANTS: usize = 4;
 /// paketin dokusu dondurulmez: deseni yonlu olabilir.
 static WITH_VARIANTS: AtomicU32 = AtomicU32::new(0);
 
+/// Dokusunda saydam piksel olan bloklar (cam): yalnizca onlar piksel atan shader'la cizilir
+static HOLED: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
+
+pub fn set_holed_blocks(blocks: &[u8]) {
+    for (i, word) in HOLED.iter().enumerate() {
+        word.store(blocks.iter().filter(|&&b| b as usize / 32 == i).fold(0, |m, b| m | 1 << (b % 32)), Ordering::Relaxed);
+    }
+}
+
+pub fn has_holes(block: u8) -> bool {
+    HOLED[block as usize / 32].load(Ordering::Relaxed) >> (block % 32) & 1 == 1
+}
+
 pub fn set_varied_blocks(blocks: &[u8]) {
     let bits = VARIED.iter().enumerate().filter(|(_, b)| blocks.contains(b)).map(|(i, _)| 1 << i).sum();
     WITH_VARIANTS.store(bits, Ordering::Relaxed);
@@ -423,6 +436,8 @@ pub fn chunk_shader_sources(
     for (ok, version) in [
         (support.v330, "330"),
         (support.v150, "150"),
+        // Arazi havuzu 1.40 ister (pool.rs); surucu bilmiyorsa siradaki denenir
+        (support.v130, "140"),
         (support.v130, "130"),
     ] {
         if !ok {
@@ -434,11 +449,12 @@ pub fn chunk_shader_sources(
                 "#version {version}\n#define varying in\n#define texture2D texture\n\
                  out vec4 nd_FragColor;\n#define gl_FragColor nd_FragColor\n\
                  vec4 nd_atlas_sample(sampler2D s, vec2 c, vec2 g) {{\n\
+                 g *= float(textureSize(s, 0).x);\n\
                  vec2 gx = dFdx(g); vec2 gy = dFdy(g);\n\
-                 float l = sqrt(max(dot(gx, gx), dot(gy, gy)));\n\
-                 return textureGrad(s, c, vec2(l, 0.0), vec2(0.0, l));\n\
+                 return textureLod(s, c, 0.5 * log2(max(max(dot(gx, gx), dot(gy, gy)), 1e-12)));\n\
                  }}\n\
                  #define ND_DERIV\n\
+                 #define FLAT_SAMPLE(s, c) textureLod(s, c, 0.0)\n\
                  #define EXACT_SAMPLE(s, c) textureGrad(s, c, vec2(0.0), vec2(0.0))\n\
                  #define ATLAS_SAMPLE(s, c, g) nd_atlas_sample(s, c, g)\n{fbody}"
             ),
@@ -458,6 +474,7 @@ pub fn chunk_shader_sources(
              return texture2D(s, c, min(0.5 * log2(want / have), 0.0));\n\
              }}\n\
              #define ND_DERIV\n\
+             #define FLAT_SAMPLE(s, c) texture2D(s, c)\n\
              #define EXACT_SAMPLE(s, c) texture2D(s, c)\n\
              #define ATLAS_SAMPLE(s, c, g) nd_atlas_sample(s, c, g)\n{fbody}"
         ),
@@ -465,7 +482,7 @@ pub fn chunk_shader_sources(
     ));
     out.push((
         format!("#version 100\n{vbody}"),
-        format!("#version 100\n#define EXACT_SAMPLE(s, c) texture2D(s, c)\n#define ATLAS_SAMPLE(s, c, g) texture2D(s, c)\n{fbody}"),
+        format!("#version 100\n#define FLAT_SAMPLE(s, c) texture2D(s, c)\n#define EXACT_SAMPLE(s, c) texture2D(s, c)\n#define ATLAS_SAMPLE(s, c, g) texture2D(s, c)\n{fbody}"),
         false,
     ));
     out
@@ -482,7 +499,7 @@ pub fn new_chunk_shader(
     let support = ctx.info().glsl_support.clone();
     let mut last_err = None;
     for (v, f, mip) in chunk_shader_sources(&support, vertex, fragment) {
-        match ctx.new_shader(miniquad::ShaderSource::Glsl { vertex: &v, fragment: &f }, meta()) {
+        match ctx.new_shader(miniquad::ShaderSource::Glsl { vertex: &super::portable(&v), fragment: &super::portable(&f) }, meta()) {
             Ok(shader) => return Ok((shader, mip)),
             Err(e) => last_err = Some(e),
         }

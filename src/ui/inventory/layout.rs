@@ -2,6 +2,7 @@
 //! kaydirmasi ve farenin ustundeki hedefin bulunmasi. Olculer 900 piksel
 //! yuksek ekrana gore verilir, ekranla birlikte buyuyup kuculur.
 use crate::survival::{recipes, SortMode, BAG_COLS, HOTBAR_SLOTS, INVENTORY_SLOTS};
+use crate::touch::mouse_wheel;
 use crate::ui::hud::group_of;
 use crate::ui::pixel_art::Pen;
 use macroquad::prelude::*;

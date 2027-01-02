@@ -154,7 +154,8 @@ impl ShadowMap {
             unsafe { miniquad::gl::glEnable(miniquad::gl::GL_SCISSOR_TEST) };
             gl.quad_context.apply_scissor_rect(size as i32, 0, size as i32, size as i32);
         }
-        gl.quad_context.clear(Some((0.0, 0.0, 0.0, 0.0)), Some(1.0), None);
+        // Renk eki hic okunmaz
+        gl.quad_context.clear(None, Some(1.0), None);
         gl.quad_context.end_render_pass();
         // Haritalar kameranin cevresinde ortali: kafa cevirmek isigi degistirmez
         let far = match kept {
@@ -193,6 +194,9 @@ impl ShadowMap {
             mag_filter: miniquad::FilterMode::Nearest,
             ..Default::default()
         });
+        if cfg!(target_os = "android") {
+            super::size_depth_texture(ctx, depth, size * CASCADES as u32, size);
+        }
         let pass = ctx.new_render_pass(color, Some(depth));
         if pass_complete(pass).0 {
             self.pass = Some(pass);

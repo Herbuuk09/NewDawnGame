@@ -18,6 +18,11 @@ pub fn stop() {
     STOPPED.store(now().to_bits(), Ordering::Relaxed);
 }
 
+/// Saati sabit bir ana kurar: olcumde iki goruntu karsilastirilabilsin
+pub fn stop_at(t: f64) {
+    STOPPED.store(t.to_bits(), Ordering::Relaxed);
+}
+
 pub fn run() {
     STOPPED.store(RUNNING, Ordering::Relaxed);
 }

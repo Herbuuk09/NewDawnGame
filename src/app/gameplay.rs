@@ -185,7 +185,9 @@ impl App {
         let last = std::mem::replace(&mut self.last_mouse, f.mouse);
         // Engine'e gomuluyken ham fare girdisi gelmez: hareket imlecin
         // kaymasindan olculur (bkz. embed_clip.rs)
-        if crate::panel::active() {
+        if crate::touch::on() {
+            crate::touch::look()
+        } else if crate::panel::active() {
             crate::panel::take_look_delta().into()
         } else if paths::launch_args().embedded {
             crate::embed_clip::take_look_delta().map_or(Vec2::ZERO, |(x, y)| vec2(x, y))
@@ -313,6 +315,10 @@ impl App {
         g.player_anim.sprinting = Some(g.player.sprinting);
         g.player_anim.turn_head(g.player.yaw, g.player.pitch, f.dt);
         g.player_anim.update(g.player.render_pos(), g.player.on_ground || g.player.climbing || g.player.grip().is_some(), f.dt);
+        // Olcumde iki goruntu karsilastirilir: nefes kamerayi oynatmasin
+        if self.bench.as_ref().is_some_and(|b| b.still()) {
+            g.player_anim.time = 0.0;
+        }
         g.player_anim.climb_to(g.player.climbing, f.dt);
         g.player_anim.hold_ledge(g.player.grip(), f.dt);
         g.player_anim.crawl_to(g.player.crawling, f.dt);
@@ -379,6 +385,9 @@ impl App {
                 if is_key_pressed(*k) && !(crouch_down && *k == crate::player::CRAWL_KEY) {
                     g.selected = i;
                 }
+            }
+            if let Some(slot) = crate::touch::tapped_slot() {
+                g.selected = slot;
             }
             let (_, wheel) = mouse_wheel();
             if wheel > 0.0 {
@@ -748,7 +757,9 @@ impl App {
         let pc = cell_of(g.player.pos);
         f.chunk = (pc.0.div_euclid(16), pc.2.div_euclid(16));
         let started = Instant::now();
-        g.world.set_fade_time(crate::clock::now());
+        // Duran olcumde gorunen saat sabittir, detay gecisleri yine biter
+        let still = self.bench.as_ref().is_some_and(|b| b.still());
+        g.world.set_fade_time(if still { get_time() } else { crate::clock::now() });
         g.chunk_worker.apply_results(&mut g.world);
         // Oyuncunun bulundugu ve gectigi yerler haritaya islenir
         // (olcumde sadece harita gorsel kontrolu istenirse)

@@ -28,7 +28,7 @@ YAPIM = Path(os.environ["LOCALAPPDATA"]) / "NewDawnBuild"
 DERLENEN = YAPIM / "target" / "release"
 MODELLER = ("cow", "player", "sheep", "chicken", "skeleton", "zombie")
 # Surumle birlikte commit edilenler (kullanicinin kendi dosyalari girmez)
-COMMIT = (".gitignore", "CLAUDE.md", "Cargo.toml", "Cargo.lock", "SURUM_NOTLARI.txt", "src", "assets", "tools", "ResourcePack/Default")
+COMMIT = (".gitignore", "CLAUDE.md", "Cargo.toml", "Cargo.lock", "SURUM_NOTLARI.txt", "src", "android", "assets", "tools", "ResourcePack/Default")
 
 
 def calistir(*komut, **ayar):

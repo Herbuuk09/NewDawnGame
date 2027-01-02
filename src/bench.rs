@@ -82,6 +82,12 @@ pub struct Report<'a> {
 
 impl Bench {
     pub fn new(args: BenchArgs) -> Self {
+        if args.stages {
+            crate::render::timing::enable();
+        }
+        if args.still.is_some() {
+            crate::clock::stop_at(100.0);
+        }
         Bench {
             wild: args.mobs.is_none(),
             args,
@@ -103,9 +109,18 @@ impl Bench {
         }
     }
 
+    /// Isinma bitti: olcum surer
+    pub fn warm(&self) -> bool {
+        self.elapsed() >= self.warmup()
+    }
+
+    fn warmup(&self) -> f32 {
+        if self.args.still.is_some() { (self.args.seconds - 5.0).max(WARMUP_SECS) } else { WARMUP_SECS }
+    }
+
     /// Bir bolumun bu karedeki suresini ekle (isinma sonrasi sayilir)
     pub fn add(&mut self, section: usize, started: Instant) {
-        if self.elapsed() >= WARMUP_SECS {
+        if self.warm() {
             let secs = started.elapsed().as_secs_f64();
             if section == S_FRAME {
                 self.frame_cpu += secs;
@@ -136,6 +151,11 @@ impl Bench {
     /// Gorsel kontrol icin haritayi ekran goruntusunden hemen once ac
     pub fn wants_map(&self) -> bool {
         self.args.map
+    }
+
+    /// `--bench-still`: kamera ve gorunen saat sabit
+    pub fn still(&self) -> bool {
+        self.args.still.is_some()
     }
 
     /// `--bench-hour`: sabit oyun saati
@@ -209,7 +229,7 @@ impl Bench {
         if self.args.shot == BenchShot::Clouds {
             return (vec3(spawn.x, 240.0, spawn.z), 0.33, -0.3);
         }
-        let t = self.elapsed();
+        let t = self.args.still.unwrap_or(self.elapsed());
         let pos = vec3(spawn.x + t * FLY_SPEED, FLY_HEIGHT, spawn.z + t * FLY_SPEED * 0.35);
         let yaw = 0.33 + (t * 0.4).sin() * 1.0;
         (pos, yaw, -0.28)
@@ -272,12 +292,12 @@ impl Bench {
             (ms.len(), avg_fps, low1, ms[0] as f64)
         };
         let (n_all, fps_all, low_all, max_all) = measure(0.0);
-        let (n, fps, low, max) = measure(WARMUP_SECS);
+        let (n, fps, low, max) = measure(self.warmup());
         // Takilma: 30 FPS'in (33 ms) ve 60 FPS'in (16.7 ms) altina dusen kareler
         let slow = |limit: f32| {
             self.frames
                 .iter()
-                .filter(|f| f.0 >= WARMUP_SECS && f.1 > limit)
+                .filter(|f| f.0 >= self.warmup() && f.1 > limit)
                 .count()
         };
         let (over33, over16) = (slow(33.3), slow(16.7));
@@ -336,7 +356,7 @@ impl Bench {
         );
         let mut text = text;
         text.push_str(&format!("takilma_33ms={}\ntakilma_16ms={}\n", over33, over16));
-        text.push_str(&format!("bench_max={}\n", self.args.max as u8));
+        text.push_str(&format!("bench_max={}\narazi_havuzu={}\n", self.args.max as u8, crate::render::pool::active() as u8));
         text.push_str(&format!(
             "vertex_tam_detay={}\nvertex_lod_chunk={}\nvertex_bolge={}\n",
             r.split.0, r.split.1, r.split.2
@@ -356,6 +376,13 @@ impl Bench {
         for (i, name) in SECTIONS.iter().enumerate() {
             let total = if i == S_FRAME { self.frame_cpu } else { self.sections[i] };
             text.push_str(&format!("cpu_ms_{}={:.3}\n", name, total * 1000.0 / frames));
+        }
+        // Asamalar ayrica istenir: aralarindaki bosaltmalar kareyi yavaslatir
+        let stages = crate::render::timing::averages();
+        let sum = stages.iter().fold((0.0, 0.0), |s, t| (s.0 + t.1, s.1 + t.2));
+        text.push_str(&format!("asama islemci_ms ekran_karti_ms\ntoplam {:.3} {:.3}\n", sum.0, sum.1));
+        for (name, cpu, gpu) in stages {
+            text.push_str(&format!("{name} {cpu:.3} {gpu:.3}\n"));
         }
         let _ = std::fs::write(&self.args.out, text);
     }

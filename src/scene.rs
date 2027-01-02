@@ -136,6 +136,25 @@ pub struct LateItems<'a> {
     pub water: Vec<DrawItem<'a>>,
     pub fading: Vec<DrawItem<'a>>,
     pub fading_water: Vec<DrawItem<'a>>,
+    /// `water`in ekranda kapladigi dortgen (-1..1)
+    pub water_area: Option<[f32; 4]>,
+}
+
+/// Kutunun ekranda kapladigi dortgen (-1..1); gorunmuyorsa None. Dalga suyun
+/// yuzunu oynatir: kutu biraz buyutulur.
+fn box_on_screen(view: Mat4, [lo, hi]: [Vec3; 2]) -> Option<[f32; 4]> {
+    let (lo, hi) = (lo - 0.6, hi + 0.6);
+    let mut area = [1.0f32, 1.0, -1.0, -1.0];
+    for i in 0..8 {
+        let p = view * vec4([lo.x, hi.x][i & 1], [lo.y, hi.y][i >> 1 & 1], [lo.z, hi.z][i >> 2], 1.0);
+        // Goz kutunun icinde ya da yaninda: her yere dusebilir
+        if p.w < 0.05 {
+            return Some([-1.0, -1.0, 1.0, 1.0]);
+        }
+        let (x, y) = ((p.x / p.w).clamp(-1.0, 1.0), (p.y / p.w).clamp(-1.0, 1.0));
+        area = [area[0].min(x), area[1].min(y), area[2].max(x), area[3].max(y)];
+    }
+    (area[0] < area[2] && area[1] < area[3]).then_some(area)
 }
 
 /// Gorunen chunk'lari secer, siralar ve GPU'da cizer.
@@ -271,26 +290,30 @@ pub fn draw_chunks<'a>(
         let half = if mesh.tiles.is_empty() { 8.0 } else { 64.0 };
         let gap = (near.sqrt() - half * std::f32::consts::SQRT_2).max(0.0);
         let every = if mesh.tiles.is_empty() { NEAR_EVERY } else { FAR_EVERY };
-        let ask = whole && fade == 0.0 && probe.turn(mesh.id, every, gap);
-        let part = |start: u32, len: u32| DrawItem { mesh, start, count: len, fade, probe: ask };
-        let seen = |d: &DrawItem| ask || fade > 0.0 || !probe.hidden(d, gap, camera);
+        // Su varliklardan sonra cizilir, onunden gecen bir hayvan sonucu degistirir:
+        // hep sorulur. Opak araziyi yalnizca arazi orter: cevap belliyse sorulmaz.
+        let due = whole && fade == 0.0 && probe.turn(mesh.id, every, gap);
+        let ask = due && probe.unsettled(mesh.id, every);
+        let part = |start: u32, len: u32, cut: bool, probe: bool| DrawItem { mesh, start, count: len, fade, probe, cut };
+        let unseen = probe.unseen(mesh.id, gap);
+        let seen = |d: &DrawItem| d.probe || fade > 0.0 || !unseen.hide(d, camera);
         if !mesh.tiles.is_empty() {
             for t in mesh.tiles.iter().filter(|t| t.tiles & tiles != 0) {
-                let item = part(t.start, t.count);
+                let item = part(t.start, t.count, mesh.cut && !t.water, if t.water { due } else { ask });
                 if !seen(&item) {
                     continue;
                 }
                 let list = if t.water { &mut water } else { &mut opaque };
-                match list.last_mut().filter(|_| !ask) {
+                match list.last_mut().filter(|_| !item.probe) {
                     Some(d) if std::ptr::eq(d.mesh, mesh) && t.start - d.start - d.count <= TILE_GAP => d.count = t.start + t.count - d.start,
                     _ => list.push(item),
                 }
             }
             continue;
         }
-        water.extend(mesh.water.map(|r| part(r.start, r.count)).filter(seen));
+        water.extend(mesh.water.map(|r| part(r.start, r.count, false, due)).filter(seen));
         // Gorunen yonleri topla; arka arkaya gelen araliklar birlesir
-        let mut pending: Option<(u32, u32)> = None;
+        let mut pending: Option<DrawItem> = None;
         for r in &mesh.opaque {
             if r.dir == SPRIG_DIR && (!culling.sprigs || near > SPRIG_DISTANCE * SPRIG_DISTANCE) {
                 continue;
@@ -299,18 +322,12 @@ pub fn draw_chunks<'a>(
             if hidden {
                 continue;
             }
-            pending = match pending {
-                Some((start, count)) if start + count == r.start => Some((start, count + r.count)),
-                Some((start, count)) => {
-                    opaque.extend(Some(part(start, count)).filter(seen));
-                    Some((r.start, r.count))
-                }
-                None => Some((r.start, r.count)),
-            };
+            match &mut pending {
+                Some(d) if d.start + d.count == r.start && d.cut == r.cut => d.count += r.count,
+                _ => opaque.extend(pending.replace(part(r.start, r.count, r.cut, ask)).filter(seen)),
+            }
         }
-        if let Some((start, count)) = pending {
-            opaque.extend(Some(part(start, count)).filter(seen));
-        }
+        opaque.extend(pending.filter(seen));
     }
     water.reverse();
 
@@ -319,11 +336,18 @@ pub fn draw_chunks<'a>(
         stats.triangles += item.count as usize / 3;
     }
     let (fading, opaque): (Vec<DrawItem>, Vec<DrawItem>) = opaque.into_iter().partition(|i| i.fade > 0.0);
+    let (cut, opaque): (Vec<DrawItem>, Vec<DrawItem>) = opaque.into_iter().partition(|i| i.cut);
     stats.vertices = visible.iter().map(|v| v.3.vertex_count).sum();
     // Gorunurluk mutlak matrisle; cizim kameraya yakin koke gore (bkz. ChunkRenderer::draw)
-    renderer.draw(pass, target_size, render.0, render.1, atlas, &opaque, ChunkPass::Opaque, light, shadow, render.2, probe);
-    let (fading_water, water) = water.into_iter().partition(|i| i.fade > 0.0);
-    (stats, LateItems { water, fading, fading_water })
+    crate::render::timing::mark("arazi");
+    for (items, layer) in [(&opaque, ChunkPass::Opaque), (&cut, ChunkPass::Cut)] {
+        renderer.draw(pass, target_size, render.0, render.1, atlas, items, layer, light, shadow, render.2, probe);
+    }
+    let (fading_water, water): (Vec<DrawItem>, Vec<DrawItem>) = water.into_iter().partition(|i| i.fade > 0.0);
+    let water_area = water.iter().filter_map(|i| i.mesh.water_box).filter_map(|b| box_on_screen(render.0, b.map(|p| p - render.1))).reduce(|a, b| {
+        [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+    });
+    (stats, LateItems { water, fading, fading_water, water_area })
 }
 
 /// Golge haritasinin kapsadigi butun mesh'ler (kamera arkasindakiler ve
@@ -337,6 +361,7 @@ pub fn draw_chunk_shadows(
     rel: Vec3,
 ) {
     for cascade in frame.stale() {
+        crate::render::timing::mark(if cascade == 0 { "golge_uzak" } else { "golge_yakin" });
         let frustum = Frustum::from_matrix(frame.cascade(cascade));
         let mut meshes: Vec<&GpuMesh> = Vec::new();
         let inside = |x0: f32, z0: f32, size: f32, max_y: i32| {
@@ -344,16 +369,9 @@ pub fn draw_chunk_shadows(
             frustum.aabb_visible(min, vec3(x0 + size + 3.0, max_y as f32 + 2.0, z0 + size + 3.0) - rel)
         };
         for (&(cx, cz), c) in world.chunks.iter() {
-            if let Some(mesh) = c.mesh.as_ref().filter(|_| c.has_mesh()) {
+            // Uzak arazinin (dusuk detay) yuzleri golge dusurmez
+            if let Some(mesh) = c.mesh.as_ref().filter(|m| m.casts && c.has_mesh()) {
                 if inside(cx as f32 * 16.0, cz as f32 * 16.0, 16.0, c.max_y) && !world.region_covers(cx, cz) {
-                    meshes.push(mesh);
-                }
-            }
-        }
-        for (&rk, r) in world.regions.iter() {
-            let size = region_span(rk) as f32 * 16.0;
-            if let Some(mesh) = r.mesh.as_ref() {
-                if inside(rk.0 as f32 * size, rk.1 as f32 * size, size, r.max_y) && !world.region_replaced(rk) {
                     meshes.push(mesh);
                 }
             }

@@ -114,6 +114,12 @@ impl Layout {
     }
 }
 
+/// Noktadaki hizli erisim yuvasi (dokunmatik)
+pub fn hotbar_slot_at(p: Vec2, w: f32, h: f32) -> Option<usize> {
+    let l = Layout::new(w, h);
+    (0..HOTBAR_SLOTS).find(|&i| Rect::new(l.slot_x(i), l.y, l.slot, l.slot).contains(p))
+}
+
 /// Sohbetin alt kenari: hizli erisim cubugunun iki yuva ustu
 pub fn chat_bottom() -> f32 {
     let l = Layout::screen();

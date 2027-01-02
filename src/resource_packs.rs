@@ -2,7 +2,7 @@ use crate::blocks::{FARMLAND, LEAF_SPRIG, SHORT_GRASS, TALL_GRASS, WHEAT_RIPE, W
 use super::{
     BED, COAL_BLOCK, COAL_ORE, DIRT, FURNACE, GRASS, LEAVES, PLANKS, SAND, SNOW, STONE, WATER, WOOD,
 };
-use super::render::{atlas_slot, set_varied_blocks, BlockAtlas, VARIANTS, VARIED};
+use super::render::{atlas_slot, set_holed_blocks, set_varied_blocks, BlockAtlas, VARIANTS, VARIED};
 use macroquad::prelude::*;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -552,6 +552,11 @@ pub async fn load_pack_textures(pack: &ResourcePack) -> PackTextures {
     }
 
     set_varied_blocks(&variants.keys().copied().collect::<Vec<u8>>());
+    let open = |i: &Image| i.bytes.chunks_exact(4).any(|p| p[3] < 255);
+    let holed = |(id, faces): &&(u8, [Option<Image>; DIR_COUNT])| {
+        faces.iter().flatten().any(open) || variants.get(id).is_some_and(|v| v.iter().flatten().flatten().any(open))
+    };
+    set_holed_blocks(&all_faces.iter().filter(holed).map(|(id, _)| *id).collect::<Vec<u8>>());
 
     let mut textures = HashMap::new();
     let mut images = Vec::new();

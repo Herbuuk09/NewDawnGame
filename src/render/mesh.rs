@@ -239,6 +239,8 @@ pub struct DrawRange {
     pub dir: u8,
     pub start: u32,
     pub count: u32,
+    /// Delikli doku ya da bitki (bkz. render.rs ChunkPass::Cut)
+    pub cut: bool,
 }
 
 /// Uzak bolgenin indeks tamponunda bir parcasi: `tiles` dokundugu karelerin
@@ -265,6 +267,8 @@ pub struct PackedGeometry {
     pub opaque: Vec<DrawRange>,
     /// Su (ayri, seffaf cizilir)
     pub water: Option<DrawRange>,
+    /// Suyun kapladigi kutu (dunyadaki yeri)
+    pub water_box: Option<[Vec3; 2]>,
     /// Uzak bolgede kareler (chunk'ta bos)
     pub tiles: Vec<TileRange>,
 }
@@ -282,7 +286,9 @@ pub struct GpuMesh {
     /// Her mesh'te baska (bkz. probe.rs); 0 kullanilmaz
     pub id: u32,
     cpu: Option<Vec<ChunkVertex>>,
-    /// (vertex tamponu, ortak indeks tamponu)
+    /// Ortak havuzdaki ilk vertex'i (bkz. pool.rs)
+    pub(crate) pooled: Option<u32>,
+    /// Havuz yoksa kendi tamponu ve ortak indeks tamponu
     pub(crate) buffers: Option<(miniquad::BufferId, miniquad::BufferId)>,
     /// Ortak indeks tamponunu canli tutar
     shared: Option<std::sync::Arc<SharedIndices>>,
@@ -291,7 +297,12 @@ pub struct GpuMesh {
     pub origin: [f32; 3],
     pub opaque: Vec<DrawRange>,
     pub water: Option<DrawRange>,
+    /// Suyun kapladigi kutu (dunyadaki yeri)
+    pub water_box: Option<[Vec3; 2]>,
     pub tiles: Vec<TileRange>,
+    /// Delikli yuzu var mi; golge dusuren yuzu var mi
+    pub cut: bool,
+    pub casts: bool,
 }
 
 impl GpuMesh {
@@ -301,10 +312,14 @@ impl GpuMesh {
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             vertex_count: geometry.vertices.len(),
             origin: geometry.origin,
+            cut: geometry.opaque.iter().any(|r| r.cut),
+            casts: geometry.opaque.iter().any(|r| r.dir < crate::world::PLANT_DIR),
             opaque: geometry.opaque,
             water: geometry.water,
+            water_box: geometry.water_box,
             tiles: geometry.tiles,
             cpu: Some(geometry.vertices),
+            pooled: None,
             buffers: None,
             shared: None,
         }
@@ -316,6 +331,10 @@ impl GpuMesh {
             return;
         };
         if vertices.is_empty() {
+            return;
+        }
+        self.pooled = pool::put(&vertices, self.origin);
+        if self.pooled.is_some() {
             return;
         }
         let ctx = unsafe { get_internal_gl() }.quad_context;
@@ -340,12 +359,17 @@ pub struct DrawItem<'a> {
     pub fade: f32,
     /// Cizilirken gorunen pikselleri sayilir (bkz. probe.rs)
     pub probe: bool,
+    /// Delikli ya da bitki: `ChunkPass::Cut` ile cizilir
+    pub cut: bool,
 }
 
 impl Drop for GpuMesh {
     fn drop(&mut self) {
         // Tampon sadece ana thread'de (cizimde) olusur; ayni thread'de silinir.
         // Ortak indeks tamponu `shared` ile birlikte (son kullanici gidince) silinir.
+        if let Some(first) = self.pooled.take() {
+            pool::give_back(first, self.vertex_count as u32);
+        }
         if let Some((vb, _)) = self.buffers.take() {
             let ctx = unsafe { get_internal_gl() }.quad_context;
             ctx.delete_buffer(vb);

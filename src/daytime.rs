@@ -175,6 +175,9 @@ fn scattered(dir: Vec3, sun: Vec3) -> Vec3 {
 pub fn sky_color_scattered(hour: f32, dir: Vec3, sun: Vec3) -> Color {
     let base = sky_color_at(hour, dir, sun);
     let t = ((sun.y + 0.10) / 0.60).clamp(0.0, 1.0);
+    if t == 0.0 {
+        return base;
+    }
     let c = vec3(base.r, base.g, base.b).lerp(scattered(dir, sun), 0.45 * t * t * (3.0 - 2.0 * t));
     Color::new(c.x, c.y, c.z, 1.0)
 }

@@ -1,11 +1,15 @@
 //! New Dawn oyun kutuphanesi: oyunun butun modulleri. `src/main.rs` oyunu
 //! calistirir; NewDawn Engine (ayri klasorde, ayri proje) bu kutuphaneyi
 //! kullanir (tema, arayuz, doku editoru, paketler, ayarlar...).
+// Windows'a ozel parcalarin durumu telefonda bos kalir
+#![cfg_attr(target_os = "android", allow(dead_code))]
 use macroquad::prelude::*;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(target_os = "android")]
+pub mod android;
 pub mod app;
 pub mod bench;
 pub mod diagnostics;
@@ -46,6 +50,7 @@ pub mod sound;
 pub mod survival;
 pub mod theme;
 pub mod transport;
+pub mod touch;
 pub mod tuning;
 pub mod ui;
 pub mod voice;

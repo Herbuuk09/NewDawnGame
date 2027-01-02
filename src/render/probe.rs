@@ -21,6 +21,9 @@ pub const NEAR: f32 = 32.0;
 const STILL: f32 = 0.08;
 /// Sonuc bu kadar kare icinde yenilenmezse atilir
 const KEEP: u32 = 600;
+/// Cevabi belli olan mesh bu kadar sirada bir yeniden sayilir (KEEP dolmadan).
+/// Sayim, cizimi parcalara boler: dahili ekran kartinda arazinin suresinin altida biri
+const RECHECK: u32 = 16;
 
 #[derive(Clone, Copy)]
 struct Unseen {
@@ -35,12 +38,32 @@ pub struct Probe {
     eye: Vec3,
     /// Bu karede sayim yapilabilir mi
     on: bool,
-    unseen: FastMap<Key, Unseen>,
+    /// Mesh basina gorunmeyen parcalar (araliga gore sirali): cizim her parca
+    /// icin degil mesh basina bir kez arar
+    unseen: FastMap<u32, Vec<((u32, u32), Unseen)>>,
+    /// Goz son karelerde yerinde mi (oynarken sonuclar ise yaramadan eskir)
+    steady: bool,
+    past: [Vec3; 3],
+    /// Mesh basina: sayimin basladigi goz yeri ve kac kez sayildigi
+    settled: FastMap<u32, (Vec3, u8)>,
     /// Sonucu beklenen sayimlar: kare, goz, (sorgu, parca)
     asked: VecDeque<(u32, Vec3, Vec<(u32, Key)>)>,
     /// Bosta duran sorgular
     free: Vec<u32>,
     edits: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct UnseenParts<'a>(&'a [((u32, u32), Unseen)]);
+
+impl UnseenParts<'_> {
+    /// Parca cizilmese de olur mu
+    pub fn hide(&self, item: &DrawItem, eye: Vec3) -> bool {
+        self.0.binary_search_by_key(&(item.start, item.count), |p| p.0).is_ok_and(|i| {
+            let u = &self.0[i].1;
+            u.misses >= MISSES && u.eye.distance(eye) < STILL
+        })
+    }
 }
 
 fn key(item: &DrawItem) -> Key {
@@ -52,16 +75,21 @@ impl Probe {
     /// yenilendi) sonuclar atilir. `on`: ayar acik ve suren detay gecisi yok.
     pub fn begin(&mut self, on: bool, frozen: bool, eye: Vec3, edits: u32) {
         let gl = matches!(unsafe { get_internal_gl() }.quad_context.info().backend, miniquad::Backend::OpenGl);
-        self.on = on && gl && !frozen;
+        // OpenGL ES'te piksel sayan sorgu yok
+        self.on = on && gl && !frozen && !cfg!(target_os = "android");
         if frozen {
             return;
         }
         self.frame = self.frame.wrapping_add(1);
         self.eye = eye;
+        // Cevap uc karede gelir
+        let before = std::mem::replace(&mut self.past[self.frame as usize % 3], eye);
+        self.steady = eye.distance(before) < STILL * 0.5;
         self.collect();
         if !self.on || self.edits != edits {
             self.edits = edits;
             self.unseen.clear();
+            self.settled.clear();
             // Yoldaki sayimlar eski dunyanin: okunur ama yazilmaz
             for (_, _, list) in &mut self.asked {
                 list.iter_mut().for_each(|(_, k)| *k = (0, 0, 0));
@@ -69,7 +97,11 @@ impl Probe {
         }
         if self.frame.is_multiple_of(KEEP) {
             let now = self.frame;
-            self.unseen.retain(|_, u| now.wrapping_sub(u.frame) < KEEP);
+            self.unseen.retain(|_, list| {
+                list.retain(|(_, u)| now.wrapping_sub(u.frame) < KEEP);
+                !list.is_empty()
+            });
+            self.settled.retain(|_, s| s.0.distance(eye) < STILL);
         }
     }
 
@@ -95,22 +127,42 @@ impl Probe {
     }
 
     fn note(&mut self, k: Key, seen: bool, eye: Vec3, frame: u32) {
-        if seen || k.0 == 0 {
-            self.unseen.remove(&k);
+        let (id, range) = (k.0, (k.1, k.2));
+        if id == 0 || seen && !self.unseen.contains_key(&id) {
             return;
         }
-        let u = self.unseen.entry(k).or_insert(Unseen { misses: 0, eye, frame });
-        *u = Unseen { misses: u.misses.saturating_add(1), eye, frame };
+        let list = self.unseen.entry(id).or_default();
+        match list.binary_search_by_key(&range, |p| p.0) {
+            Ok(i) if seen => drop(list.remove(i)),
+            Ok(i) => list[i].1 = Unseen { misses: list[i].1.misses.saturating_add(1), eye, frame },
+            Err(_) if seen => {}
+            Err(i) => list.insert(i, (range, Unseen { misses: 1, eye, frame })),
+        }
     }
 
-    /// Parca cizilmese de olur mu. `near`: goze en yakin yeri (blok)
-    pub fn hidden(&self, item: &DrawItem, near: f32, eye: Vec3) -> bool {
-        near > NEAR && self.unseen.get(&key(item)).is_some_and(|u| u.misses >= MISSES && u.eye.distance(eye) < STILL)
+    /// Mesh'in gorunmeyen parcalari. `near`: goze en yakin yeri (blok)
+    pub fn unseen(&self, id: u32, near: f32) -> UnseenParts<'_> {
+        UnseenParts(self.unseen.get(&id).filter(|_| near > NEAR).map_or(&[], Vec::as_slice))
     }
 
     /// Bu karede sayim sirasi bu mesh'te mi (sirayla: hepsi ayni karede degil)
     pub fn turn(&self, id: u32, every: u32, near: f32) -> bool {
-        self.on && near > NEAR && self.frame.wrapping_add(id).is_multiple_of(every)
+        self.on && self.steady && near > NEAR && self.frame.wrapping_add(id).is_multiple_of(every)
+    }
+
+    /// Sirasi gelen opak mesh yine de sayilsin mi: goz yerindeyken gizlenmeye
+    /// yetecek kadar sayilinca cevap degismez
+    pub fn unsettled(&mut self, id: u32, every: u32) -> bool {
+        let round = self.frame.wrapping_add(id) / every;
+        let (eye, s) = (self.eye, self.settled.entry(id).or_insert((self.eye, 0)));
+        if s.0.distance(eye) > STILL * 0.5 {
+            *s = (eye, 0);
+        }
+        if s.1 > MISSES && !round.is_multiple_of(RECHECK) {
+            return false;
+        }
+        s.1 = s.1.saturating_add(1);
+        true
     }
 
     /// Parca cizilmeden hemen once; `end` ile kapanir
@@ -144,16 +196,16 @@ mod tests {
 
     #[test]
     fn unseen_parts_hide_until_the_eye_moves() {
-        let mesh = GpuMesh::new(PackedGeometry { vertices: Vec::new(), origin: [0.0; 3], opaque: Vec::new(), water: None, tiles: Vec::new(), light: Default::default(), specials: Default::default() });
-        let item = DrawItem { mesh: &mesh, start: 6, count: 12, fade: 0.0, probe: false };
+        let mesh = GpuMesh::new(PackedGeometry { vertices: Vec::new(), origin: [0.0; 3], opaque: Vec::new(), water: None, tiles: Vec::new(), light: Default::default(), specials: Default::default(), water_box: None });
+        let item = DrawItem { mesh: &mesh, start: 6, count: 12, fade: 0.0, probe: false, cut: false };
         let (mut p, eye) = (Probe::default(), vec3(5.0, 30.0, 5.0));
         p.note(key(&item), false, eye, 1);
-        assert!(!p.hidden(&item, 100.0, eye), "tek sayim yetmez");
+        assert!(!p.unseen(mesh.id, 100.0).hide(&item, eye), "tek sayim yetmez");
         p.note(key(&item), false, eye, 9);
-        assert!(p.hidden(&item, 100.0, eye) && p.hidden(&item, 100.0, eye + Vec3::X * 0.05));
-        assert!(!p.hidden(&item, 100.0, eye + Vec3::X * 0.2) && !p.hidden(&item, 10.0, eye));
-        assert!(!p.hidden(&DrawItem { count: 18, ..item }, 100.0, eye), "baska aralik baska parcadir");
+        assert!(p.unseen(mesh.id, 100.0).hide(&item, eye) && p.unseen(mesh.id, 100.0).hide(&item, eye + Vec3::X * 0.05));
+        assert!(!p.unseen(mesh.id, 100.0).hide(&item, eye + Vec3::X * 0.2) && !p.unseen(mesh.id, 10.0).hide(&item, eye));
+        assert!(!p.unseen(mesh.id, 100.0).hide(&DrawItem { count: 18, ..item }, eye), "baska aralik baska parcadir");
         p.note((mesh.id, 6, 12), true, eye, 17);
-        assert!(!p.hidden(&DrawItem { mesh: &mesh, start: 6, count: 12, fade: 0.0, probe: false }, 100.0, eye));
+        assert!(!p.unseen(mesh.id, 100.0).hide(&DrawItem { mesh: &mesh, start: 6, count: 12, fade: 0.0, probe: false, cut: false }, eye));
     }
 }

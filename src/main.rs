@@ -22,6 +22,8 @@ pub static AmdPowerXpressRequestHighPerformance: AtomicU32 = AtomicU32::new(1);
 
 // ======================= PENCERE =======================
 fn window_conf() -> Conf {
+    #[cfg(target_os = "android")]
+    new_dawn::android::init();
     install_crash_logger();
     new_dawn::panel::before_window();
     let s = Settings::load();
@@ -44,6 +46,8 @@ fn window_conf() -> Conf {
         window_resizable: true,
         fullscreen: s.display_mode == 0,
         platform: macroquad::miniquad::conf::Platform {
+            // Hata notunu kendimiz yazariz (install_crash_logger)
+            android_panic_hook: false,
             swap_interval: Some(if s.vsync { 1 } else { 0 }),
             ..Default::default()
         },
@@ -75,4 +79,13 @@ async fn main() {
     // Yarim kalmis otomatik kayit varsa bitsin (dosyalar farkli anlardan kalmasin)
     wait_for_background_save();
     new_dawn::gpu::wait_for_next();
+    #[cfg(target_os = "android")]
+    new_dawn::android::exit();
+}
+
+/// Android'de programi etkinlik (MainActivity) bu adla baslatir
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "C" fn quad_main() {
+    main();
 }

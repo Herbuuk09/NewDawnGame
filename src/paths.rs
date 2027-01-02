@@ -59,6 +59,13 @@ pub struct BenchArgs {
     pub origin: Option<(f32, f32)>,
     /// `--bench-mobs sayi:yaricap`: karaya dagitilan canlilar
     pub mobs: Option<(usize, f32)>,
+    /// `--bench-still S`: kamera rotanin bu saniyesinde durur ve gorunen saat
+    /// sabittir (iki surumun goruntusu karsilastirilabilir); son 5 sn olculur
+    pub still: Option<f32>,
+    /// `--bench-stages`: asama asama islemci ve ekran karti suresi
+    pub stages: bool,
+    /// `--bench-hidden`: pencere ekranin disinda acilir, one gelmez
+    pub hidden: bool,
     /// `--bench-hour H`: oyun saati sabit (isik / gece kontrolu)
     pub hour: Option<f32>,
     /// `--bench-fx N`: isik efektleri, toplam: golge 1 (dusuk) / 2 (yuksek),
@@ -70,7 +77,7 @@ pub struct BenchArgs {
     /// `--bench-shot-at <sn>`: ekran goruntusunun alinacagi saniye (uzak arazinin
     /// yuklenmesini beklemek icin; varsayilan isinma icinde)
     pub shot_at: Option<f32>,
-    /// `--bench-max`: en agir ayarlar (gorus/LOD 256, kalite 2, FOV 90, goruntu
+    /// `--bench-max`: en agir ayarlar (gorus/LOD 256, kalite 2, FOV 75, goruntu
     /// 40. sn; yaprak/su kalitesi ve parcaciklar zaten en yuksekte). Tek basina
     /// `--bench 45` yerine de gecer. Eski bayraklar aynen calisir.
     pub max: bool,
@@ -177,6 +184,9 @@ pub fn launch_args() -> &'static LaunchArgs {
             origin: None,
             mobs: None,
             hour: None,
+            still: None,
+            stages: false,
+            hidden: false,
             fx: 0,
         };
         let mut it = std::env::args().skip(1);
@@ -231,6 +241,9 @@ pub fn launch_args() -> &'static LaunchArgs {
                     bench.origin = x.zip(z);
                 }
                 "--bench-hour" => bench.hour = it.next().and_then(|v| v.parse::<f32>().ok()).filter(|h| h.is_finite()),
+                "--bench-still" => bench.still = it.next().and_then(|v| v.parse::<f32>().ok()),
+                "--bench-stages" => bench.stages = true,
+                "--bench-hidden" => bench.hidden = true,
                 "--bench-fx" => bench.fx = it.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(FX_ALL),
                 "--bench-survival" => bench.survival = true,
                 "--bench-max" => bench.max = true,
@@ -262,7 +275,7 @@ pub fn launch_args() -> &'static LaunchArgs {
             bench.lod = crate::MAX_LOD_DISTANCE;
             bench.quality = 2;
             bench.fx = FX_ALL;
-            bench.fov = 90.0;
+            bench.fov = 75.0;
             bench.shot_at = bench.shot_at.or(Some(40.0));
             bench_secs = bench_secs.or(Some(45.0));
         }
@@ -280,7 +293,8 @@ pub fn launch_args() -> &'static LaunchArgs {
 }
 
 /// Gelistirirken (`cargo run`) proje klasoru. `.cargo/config.toml` ayarlar;
-/// dagitilan oyunda bu degisken yoktur.
+/// dagitilan oyunda bu degisken yoktur. Android'de etkinlik (MainActivity)
+/// uygulamanin kendi klasorunu yazar.
 pub fn dev_dir() -> Option<PathBuf> {
     std::env::var_os("NEWDAWN_DEV_DIR")
         .map(PathBuf::from)

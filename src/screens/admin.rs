@@ -4,6 +4,7 @@ use crate::daytime;
 use crate::mobs::{models, MobKind};
 use crate::theme;
 use crate::ui::{slider, tooltip, ui_button, Tone, UI_MUTED};
+use crate::touch::mouse_wheel;
 use macroquad::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

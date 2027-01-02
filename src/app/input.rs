@@ -7,6 +7,9 @@ impl App {
     pub(super) async fn begin_frame(&mut self) -> Frame {
         let started = Instant::now();
         let dt = get_frame_time().min(0.05);
+        let hands = self.state == State::Playing && self.wants_cursor();
+        let window = self.state == State::Playing && !hands && !self.game.health.dead;
+        crate::touch::frame(hands, window, &self.settings);
         let mouse: Vec2 = mouse_position().into();
         // Yazi kutusunun sag tik menusu ustteyse tik ona aittir
         let clicked = is_mouse_button_pressed(MouseButton::Left) && !crate::ui::text_input::blocks_mouse(mouse);

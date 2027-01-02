@@ -3,9 +3,13 @@ use macroquad::miniquad;
 use macroquad::prelude::*;
 
 mod atlas;
+mod clouds;
 mod flame;
+mod gles;
+pub mod timing;
 mod mesh;
 mod postfx;
+pub mod pool;
 mod postfx_shaders;
 mod probe;
 mod shadow;
@@ -13,7 +17,10 @@ mod target;
 mod voxels;
 mod water;
 pub use atlas::*;
+pub use clouds::*;
 pub use flame::*;
+pub use gles::portable;
+use gles::glsl_sources;
 pub use mesh::*;
 pub use postfx::*;
 pub use probe::*;
@@ -47,12 +54,31 @@ vec3 fine_pos(float top, float l) {
 float uv_unit(float top) { return top >= 16.0 ? 0.0625 : 1.0; }
 "#;
 
+/// `PLACE`: mesh kokeni (GpuMesh::origin), cizim kokune gore. Havuzda (pool.rs)
+/// vertex'in tampondaki yerinden bulunur ve `Origin` cizim kokunun tersidir.
+const PLACE_GLSL: [&str; 2] = [
+    "#define ND_AT(n)\n#define PLACE Origin.xyz",
+    "#extension GL_ARB_explicit_attrib_location : enable\n#define ND_AT(n) layout(location = n)\n\
+     uniform highp samplerBuffer Places;\n#define PLACE (texelFetch(Places, gl_VertexID / UNIT).xyz + Origin.xyz)",
+];
+
+/// Arazi shader'inin kaynagi: ortak parcalar yerine konur. `kind`: hangi
+/// isler icin derlendigi (`ND_SOLID`, `ND_WATER`; bkz. ChunkRenderer::build)
+fn terrain_source(source: &str, pooled: bool, kind: &str) -> String {
+    let place = if source.contains("PLACE") { PLACE_GLSL[pooled as usize].replace("UNIT", &pool::UNIT.to_string()) } else { String::new() };
+    source
+        .replacen("#version 100", &format!("#version 100\n#define {kind}\n{place}"), 1)
+        .replace("//VOXELS", VOXEL_GLSL)
+        .replace("//WAVES", WAVE_GLSL)
+        .replace("//FINE", FINE_GLSL)
+}
+
 const CHUNK_VERTEX: &str = r#"#version 100
 // [World-RAM] 8 bayt, dort 16 bit alan (bkz. render/mesh.rs ChunkVertex):
 // x | golge << 11 | su << 13 | ince z << 14 | ince uv << 15, y | sutun << 11, z | satir << 11, (u+128) | (v+128) << 8
-attribute vec4 position;
+ND_AT(0) attribute vec4 position;
 // Isik: x gokyuzu 0..60, y blok (mesale) 0..60, z isik geciren malzeme + 4 * doku degisimi + 16 * suya bakan yuz, w ince konum (mesh.rs)
-attribute vec4 light;
+ND_AT(1) attribute vec4 light;
 
 varying mediump vec2 uv;
 // xy: atlas hucresi, z: doku degisimi (atlas.rs vary_style)
@@ -62,8 +88,10 @@ varying highp vec3 wpos;
 varying mediump vec4 lit;
 
 uniform mat4 Projection;
-// [World-RAM] mesh kokeni (GpuMesh::origin); w: detay gecisi (DrawItem::fade)
+// Mesh kokeni (bkz. PLACE); w: detay gecisi (DrawItem::fade)
 uniform vec4 Origin;
+// Ayni yuzu cizen iki program ayni yeri bulsun: aralarinda bosluk kalmasin
+invariant gl_Position;
 // x: doku kenar payi, y: atlas hucre boyu (1 / izgara)
 uniform mediump vec4 Inset;
 uniform highp vec4 Eye;
@@ -78,7 +106,7 @@ void main() {
     float water = step(4.0, kind);
     float si = kind - 4.0 * water;
     // Konum bit bit eskisiyle ayni (yarim blok birimi); su yuzeyi y + 0.5 - 0.1 = y + 0.4
-    vec3 world = Origin.xyz + p * 0.5 + fine_pos(hi.x, light.w);
+    vec3 world = PLACE + p * 0.5 + fine_pos(hi.x, light.w);
     world.y -= 0.1 * water;
     // Dalga: uzakta duzlesir (uzak arazinin suyu buyuk dortgenlerdir)
     if (water > 0.5 && Wave.w > 0.5) world.y += wave(world.xz).y * (1.0 - smoothstep(40.0, 64.0, distance(world.xz, Eye.xz)));
@@ -109,8 +137,9 @@ vec4 lit_safe;
 
 uniform sampler2D Texture;
 uniform mediump vec4 Inset;
-// w: detay gecisi (DrawItem::fade)
+// w: detay gecisi
 uniform highp vec4 Origin;
+#define FADE Origin.w
 // x: gun isigi 0..1, y: en karanlik, z: egri, w: saydamlik kesmesi
 uniform mediump vec4 Light;
 // rgb: mesale rengi, a: mesale gucu
@@ -150,11 +179,14 @@ uniform highp vec4 Deep;
 // Ayni formul: SceneLight::tint. `n` = yuzun yonu (bilinmiyorsa 0)
 vec4 cell_light(vec3 n) {
     // Su altinda isik derine yavas soner: dip birkac blokta kararmasin
-    float sky = (lit.w < -0.5 ? pow(max(lit.y, 0.0), 0.45) : lit.y) * Light.x;
+    float sky = lit.y;
+    if (lit.w < -0.5) sky = pow(max(sky, 0.0), 0.45);
+    sky *= Light.x;
     float blk = lit.z;
     for (int i = 0; i < 4; i++) {
         vec4 h = Held[i];
-        if (h.w <= 0.0) continue;
+        // Mesaleler bastan dizilir: gerisi bos
+        if (h.w <= 0.0) break;
         vec3 to = h.xyz - wpos;
         float d = length(to);
         // Mesaleye sirtini donen yuz aydinlanmaz
@@ -197,7 +229,7 @@ vec2 map_shadow(vec3 s, vec3 nl, float ndl, float radius, float tile, float lift
     for (int i = 0; i < 8; i++) {
         vec2 o = spin * (sqrt((float(i) + 0.5) / 8.0) * search);
         spin = GOLDEN * spin;
-        float d = texture2D(ShadowMap, vec2((s.x + o.x) * 0.5 + tile, s.y + o.y)).r;
+        float d = FLAT_SAMPLE(ShadowMap, vec2((s.x + o.x) * 0.5 + tile, s.y + o.y)).r;
         if (d < s.z + dot(o, slope) - bias) {
             found += 1.0;
             depth += d;
@@ -214,7 +246,7 @@ vec2 map_shadow(vec3 s, vec3 nl, float ndl, float radius, float tile, float lift
         if (float(i) >= Shadow.z) break;
         vec2 o = spin * (sqrt((float(i) + 0.5) / Shadow.z) * width);
         spin = GOLDEN * spin;
-        open += step(s.z + dot(o, slope) - bias, texture2D(ShadowMap, vec2((s.x + o.x) * 0.5 + tile, s.y + o.y)).r);
+        open += step(s.z + dot(o, slope) - bias, FLAT_SAMPLE(ShadowMap, vec2((s.x + o.x) * 0.5 + tile, s.y + o.y)).r);
     }
     return vec2(open / Shadow.z, gap);
 }
@@ -249,7 +281,7 @@ float cloud_light() {
     highp vec2 t = (wpos.xz + Sun.xz * ((Eye.w - wpos.y) / max(Sun.y, 0.05)) - Cloud.xy) * Cloud.z - 0.5;
     highp vec2 i = floor(t);
     vec2 f = smoothstep(0.15, 0.85, t - i);
-    return 1.0 - Cloud.w * texture2D(Clouds, (i + f + 0.5) / 128.0).r;
+    return 1.0 - Cloud.w * FLAT_SAMPLE(Clouds, (i + f + 0.5) / 128.0).r;
 }
 
 // Bitkinin ince yuzleri yerin isigini alir: iki yani da, her yonde ayni parlar
@@ -291,10 +323,10 @@ vec3 trace(vec3 p, vec3 d) {
         // Uzaktaki blogun yansimasi gokyuzune karisir
         float close = vox_near(cell, Eye.xyz, 36.0, 52.0);
         if (close <= 0.0 || !vox_inside(cell)) break;
-        vec4 v = texture2D(VoxColor, vox_uv(cell, 0.0));
+        vec4 v = vox_color(cell, 0.0);
         if (v.a < 0.5) continue;
         vec3 front = cell - m * s;
-        vec2 l = texture2D(VoxLight, vox_uv(front, 0.0)).rg;
+        vec2 l = FLAT_SAMPLE(VoxLight, vox_uv(front, 0.0)).rg;
         float sky = l.r * Light.x;
         float blk = l.g * LightColor.a;
         float bright = Light.y + (1.0 - Light.y) * pow(max(sky, blk), Light.z);
@@ -304,7 +336,7 @@ vec3 trace(vec3 p, vec3 d) {
             vec3 at = (ShadowMat * vec4(front, 1.0)).xyz * 0.5 + 0.5;
             vec2 e = abs(at.xy - 0.5);
             float vis = max(e.x, e.y) > 0.495 ? step(0.9, l.r)
-                : step(at.z - 0.002, texture2D(ShadowMap, vec2(at.x * 0.5, at.y)).r);
+                : step(at.z - 0.002, FLAT_SAMPLE(ShadowMap, vec2(at.x * 0.5, at.y)).r);
             lit = mix(lit, face * AMBIENT + SunColor.rgb * (DIRECT * vis * max(dot(-m * s, Sun.xyz), 0.0)), Sun.w * sky / max(sky + blk, 0.001));
         }
         vec3 warm = mix(vec3(1.0), LightColor.rgb, clamp((blk - sky) * 2.0, 0.0, 1.0));
@@ -415,7 +447,7 @@ vec4 water_mirror(vec4 water, vec2 tilt, float foam) {
 float water_path(float far) {
     if (Deep.z <= 0.0) return 3.0;
     // Gecisteki su hep dibi gorunmeyen uzak su gibidir: uzak suyun dibi yoktur
-    if (Origin.w > 0.0) return 64.0;
+    if (FADE > 0.0) return 64.0;
     highp float d = texture2D(Behind, gl_FragCoord.xy * Deep.zw).r;
     highp float k = Deep.y - Deep.x;
     // Iki derinligin dogrusal uzakliklarinin orani
@@ -477,21 +509,27 @@ vec3 sunlight(vec3 albedo) {
     albedo *= around.rgb;
     float ndl = dot(n, Sun.xyz);
     float snow = lit.w > 1.5 && lit.w < 2.5 ? 1.0 : 0.0;
-    vec3 sh = vec3(1.0, 0.0, 1.0);
-    // Isigin yalayip gectigi kar yuzu (oglen dogu ve bati) isigi yine icine alir;
-    // haritada kendi golgesine bir girip bir cikar, blok blok yanip sonerdi
-    float lift = snow * 0.45 * (1.0 - smoothstep(0.1, 0.35, abs(ndl)));
-    if (ndl > 0.0 || snow * SunColor.w > 0.0) sh = soft_shadow(n, ndl, lift);
-    // Harita disinda (uzak): acik gokyuzu goren yer aydinlik
-    bool wet = lit.w < -0.5;
-    float vis = mix(sh.x, wet ? 1.0 : smoothstep(0.8, 1.0, lit.y), sh.z) * smoothstep(0.0, 0.25, lit.y) * cloud_light();
-    // Su isigi dagitir: derinde golge secilmez, dogrudan isik soner
-    float deep = water_over();
-    vis = mix(vis, 0.6, 1.0 - exp(-0.30 * deep)) * exp(-0.12 * deep);
     // Kar: isik yuzeyin altinda dagilir, yuz donerken yumusak kararir
     float wrap = 0.45 * snow * SunColor.w;
     float direct = max((ndl + wrap) / (1.0 + wrap), 0.0);
-    vec3 light = mix(vec3(lit.x), lit.x * AMBIENT + SunColor.rgb * (DIRECT * vis * direct), Sun.w * around.a);
+    float share = Sun.w * around.a;
+    bool wet = lit.w < -0.5;
+    float vis = 0.0;
+    // Dogrudan isik almayan yerde golge ve bulut sonucu degistirmez
+    if (direct * share > 0.0 && (wet || lit.y > 0.0)) {
+        // Isigin yalayip gectigi kar yuzu (oglen dogu ve bati) isigi yine icine alir;
+        // haritada kendi golgesine bir girip bir cikar, blok blok yanip sonerdi
+        float lift = snow * 0.45 * (1.0 - smoothstep(0.1, 0.35, abs(ndl)));
+        vec3 sh = soft_shadow(n, ndl, lift);
+        // Harita disinda (uzak): acik gokyuzu goren yer aydinlik
+        vis = mix(sh.x, wet ? 1.0 : smoothstep(0.8, 1.0, lit.y), sh.z) * smoothstep(0.0, 0.25, lit.y) * cloud_light();
+        if (wet) {
+            // Su isigi dagitir: derinde golge secilmez, dogrudan isik soner
+            float deep = water_over();
+            vis = mix(vis, 0.6, 1.0 - exp(-0.30 * deep)) * exp(-0.12 * deep);
+        }
+    }
+    vec3 light = mix(vec3(lit.x), lit.x * AMBIENT + SunColor.rgb * (DIRECT * vis * direct), share);
     return albedo * light;
 }
 #endif
@@ -500,15 +538,21 @@ void main() {
 #undef lit
     lit_safe = vec4(clamp(lit.xyz, 0.0, 1.0), lit.w);
 #define lit lit_safe
+#ifdef ND_WATER
     // Gecisteki dip cizilmez: ustundeki uzak su onu gorup saydamlasir, arkasindaki
     // gokyuzu sizar
-    if (Origin.w > 0.0 && lit.w < -0.5) discard;
+    if (FADE > 0.0 && lit.w < -0.5) discard;
+#endif
     // Birlestirilmis (greedy) yuzlerde doku tekrar etsin: atlas icinde fract.
     // Her doku pikselinin tam ortasi okunur: butun pikseller esit genislikte
     // (eskiden kenardaki pikseller yarim cizilir, desen blok sinirinda bozulurdu)
     // Bitkide tekrar yok: MSAA'da kenar pikseli dokunun disina tasip basa
     // sarar, otun dibi tepesinde havada kesik koyu bir cizgi olurdu
+#ifdef ND_SOLID
+    vec4 at = vec4(fract(uv), 0.0, 1.0);
+#else
     vec4 at = vec4(lit.w > 2.5 ? clamp(uv, 0.0, 0.9999) : fract(uv), 0.0, 1.0);
+#endif
 #ifdef ND_DERIV
     if (cell.z > 0.5) at = varied_uv();
 #endif
@@ -520,9 +564,12 @@ void main() {
     gl_FragColor = ATLAS_SAMPLE(Texture, cell.xy + (Inset.w + t * Inset.z + vec2(at.z, 0.0)) * Inset.y,
         uv * (Inset.z * Inset.y));
     gl_FragColor.rgb *= at.w;
+#ifndef ND_SOLID
     // Cam gibi delikli dokular: saydam pikseller cizilmez (su gecisinde 0)
     if (gl_FragColor.a < Light.w) discard;
+#endif
 #ifdef ND_DERIV
+#ifdef ND_WATER
     // Suyun ust yuzu (su gecisinde Light.w 0): pikselli dalga ve kopuk
     bool top = Light.w < 0.25 && lit.x > 0.95;
     vec2 tilt = vec2(0.0);
@@ -541,12 +588,14 @@ void main() {
             gl_FragColor = mix(gl_FragColor, vec4(0.80, 0.91, 0.95, 0.92), foam);
         }
     }
-    gl_FragColor.rgb *= exp(-water_over() * vec3(0.10, 0.03, 0.0));
+#endif
+    if (lit.w < -0.5) gl_FragColor.rgb *= exp(-water_over() * vec3(0.10, 0.03, 0.0));
     if (Sun.w + SunColor.w > 0.0) {
         gl_FragColor.rgb = sunlight(gl_FragColor.rgb);
     } else {
         gl_FragColor.rgb *= cell_light(face_normal()).rgb * lit.x;
     }
+#ifdef ND_WATER
     if (Light.w < 0.25) {
         if (Eye.y > wpos.y || !top) {
             gl_FragColor = water_body(gl_FragColor, water_path(distance(wpos, Eye.xyz)), foam);
@@ -555,18 +604,22 @@ void main() {
             gl_FragColor = water_ceiling(gl_FragColor, tilt);
         }
     }
+#endif
 #else
     gl_FragColor.rgb *= cell_light(vec3(0.0)).rgb * lit.x;
 #endif
     // 2'den parlagi alevdir (postfx.rs bloom); arazi oraya cikmaz
     gl_FragColor.rgb = min(gl_FragColor.rgb, 1.9);
-    if (Origin.w > 0.0) gl_FragColor.a = (Light.w < 0.25 ? gl_FragColor.a : 1.0) * Origin.w;
+#ifdef ND_WATER
+    if (FADE > 0.0) gl_FragColor.a = (Light.w < 0.25 ? gl_FragColor.a : 1.0) * FADE;
+#endif
 }"#;
 
-/// Golge haritasi: ayni vertex cozumu, sadece derinlik (delikli doku haric)
+/// Golge haritasi: ayni vertex cozumu, sadece derinlik. Dokuya yalnizca
+/// delikli bloklar (cam) bakar; otekiler (`ND_SOLID`) renk de yazmaz.
 const SHADOW_VERTEX: &str = r#"#version 100
-attribute vec4 position;
-attribute vec4 light;
+ND_AT(0) attribute vec4 position;
+ND_AT(1) attribute vec4 light;
 varying highp vec2 uv;
 varying highp vec2 cell;
 uniform mat4 Projection;
@@ -575,10 +628,12 @@ uniform vec4 Inset;
 //FINE
 void main() {
     vec4 hi = floor(position * (1.0 / 2048.0));
-    gl_Position = Projection * vec4(Origin.xyz + (position.xyz - hi.xyz * 2048.0) * 0.5 + fine_pos(hi.x, light.w), 1.0);
+    gl_Position = Projection * vec4(PLACE + (position.xyz - hi.xyz * 2048.0) * 0.5 + fine_pos(hi.x, light.w), 1.0);
+#ifndef ND_SOLID
     float v8 = floor(position.w * (1.0 / 256.0));
     uv = (vec2(position.w - v8 * 256.0, v8) - 128.0) * uv_unit(hi.x);
     cell = hi.yz * Inset.y;
+#endif
 }"#;
 
 const SHADOW_FRAGMENT: &str = r#"#version 100
@@ -588,8 +643,10 @@ varying highp vec2 cell;
 uniform sampler2D Texture;
 uniform vec4 Inset;
 void main() {
+#ifndef ND_SOLID
     vec2 t = fract(uv) * (1.0 - 2.0 * Inset.x) + Inset.x;
     if (texture2D(Texture, cell + (Inset.w + t * Inset.z) * Inset.y).a < 0.5) discard;
+#endif
     gl_FragColor = vec4(1.0);
 }"#;
 
@@ -753,6 +810,8 @@ impl Default for SceneLight {
 #[derive(Clone, Copy)]
 pub enum ChunkPass {
     Opaque,
+    /// Delikli dokular ve bitkiler: saydam pikseli atilir
+    Cut,
     /// Detay gecisindeki mesh'ler: opak olanlarin ustune yari saydam
     Fading,
     /// Su: arkasindaki sahnenin derinligi (yoksa sabit saydamlik), kameranin
@@ -762,27 +821,99 @@ pub enum ChunkPass {
 
 /// Chunk mesh'lerini kendi pipeline'i ile, macroquad'in toplu cizicisini
 /// atlayarak dogrudan sahne hedefine cizer.
+///
+/// Ayni shader uc kez derlenir: opak yuzlerde piksel atma (`discard`) ve su
+/// hesabi hic bulunmaz; ekran karti arkada kalani boyamadan eler.
 pub struct ChunkRenderer {
-    opaque: miniquad::Pipeline,
-    /// Su: seffaf ama derinlik yazar: ortam golgesi, sis ve isik huzmeleri
-    /// dibin degil su yuzunun derinligini gorur
-    water: miniquad::Pipeline,
-    /// Golge haritasina cizim (derlenmezse golge yok)
-    shadow: Option<miniquad::Pipeline>,
+    opaque: Program,
+    cut: Program,
+    /// Su ve detay gecisi: seffaf ama derinlik yazar: ortam golgesi, sis ve isik
+    /// huzmeleri dibin degil su yuzunun derinligini gorur
+    water: Program,
+    /// Golge haritasina cizim: dolu bloklar ve delikli bloklar (derlenmezse golge yok)
+    shadow: Option<(Program, Program)>,
     /// MIPMAP (Dev-A): shader seviyeyi surekli UV'den secebiliyor mu
     pub mip_ok: bool,
+    /// Mesh'ler ortak havuzda (pool.rs): doku baglarken miniquad'in istedigi
+    /// bos indeks tamponu. None: her mesh kendi tamponuyla cizilir
+    pooled: Option<miniquad::BufferId>,
+}
+
+#[derive(Clone, Copy)]
+struct Program {
+    pipeline: miniquad::Pipeline,
     /// Shader'daki `Origin` uniform'unun yeri: mesh basina sadece o yuklenir
     /// (-1: bulunamadi, butun uniform'lar yuklenir)
-    origin_loc: i32,
+    origin: i32,
+}
+
+impl Program {
+    fn new(ctx: &mut dyn miniquad::RenderingBackend, shader: miniquad::ShaderId, attributes: &[miniquad::VertexAttribute], params: miniquad::PipelineParams) -> Self {
+        let pipeline = ctx.new_pipeline(&[miniquad::BufferLayout::default()], attributes, shader, params);
+        ctx.apply_pipeline(&pipeline);
+        let mut program = 0i32;
+        let mut origin = -1;
+        if matches!(ctx.info().backend, miniquad::Backend::OpenGl) {
+            unsafe {
+                use miniquad::gl::*;
+                glGetIntegerv(GL_CURRENT_PROGRAM, &mut program);
+                if program > 0 {
+                    origin = glGetUniformLocation(program as u32, c"Origin".as_ptr() as *const _);
+                    let places = glGetUniformLocation(program as u32, c"Places".as_ptr() as *const _);
+                    if places >= 0 {
+                        glUniform1i(places, pool::PLACES_UNIT as i32);
+                    }
+                }
+            }
+        }
+        Program { pipeline, origin }
+    }
+
+    /// Bagli programa `Origin`i yukler; yeri bilinmiyorsa false
+    fn place(&self, v: Vec4) -> bool {
+        if self.origin >= 0 {
+            unsafe { miniquad::gl::glUniform4f(self.origin, v.x, v.y, v.z, v.w) };
+        }
+        self.origin >= 0
+    }
+}
+
+/// Arka arkaya gelen araliklari birlestirir: (baslangic, uzunluk)
+fn joined<'a>(ranges: impl Iterator<Item = &'a DrawRange>, mut each: impl FnMut(u32, u32)) {
+    let mut run: Option<(u32, u32)> = None;
+    for r in ranges {
+        match &mut run {
+            Some((start, count)) if *start + *count == r.start => *count += r.count,
+            _ => {
+                if let Some((start, count)) = run.replace((r.start, r.count)) {
+                    each(start, count);
+                }
+            }
+        }
+    }
+    if let Some((start, count)) = run {
+        each(start, count);
+    }
 }
 
 impl ChunkRenderer {
     pub fn new() -> Self {
+        if pool::start() {
+            match Self::build(true) {
+                Ok(r) => return r,
+                Err(e) => eprintln!("Arazi havuzu kapali: {e}"),
+            }
+            pool::stop();
+        }
+        Self::build(false).unwrap_or_else(|e| panic!("chunk shader derlenemedi: {e}"))
+    }
+
+    fn build(pooled: bool) -> Result<Self, String> {
         use miniquad::*;
         let ctx = unsafe { get_internal_gl() }.quad_context;
         // MIPMAP (Dev-A): GLSL surumune gore aday shader'lar (atlas.rs);
         // hicbiri turev desteklemezse mipmap kapali kalir (mip_ok = false).
-        let (shader, mip_ok) = new_chunk_shader(ctx, &CHUNK_VERTEX.replace("//WAVES", WAVE_GLSL).replace("//FINE", FINE_GLSL), &CHUNK_FRAGMENT.replace("//VOXELS", VOXEL_GLSL).replace("//WAVES", WAVE_GLSL), || ShaderMeta {
+        let meta = || ShaderMeta {
             images: ["Texture", "ShadowMap", "Clouds", "VoxColor", "VoxLight", "Flow", "Ripple", "Behind"].map(String::from).to_vec(),
             uniforms: UniformBlockLayout {
                 uniforms: vec![
@@ -807,13 +938,28 @@ impl ChunkRenderer {
                     UniformDesc::new("Deep", UniformType::Float4),
                 ],
             },
-        })
-        .unwrap_or_else(|e| panic!("chunk shader derlenemedi: {e}"));
+        };
+        let mut compile = |kind: &str| {
+            new_chunk_shader(ctx, &terrain_source(CHUNK_VERTEX, pooled, kind), &terrain_source(CHUNK_FRAGMENT, pooled, kind), meta)
+        };
+        let (full, mip_ok) = compile("ND_WATER").map_err(|e| e.to_string())?;
+        // Sadelesmis hali derlenmezse genel hali ayni seyi cizer
+        let mut lighter = |kind: &str| match compile(kind) {
+            Ok((shader, mip)) if mip == mip_ok => shader,
+            Ok(_) => full,
+            Err(e) => {
+                eprintln!("{kind} shader'i derlenemedi: {e}");
+                full
+            }
+        };
+        let (solid, cut) = (lighter("ND_SOLID"), lighter("ND_CUT"));
         // [World-RAM] ChunkVertex ile ayni boyut (8 bayt)
         let attributes = [
             VertexAttribute::new("position", VertexFormat::Short4),
             VertexAttribute::new("light", VertexFormat::Byte4),
         ];
+        // Havuzun nitelikleri kendi VAO'sundadir
+        let attributes = if pooled { &attributes[..0] } else { &attributes[..] };
         let blend = Some(BlendState::new(
             Equation::Add,
             BlendFactor::Value(BlendValue::SourceAlpha),
@@ -828,46 +974,39 @@ impl ChunkRenderer {
             color_blend: None,
             ..Default::default()
         };
-        let opaque = ctx.new_pipeline(&[BufferLayout::default()], &attributes, shader, opaque_params);
-        let water_params = PipelineParams {
-            color_blend: blend,
-            ..opaque_params
-        };
-        let water = ctx.new_pipeline(&[BufferLayout::default()], &attributes, shader, water_params);
-        let shadow = ctx
-            .new_shader(
-                ShaderSource::Glsl { vertex: &SHADOW_VERTEX.replace("//FINE", FINE_GLSL), fragment: SHADOW_FRAGMENT },
-                ShaderMeta {
-                    images: vec!["Texture".to_string()],
-                    uniforms: UniformBlockLayout {
-                        uniforms: vec![
-                            UniformDesc::new("Projection", UniformType::Mat4),
-                            UniformDesc::new("Origin", UniformType::Float4),
-                            UniformDesc::new("Inset", UniformType::Float4),
-                        ],
-                    },
+        let mut shadow_shader = |kind: &str| {
+            new_chunk_shader(ctx, &terrain_source(SHADOW_VERTEX, pooled, kind), &terrain_source(SHADOW_FRAGMENT, pooled, kind), || ShaderMeta {
+                images: vec!["Texture".to_string()],
+                uniforms: UniformBlockLayout {
+                    uniforms: vec![
+                        UniformDesc::new("Projection", UniformType::Mat4),
+                        UniformDesc::new("Origin", UniformType::Float4),
+                        UniformDesc::new("Inset", UniformType::Float4),
+                    ],
                 },
-            )
+            })
             .map_err(|e| eprintln!("Golge shader'i derlenemedi: {e}"))
             .ok()
-            .map(|s| ctx.new_pipeline(&[BufferLayout::default()], &attributes, s, opaque_params));
-
-        // Origin uniform'unun yeri bir kez (acilista) sorulur
-        ctx.apply_pipeline(&opaque);
-        let mut program = 0i32;
-        unsafe { gl::glGetIntegerv(GL_CURRENT_PROGRAM, &mut program) };
-        let origin_loc = if program > 0 {
-            unsafe { gl::glGetUniformLocation(program as u32, c"Origin".as_ptr() as *const _) }
-        } else {
-            -1
         };
-        ChunkRenderer {
+        let shadow_shaders = shadow_shader("ND_SOLID").zip(shadow_shader("ND_CUT"));
+        let shadow = shadow_shaders.map(|((solid, _), (cut, _))| {
+            let hidden = PipelineParams { color_write: (false, false, false, false), ..opaque_params };
+            (Program::new(ctx, solid, attributes, hidden), Program::new(ctx, cut, attributes, opaque_params))
+        });
+        let water = Program::new(ctx, full, attributes, PipelineParams { color_blend: blend, ..opaque_params });
+        let cut = Program::new(ctx, cut, attributes, opaque_params);
+        // Sonuncusu renk yazar: renk yazmayan hat bagli kalsa ilk temizlik bosa giderdi
+        let opaque = Program::new(ctx, solid, attributes, opaque_params);
+        let ctx = unsafe { get_internal_gl() }.quad_context;
+        let pooled = pooled.then(|| ctx.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(&[0u16; 3])));
+        Ok(ChunkRenderer {
             opaque,
+            cut,
             water,
             shadow,
             mip_ok,
-            origin_loc,
-        }
+            pooled,
+        })
     }
 
     /// Golge / isik gecirgenligi cizilebilir mi (shader turevleri gerekir)
@@ -885,7 +1024,7 @@ impl ChunkRenderer {
         meshes: &[&GpuMesh],
         cascade: usize,
     ) {
-        let Some(pipeline) = &self.shadow else {
+        let Some((solid, cut)) = &self.shadow else {
             return;
         };
         let mut gl = unsafe { get_internal_gl() };
@@ -896,21 +1035,34 @@ impl ChunkRenderer {
         let (matrix, (x, y, w, h)) = (frame.cascade(cascade), frame.viewport(cascade));
         ctx.apply_viewport(x, y, w, h);
         ctx.apply_scissor_rect(x, y, w, h);
-        ctx.apply_pipeline(pipeline);
-        for mesh in meshes {
-            // Opak araliklar arka arkaya: tek cagri (sondaki bitkiler, yapraklar ve su golge dusurmez)
-            let (Some(buffers), Some(first)) = (mesh.buffers, mesh.opaque.first()) else {
+        // Bitkiler, ince yapraklar ve su golge dusurmez. Isiga arkasi donuk yuzler
+        // de cizilir: tam detayin bittigi yerde chunk'in o yani aciktir, golgeyi
+        // yalnizca onlar tutar.
+        let faces = |r: &&DrawRange, holed: bool| r.dir < crate::world::PLANT_DIR && r.cut == holed;
+        // Son hat renk yazar: yazmayan bagli kalsa sonraki temizlik bosa giderdi
+        for (program, holed) in [(solid, false), (cut, true)] {
+            ctx.apply_pipeline(&program.pipeline);
+            let uniforms = |origin: Vec4| ShadowUniforms { projection: matrix, origin, inset: atlas.shader_inset() };
+            if let Some(anchor) = self.pooled {
+                let mut batch = pool::Batch::default();
+                for mesh in meshes.iter().filter(|m| !holed || m.cut) {
+                    if let Some(first) = mesh.pooled {
+                        joined(mesh.opaque.iter().filter(|r| faces(r, holed)), |start, count| batch.range(first, start, count, None));
+                    }
+                }
+                ctx.apply_bindings_from_slice(&[], anchor, &[tex]);
+                ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms((-rel).extend(0.0))));
+                batch.draw(|_, _| {});
                 continue;
-            };
-            let count: u32 = mesh.opaque.iter().filter(|r| r.dir < crate::world::PLANT_DIR).map(|r| r.count).sum();
-            ctx.apply_bindings_from_slice(&[buffers.0], buffers.1, &[tex]);
-            let o = vec3(mesh.origin[0], mesh.origin[1], mesh.origin[2]) - rel;
-            ctx.apply_uniforms(miniquad::UniformsSource::table(&ShadowUniforms {
-                projection: matrix,
-                origin: o.extend(0.0),
-                inset: atlas.shader_inset(),
-            }));
-            ctx.draw(first.start as i32, count as i32, 1);
+            }
+            for mesh in meshes.iter().filter(|m| !holed || m.cut) {
+                let Some(buffers) = mesh.buffers else {
+                    continue;
+                };
+                ctx.apply_bindings_from_slice(&[buffers.0], buffers.1, &[tex]);
+                ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms((Vec3::from(mesh.origin) - rel).extend(0.0))));
+                joined(mesh.opaque.iter().filter(|r| faces(r, holed)), |start, count| ctx.draw(start as i32, count as i32, 1));
+            }
         }
         ctx.end_render_pass();
     }
@@ -990,10 +1142,10 @@ impl ChunkRenderer {
         let clouds = light.clouds.texture.unwrap_or(shadow.texture);
         let (vox_color, vox_light) = light.mirror.map_or((shadow.texture, shadow.texture), |m| (m.voxels.color, m.voxels.light));
         let (flow, ripple) = light.water.map_or((shadow.texture, shadow.texture), |w| (w.flow, w.ripple));
-        let is_gl = matches!(ctx.info().backend, miniquad::Backend::OpenGl);
         // Saydamlik kesmesi: opakta delikli doku (cam), suda yok
-        let (pipeline, behind) = match layer {
+        let (program, behind) = match layer {
             ChunkPass::Opaque => (&self.opaque, None),
+            ChunkPass::Cut => (&self.cut, None),
             // Suyun hatti: karistirir ve derinlik yazar
             ChunkPass::Fading => (&self.water, None),
             ChunkPass::Water { behind, near, far } => {
@@ -1005,8 +1157,30 @@ impl ChunkRenderer {
             }
         };
         let behind = behind.unwrap_or(shadow.texture);
-        ctx.apply_pipeline(pipeline);
+        ctx.apply_pipeline(&program.pipeline);
         ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
+        let images = [tex, shadow.texture, clouds, vox_color, vox_light, flow, ripple, behind];
+        if let Some(anchor) = self.pooled {
+            ctx.apply_bindings_from_slice(&[], anchor, &images);
+            // Gecis orani uniform: ayni orandakiler tek cagrida
+            let mut done = 0;
+            for group in items.chunk_by(|a, b| a.fade == b.fade) {
+                let mut batch = pool::Batch::default();
+                for (i, item) in group.iter().enumerate() {
+                    if let Some(first) = item.mesh.pooled {
+                        batch.range(first, item.start, item.count, item.probe.then_some(done + i));
+                    }
+                }
+                done += group.len();
+                if !program.place((-rel).extend(group[0].fade)) {
+                    uniforms.origin = (-rel).extend(group[0].fade);
+                    ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
+                }
+                batch.draw(|i, begins| if begins { probe.start(&items[i]) } else { probe.end() });
+            }
+            ctx.end_render_pass();
+            return;
+        }
         // Ayni mesh'in araliklari arka arkaya: tampon sadece degisince baglanir.
         // NOT: mesh basina kendi VAO'su (glBindVertexArray) denendi; NVIDIA
         // surucusunde attribute'lari yeniden baglamaktan YAVAS cikti.
@@ -1019,15 +1193,13 @@ impl ChunkRenderer {
             let Some(buffers) = first.mesh.buffers else {
                 continue;
             };
-            ctx.apply_bindings_from_slice(&[buffers.0], buffers.1, &[tex, shadow.texture, clouds, vox_color, vox_light, flow, ripple, behind]);
+            ctx.apply_bindings_from_slice(&[buffers.0], buffers.1, &images);
             // [World-RAM] vertex konumlari mesh kokune gore
             // Kokler tam sayi (16'nin katlari), `rel` de tam sayi: fark kayipsiz
-            let o = [first.mesh.origin[0] - rel.x, first.mesh.origin[1] - rel.y, first.mesh.origin[2] - rel.z];
-            if self.origin_loc >= 0 && is_gl {
-                // Ayni program bagli: sadece Origin (matris ve Inset degismez)
-                unsafe { miniquad::gl::glUniform4f(self.origin_loc, o[0], o[1], o[2], first.fade) };
-            } else {
-                uniforms.origin = vec4(o[0], o[1], o[2], first.fade);
+            let o = (Vec3::from(first.mesh.origin) - rel).extend(first.fade);
+            // Ayni program bagli: sadece Origin yuklenir (matris ve Inset degismez)
+            if !program.place(o) {
+                uniforms.origin = o;
                 ctx.apply_uniforms(miniquad::UniformsSource::table(&uniforms));
             }
             // NOT: glMultiDrawElements (grup basina tek cagri) denendi; NVIDIA'da

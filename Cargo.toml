@@ -1,3 +1,7 @@
+# android/: ayni oyunun APK kutuphanesi (tools/apk.py)
+[workspace]
+members = ["android"]
+
 [package]
 name = "new_dawn"
 version = "0.33.0-pre-alpha"
@@ -23,6 +27,10 @@ igd-next = "0.18"
 rhai = { version = "1", features = ["only_i64", "f32_float", "no_module"] }
 # Sesli sohbet: mikrofon ve hoparlor (saf Rust; Windows'ta WASAPI)
 cpal = "0.18"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# cpal etkinligi buradan bulur (bkz. src/android.rs)
+ndk-context = "0.1"
 
 [build-dependencies]
 winresource = "0.1"

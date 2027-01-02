@@ -8,13 +8,51 @@ void main() {
     gl_Position = vec4(pos, 0.0, 1.0);
 }"#;
 
+/// Sahnenin rengi ve derinligi (shader'larda `//SCENE`). Cok ornekli hedef
+/// (MSAA) once ayri dokuya indirilmez, ornekleri buradan okunur: 4K'da o kopya
+/// dahili ekran kartinda 6 ms surerdi. `MS`: ornek sayisi.
+pub(super) const SCENE_GLSL: [&str; 2] = [
+    "uniform sampler2D Scene;
+uniform sampler2D Depth;
+vec3 scene_color(vec2 t) { return texture2D(Scene, t).rgb; }
+float scene_depth(vec2 t) { return texture2D(Depth, t).r; }",
+    "uniform sampler2DMS SceneMS;
+uniform sampler2DMS DepthMS;
+ivec2 scene_pixel(vec2 t) { ivec2 size = textureSize(SceneMS); return clamp(ivec2(t * vec2(size)), ivec2(0), size - 1); }
+vec3 scene_color(vec2 t) {
+    ivec2 p = scene_pixel(t);
+    vec3 c = vec3(0.0);
+    for (int i = 0; i < MS; i++) c += texelFetch(SceneMS, p, i).rgb;
+    return c / float(MS);
+}
+float scene_depth(vec2 t) { return texelFetch(DepthMS, scene_pixel(t), 0).r; }",
+];
+
+/// Dusuk cozunurluk: GATHER'in pikselleriyle ayni yerlerden sahnenin rengi
+/// (dogrusal) ve uzakligi (el: 0). Dagitilmis ornekler (ortam golgesi, seken
+/// isik) 4K dokulardan degil buradan okur: ekran kartinin onbellegine sigar.
+pub(super) const NEAR_FRAGMENT: &str = r#"#version 100
+precision highp float;
+varying highp vec2 uv;
+//SCENE
+uniform vec4 Proj; // z, w: yakin, uzak
+uniform vec4 Size; // tam cozunurluk (piksel), 1 / tam cozunurluk
+void main() {
+    vec2 t = (floor(uv * Size.xy) + 0.5) * Size.zw;
+    float d = scene_depth(t);
+    float z = d < 0.0501 ? 0.0 : min(Proj.z * Proj.w / (Proj.w - d * (Proj.w - Proj.z)), 60000.0);
+    gl_FragColor = vec4(pow(clamp(scene_color(t), 0.0, 1.6), vec3(2.2)), z);
+}"#;
+
 /// Dusuk cozunurluk (postfx.rs `light_divisor`). Cikis: r = aciklik (1 = golgesiz), g = havadaki isik,
 /// b = kameraya uzaklik (birlestirmede kenarlari korumak icin), a = mesale halesi
 pub(super) const GATHER_FRAGMENT: &str = r#"#version 100
 precision highp float;
 varying highp vec2 uv;
-uniform sampler2D Depth;
+//SCENE
 uniform sampler2D ShadowMap;
+uniform sampler2D Near; // NEAR_FRAGMENT
+uniform vec4 Grid;      // onun boyu (piksel), 1 / boyu
 uniform mat4 ShadowMat;
 uniform vec4 Proj;   // tan(yatay/2), tan(dikey/2), yakin, uzak
 uniform vec4 Eye;    // cizim kokune gore; w: AO acik
@@ -40,10 +78,10 @@ vec3 ray(vec2 t) {
 }
 // Kameraya gore konum (bakis derinligi z)
 vec3 at(vec2 t) {
-    return ray(t) * linear_z(texture2D(Depth, t).r);
+    return ray(t) * linear_z(scene_depth(t));
 }
 // 4x4'luk tekrar eden gurultu: 4x4 ortalama (SMOOTH) tam yok eder
-float noise4() {
+float grain4() {
     vec2 p = mod(floor(gl_FragCoord.xy), 4.0);
     return fract(mod(p.x * 5.0 + p.y * 7.0 + p.x * p.y * 3.0, 16.0) / 16.0 + 0.03125);
 }
@@ -65,8 +103,10 @@ float occlusion(vec2 t, vec3 p, float z, float noise) {
         float f = (float(i) + noise) / 14.0;
         float a = float(i) * 2.39996 + noise * 6.28318;
         vec2 s = t + vec2(cos(a), sin(a)) * reach * f;
-        s = (floor(s * Size.xy) + 0.5) * px;
-        vec3 v = at(s) - p;
+        s = (floor(s * Grid.xy) + 0.5) * Grid.zw;
+        float far = texture2D(Near, s).a;
+        if (far <= 0.0) continue;
+        vec3 v = ray((floor(s * Size.xy) + 0.5) * px) * far - p;
         float vv = dot(v, v);
         float w = max(1.0 - vv / (AO_RADIUS * AO_RADIUS), 0.0);
         sum += w * max(dot(v, n) - 0.02 - 0.002 * z, 0.0) / sqrt(vv + 0.001);
@@ -76,6 +116,9 @@ float occlusion(vec2 t, vec3 p, float z, float noise) {
 }
 
 float light_shafts(vec3 dir, float len, float noise) {
+    float c = dot(dir, Sun.xyz);
+    // Sondaki carpan burada sifirdir
+    if (c <= 0.05) return 0.0;
     float limit = min(len, RAY_LENGTH);
     vec3 p0 = (ShadowMat * vec4(Eye.xyz, 1.0)).xyz * 0.5 + 0.5;
     vec3 dp = (ShadowMat * vec4(dir, 0.0)).xyz * 0.5;
@@ -91,7 +134,6 @@ float light_shafts(vec3 dir, float len, float noise) {
     // Us: golgeden gecen isinlar belirgin kararir, huzmeler birbirinden ayrilir
     float amount = pow(lit / 28.0, 1.5) * (1.0 - exp(-limit / 12.0));
     // Isik kaynaktan gelir: ona dogru guclu (Henyey-Greenstein, g = 0.7), yanlarda yok denecek kadar
-    float c = dot(dir, Sun.xyz);
     float phase = 0.51 / pow(max(1.49 - 1.4 * c, 0.02), 1.5) / 5.6;
     // Kaynagin tam onunde patlayip onu ortmesin: en cok ~0.4. Ters yanda hic
     // yok: golgeler orada karsi noktada birlesir, ikinci bir kaynak gibi durur
@@ -124,8 +166,8 @@ float flame_glow(vec3 dir, float len) {
 
 void main() {
     vec2 t = (floor(uv * Size.xy) + 0.5) * Size.zw;
-    float d = texture2D(Depth, t).r;
-    float noise = noise4();
+    float d = scene_depth(t);
+    float noise = grain4();
     vec3 r = ray(t);
     bool hand = d < HAND_DEPTH;
     float z = hand ? 0.0 : linear_z(d);
@@ -143,8 +185,9 @@ void main() {
 /// yuzeylerden (SSGI) seken isik, yuzeyin kendi isigina orani; a: temas
 /// golgesinde kalan dogrudan isik (1 = golge yok)
 pub(super) const BOUNCE_FRAGMENT: &str = r#"
-uniform sampler2D Scene;
-uniform vec4 Mode; // voxel GI, SSGI, contact shadow acik; w: gorus alani 1 / tan(dikey/2)
+uniform sampler2D Near; // NEAR_FRAGMENT
+uniform vec4 Mode; // voxel GI, SSGI, contact shadow acik
+uniform vec4 Grid; // Near'in boyu (piksel), 1 / boyu
 
 // Yarim kureye bes koni: hucreler uzaklastikca buyur
 // Isik, carpilan blogun kendisinden degil koninin geldigi bos hucreden okunur
@@ -153,13 +196,17 @@ vec3 cone_trace(vec3 p, vec3 n, vec2 own, float noise) {
     vec3 a = normalize(abs(n.y) < 0.9 ? cross(n, vec3(0.0, 1.0, 0.0)) : vec3(1.0, 0.0, 0.0));
     vec3 b = cross(n, a);
     vec3 sum = vec3(0.0);
+    vec3 from = p + n * 0.55;
+    vec3 home = floor(p + n * 0.5 + 0.5);
+    vec3 grain = vec3(0.8192, 0.6711, 0.5497) * (noise * 16.0);
+    vec2 turn = vec2(cos(noise * 1.5707963), sin(noise * 1.5707963));
     for (int i = 0; i < 5; i++) {
-        float turn = (float(i) + noise) * 1.5708;
-        vec3 d = i == 4 ? n : normalize(n * 0.62 + (a * cos(turn) + b * sin(turn)) * 0.78);
+        vec3 d = i == 4 ? n : normalize(n * 0.62 + (a * turn.x + b * turn.y) * 0.78);
+        turn = vec2(-turn.y, turn.x); // ceyrek donus
         float weight = i == 4 ? 0.28 : 0.18;
         float left = 1.0;
         float t = 0.55 + noise * 0.6;
-        vec3 last = floor(p + n * 0.5 + 0.5);
+        vec3 last = home;
         vec2 seen = own;
         for (int k = 0; k < 9; k++) {
             float width = t * 0.8;
@@ -167,19 +214,19 @@ vec3 cone_trace(vec3 p, vec3 n, vec2 own, float noise) {
             float size = level < 0.5 ? 1.0 : (level < 1.5 ? 2.0 : 4.0);
             // Okuma yeri hucre icinde dagitilir: 4x4 bulaniklastirinca hucreler
             // arasi yumusak gecer, yuzeyde hucre siniri gorunmez
-            vec3 spread = fract(vec3(0.8192, 0.6711, 0.5497) * (noise * 16.0) + float(k) * 0.37 + float(i) * 0.71) - 0.5;
-            vec3 at = p + n * 0.55 + d * t + spread * size;
-            vec3 cell = floor(at + 0.5);
+            vec3 spread = fract(grain + float(k) * 0.37 + float(i) * 0.71) - 0.5;
+            vec3 cell = floor(from + d * t + spread * size + 0.5);
             if (left < 0.05 || !vox_inside(cell)) break;
-            if (texture2D(VoxColor, vox_uv(cell, 0.0)).a < 0.5) {
+            // rgb: dolu hucrede renk, bos hucrede isik (voxels.rs pack)
+            vec4 block = vox_color(cell, 0.0);
+            if (block.a < 0.5) {
                 // Isik blok basina en cok bir seviye (1/15) degisir; aradaki
                 // bloktan cok artiyorsa iki okuma arasinda bir duvar atlanmistir
-                vec2 here = texture2D(VoxLight, vox_uv(cell, 0.0)).rg;
-                if (max(here.x - seen.x, here.y - seen.y) > (dot(abs(cell - last), vec3(1.0)) + 0.5) / 15.0) break;
-                seen = here;
+                if (max(block.r - seen.x, block.g - seen.y) > (dot(abs(cell - last), vec3(1.0)) + 0.5) / 15.0) break;
+                seen = block.rg;
                 last = cell;
             }
-            vec4 block = texture2D(VoxColor, vox_uv(cell, level));
+            if (level > 0.5) block = vox_color(cell, level);
             if (block.a > 0.02) {
                 // Gunes bos hucrenin ortasindan sorulur: duvarla tavanin
                 // birlestigi yerde golge haritasi yanilir, kose parlardi
@@ -202,20 +249,19 @@ vec3 screen_bounce(vec2 t, vec3 p, vec3 n, float z, float noise) {
         float a = float(i) * 2.39996 + noise * 6.28318;
         vec2 s = t + vec2(cos(a), sin(a)) * reach * f;
         if (s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) continue;
-        s = (floor(s * Size.xy) + 0.5) * Size.zw;
-        float d = texture2D(Depth, s).r;
-        if (d < HAND_DEPTH || d > 0.99999) continue;
-        vec3 v = ray(s) * linear_z(d) - p;
+        s = (floor(s * Grid.xy) + 0.5) * Grid.zw;
+        vec4 there = texture2D(Near, s);
+        if (there.a <= 0.0) continue;
+        vec3 v = ray((floor(s * Size.xy) + 0.5) * Size.zw) * there.a - p;
         float vv = dot(v, v);
         float w = max(1.0 - vv / (REACH * REACH), 0.0) * max(dot(v, n) / sqrt(vv + 0.01) - 0.08, 0.0);
-        sum += pow(clamp(texture2D(Scene, s).rgb, 0.0, 1.6), vec3(2.2)) * w;
+        sum += there.rgb * w;
     }
     return sum / 12.0 * 1.3;
 }
 
 // Isiga dogru kisa bir yol: golge haritasinin kacirdigi temas yerleri
 float contact(vec3 p, vec3 n, float z, float noise) {
-    if (Sun.w <= 0.0 || z > 40.0 || dot(n, Sun.xyz) < 0.05) return 1.0;
     float reach = 0.28 + 0.012 * z;
     vec3 from = p + n * (0.012 + 0.002 * z);
     for (int i = 0; i < 12; i++) {
@@ -223,7 +269,7 @@ float contact(vec3 p, vec3 n, float z, float noise) {
         float depth = dot(at, Front.xyz);
         vec2 s = vec2(dot(at, Right.xyz) / Proj.x, dot(at, Up.xyz) / Proj.y) / depth * 0.5 + 0.5;
         if (s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) return 1.0;
-        float d = texture2D(Depth, s).r;
+        float d = scene_depth(s);
         if (d < HAND_DEPTH) return 1.0;
         float behind = depth - linear_z(d);
         if (behind > 0.012 + 0.0015 * z && behind < 0.22) {
@@ -235,10 +281,10 @@ float contact(vec3 p, vec3 n, float z, float noise) {
 
 void main() {
     vec2 t = (floor(uv * Size.xy) + 0.5) * Size.zw;
-    float d = texture2D(Depth, t).r;
+    float d = scene_depth(t);
     gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
     if (d < HAND_DEPTH || d > 0.99999) return;
-    float noise = noise4();
+    float noise = grain4();
     float z = linear_z(d);
     vec3 p = ray(t) * z;
     vec3 n = surface(t, p);
@@ -256,7 +302,7 @@ void main() {
     // golgeyle ust uste gelmez ve kenarinda parlak bir cerceve birakirdi
     light /= lit_open(own, max(dot(n, Sun.xyz), 0.0) * 0.5) + 0.02;
     float shade = 1.0;
-    if (Mode.z > 0.5) {
+    if (Mode.z > 0.5 && Sun.w > 0.0 && z <= 40.0 && dot(n, Sun.xyz) >= 0.05) {
         // Golgenin kenarinda birden kesilmesin
         vec3 a = normalize(abs(n.y) < 0.9 ? cross(n, vec3(0.0, 1.0, 0.0)) : vec3(1.0, 0.0, 0.0)) * 0.14;
         vec3 b = cross(n, a);
@@ -286,14 +332,14 @@ float clumps(vec3 p) {
 
 void main() {
     vec2 t = (floor(uv * Size.xy) + 0.5) * Size.zw;
-    float d = texture2D(Depth, t).r;
+    float d = scene_depth(t);
     gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
     if (d < HAND_DEPTH) return;
     vec3 r = ray(t);
     float len = length(r);
     r /= len;
     float limit = min(linear_z(d) * len, FOG_END);
-    float noise = noise4();
+    float noise = grain4();
     float c = dot(r, Sun.xyz);
     float phase = 0.35 + 0.51 / pow(max(1.49 - 1.4 * c, 0.02), 1.5) * 0.35;
     // Sisteki golge cizgileri (huzme) yalnizca kaynaga dogru; baska yanda sis duz aydinlanir
@@ -312,8 +358,8 @@ void main() {
         float close = vox_near(p, Eye.xyz, 36.0, 52.0);
         if (close > 0.0 && vox_inside(cell)) {
             // Duvarin icine denk gelen okuma disarinin isigini tasimasin
-            vec2 here = texture2D(VoxColor, vox_uv(cell, 0.0)).a > 0.5 ? vec2(0.0) : texture2D(VoxLight, vox_uv(cell, 0.0)).rg;
-            l = mix(l, here, close);
+            vec4 v = vox_color(cell, 0.0);
+            l = mix(l, v.a > 0.5 ? vec2(0.0) : v.rg, close);
         }
         // Yakindaki sis saate bagli, uzaktaki hep ayni; arasi yavas gecer ki
         // kameranin cevresinde sissiz bir balon secilmesin
@@ -337,7 +383,7 @@ void main() {
 pub(super) const LIT_HEADER: &str = r#"#version 100
 precision highp float;
 varying highp vec2 uv;
-uniform sampler2D Depth;
+//SCENE
 uniform sampler2D ShadowMap;
 uniform mat4 ShadowMat;
 uniform vec4 Proj;     // tan(yatay/2), tan(dikey/2), yakin, uzak
@@ -362,9 +408,9 @@ vec3 ray(vec2 t) {
     return Front.xyz + Right.xyz * (n.x * Proj.x) + Up.xyz * (n.y * Proj.y);
 }
 vec3 at_depth(vec2 t) {
-    return ray(t) * linear_z(texture2D(Depth, t).r);
+    return ray(t) * linear_z(scene_depth(t));
 }
-float noise4() {
+float grain4() {
     vec2 p = mod(floor(gl_FragCoord.xy), 4.0);
     return fract(mod(p.x * 5.0 + p.y * 7.0 + p.x * p.y * 3.0, 16.0) / 16.0 + 0.03125);
 }
@@ -418,7 +464,8 @@ vec3 tap(float x, float y) {
     vec3 c = texture2D(Source, uv + vec2(x, y) * Texel.xy).rgb;
     if (Texel.z < 0.5) return c;
     float m = max(c.r, max(c.g, c.b));
-    return pow(max(c * (2.0 / max(m, 2.0)), 0.0), vec3(2.2)) * smoothstep(2.2, 3.0, m);
+    if (m <= 2.2) return vec3(0.0);
+    return pow(max(c * (2.0 / m), 0.0), vec3(2.2)) * smoothstep(2.2, 3.0, m);
 }
 void main() {
     vec3 c = tap(0.0, 0.0) * 0.125;
@@ -428,20 +475,47 @@ void main() {
     gl_FragColor = vec4(c, 1.0);
 }"#;
 
-/// Bloom buyutme: 3x3 cadir suzgeci; bir ust seviyenin ustune eklenir
+/// Bloom buyutme: 3x3 cadir suzgeci; bir ust seviyenin ustune eklenir. Cadir,
+/// ayrilabilir 4 pikseldir: dort ara nokta okumasi dokuz okumanin aynisini verir.
 pub(super) const BLOOM_UP: &str = r#"#version 100
 precision highp float;
 varying highp vec2 uv;
 uniform sampler2D Source;
-uniform vec4 Texel;
-vec3 tap(float x, float y) {
-    return texture2D(Source, uv + vec2(x, y) * Texel.xy).rgb;
-}
+uniform vec4 Texel; // kaynagin boyu (piksel), 1 / boyu
 void main() {
-    vec3 c = tap(0.0, 0.0) * 4.0;
-    c += (tap(-1.0, 0.0) + tap(1.0, 0.0) + tap(0.0, -1.0) + tap(0.0, 1.0)) * 2.0;
-    c += tap(-1.0, -1.0) + tap(1.0, -1.0) + tap(-1.0, 1.0) + tap(1.0, 1.0);
-    gl_FragColor = vec4(c / 16.0, 1.0);
+    vec2 p = uv * Texel.xy - 0.5;
+    vec2 i = floor(p);
+    vec2 f = p - i;
+    vec2 g0 = 0.75 - 0.5 * f;
+    vec2 g1 = 0.25 + 0.5 * f;
+    vec2 a = (i - 0.5 + (0.5 - 0.25 * f) / g0) * Texel.zw;
+    vec2 b = (i + 1.5 + 0.25 * f / g1) * Texel.zw;
+    vec3 c = (texture2D(Source, a).rgb * g0.x + texture2D(Source, vec2(b.x, a.y)).rgb * g1.x) * g0.y
+           + (texture2D(Source, vec2(a.x, b.y)).rgb * g0.x + texture2D(Source, b).rgb * g1.x) * g1.y;
+    gl_FragColor = vec4(c, 1.0);
+}"#;
+
+/// Pozlama olcumunun ilk adimi: 16x9 hedef, piksel basina sahnenin 4x4
+/// yeri. Hepsi tek pikselde okununca (2304 okuma arka arkaya) ekran karti bekler.
+pub(super) const MEASURE_FRAGMENT: &str = r#"#version 100
+precision highp float;
+varying highp vec2 uv;
+//SCENE
+void main() {
+    vec2 cell = floor(gl_FragCoord.xy) * 4.0;
+    float sum = 0.0;
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            vec2 t = (cell + vec2(float(x), float(y)) + 0.5) / vec2(64.0, 36.0);
+            vec3 c = clamp(scene_color(t), 0.0, 2.0);
+            float luma = dot(pow(c, vec3(2.2)), vec3(0.2126, 0.7152, 0.0722));
+            vec2 e = t - 0.5;
+            sum += (0.25 + exp(-7.0 * dot(e, e))) * log2(luma + 0.0002);
+        }
+    }
+    // Yari hassasiyetli sayi: kaba + ince iki parca
+    float hi = floor(sum * 4.0) / 4.0;
+    gl_FragColor = vec4(hi, sum - hi, 0.0, 1.0);
 }"#;
 
 /// Otomatik pozlama + goz uyumu. 1x1 hedefe cizilir: sahnenin (ortasi agir
@@ -451,10 +525,10 @@ void main() {
 pub(super) const ADAPT_FRAGMENT: &str = r#"#version 100
 precision highp float;
 varying highp vec2 uv;
-uniform sampler2D Scene;
+uniform sampler2D Cells; // MEASURE
 uniform sampler2D Previous;
 uniform vec4 Eye;  // gecen sure (sn), bastan basla, goz uyumu, isiga alisma
-uniform vec4 Dark; // karanliga alisma; y: su altinda suyun parlakligi (0: su disinda)
+uniform vec4 Dark; // karanliga alisma; y: su altinda suyun parlakligi (0: su disinda); z: olcum agirliklarinin toplami
 
 // Gunduz manzarasinin olagan (dogrusal) parlakligi: pozlama burada 1.1
 const float DAY_LUMA = 0.10;
@@ -471,20 +545,14 @@ float toward(float from, float to, float rate) {
 
 void main() {
     float sum = 0.0;
-    float total = 0.0;
-    for (int y = 0; y < 36; y++) {
-        for (int x = 0; x < 64; x++) {
-            vec2 t = (vec2(float(x), float(y)) + 0.5) / vec2(64.0, 36.0);
-            vec3 c = clamp(texture2D(Scene, t).rgb, 0.0, 2.0);
-            float luma = dot(pow(c, vec3(2.2)), vec3(0.2126, 0.7152, 0.0722));
-            vec2 e = t - 0.5;
-            float w = 0.25 + exp(-7.0 * dot(e, e));
-            sum += w * log2(luma + 0.0002);
-            total += w;
+    for (int y = 0; y < 9; y++) {
+        for (int x = 0; x < 16; x++) {
+            vec4 c = texture2D(Cells, (vec2(float(x), float(y)) + 0.5) / vec2(16.0, 9.0));
+            sum += c.r + c.g;
         }
     }
     // Gozun ulasmak istedigi pozlama (log2; +1 = iki kat aydinlik)
-    float seen = sum / total;
+    float seen = sum / Dark.z;
     // Su altinda goz suyun kendi parlakligina alisir: dibe ya da yuzeye bakmak
     // goruntuyu acip karartmaz
     if (Dark.y > 0.0) seen = mix(seen, log2(Dark.y + 0.0002), 0.8);
@@ -546,11 +614,53 @@ void main() {
     gl_FragColor = Mode.x > 0.5 ? vec4(sum.rg, z, sum.a) : sum;
 }"#;
 
-pub(super) const COMPOSITE_FRAGMENT: &str = r#"#version 100
+/// `SMOOTH_FRAGMENT`in ucu bir arada: agirliklar bir kez hesaplanir. Yeni
+/// GLSL (coklu cikis) ister; yoksa uc ayri gecis.
+pub(super) const SMOOTH_ALL_FRAGMENT: &str = r#"#version 100
 precision highp float;
 varying highp vec2 uv;
-uniform sampler2D Scene;
-uniform sampler2D Depth;
+uniform sampler2D Gather;
+uniform sampler2D Bounce;
+uniform sampler2D FogMap;
+uniform vec4 Half; // boy (piksel), 1 / boy
+uniform vec4 Mode; // x: seken isik var, y: sis var
+layout(location = 0) out vec4 out_gather;
+layout(location = 1) out vec4 out_bounce;
+layout(location = 2) out vec4 out_fog;
+void main() {
+    ivec2 base = ivec2(gl_FragCoord.xy);
+    ivec2 top = ivec2(Half.xy) - 1;
+    float z = texelFetch(Gather, base, 0).b;
+    float k = -1.0 / (0.05 + 0.03 * z);
+    vec3 g = vec3(0.0);
+    vec4 b = vec4(0.0);
+    vec4 f = vec4(0.0);
+    float total = 0.0;
+    for (int y = -1; y <= 2; y++) {
+        for (int x = -1; x <= 2; x++) {
+            ivec2 at = clamp(base + ivec2(x, y), ivec2(0), top);
+            vec4 v = texelFetch(Gather, at, 0);
+            float w = exp(abs(v.b - z) * k) + 0.00001;
+            g += v.rga * w;
+            if (Mode.x > 0.5) b += texelFetch(Bounce, at, 0) * w;
+            if (Mode.y > 0.5) f += texelFetch(FogMap, at, 0) * w;
+            total += w;
+        }
+    }
+    g /= total;
+    out_gather = vec4(g.xy, z, g.z);
+    out_bounce = b / total;
+    out_fog = f / total;
+}"#;
+
+/// Birlestirme. `SIDE`: cikisin bir pikseline dusen sahne pikseli (kenar
+/// basina). Sahne ekranin iki katiysa (kalite) dort piksel burada ortalanir:
+/// dusuk cozunurluklu isik bir kez okunur, ekrana 4K ara goruntu yazilmaz.
+pub(super) const COMPOSITE_FRAGMENT: &str = r#"#version 100
+precision highp float;
+//SIDE
+varying highp vec2 uv;
+//SCENE
 uniform sampler2D Gather;
 uniform sampler2D Bloom;
 uniform sampler2D Adapted;
@@ -565,6 +675,7 @@ uniform vec4 HazeSun; // ufkun Gunes tarafindaki rengi (dogrusal); w: pusun gucu
 uniform vec4 HazeFar; // karsi taraf; w: acik gokyuzu 0..1
 uniform vec4 View;    // tan(yatay/2), tan(dikey/2), bakisin yukseltisi (sin, cos)
 uniform vec4 ToSun;   // Gunes'in yatay yonu: saga, yukari, one
+uniform vec4 Full;    // sahnenin boyu (piksel), 1 / boyu
 uniform vec4 Water;   // su altinda: derin suyun rengi (dogrusal), w: yogunluk (0: su disinda)
 
 const float HAND_DEPTH = 0.0501;
@@ -583,83 +694,79 @@ vec3 aces(vec3 c) {
         dot(vec3(-0.00327, -0.07276, 1.07602), v));
 }
 
-void main() {
-    float exposure = Shafts.w;
-    float rods = 0.0;
-    if (Eye.x > 0.5) {
-        vec4 a = texture2D(Adapted, vec2(0.5));
-        exposure = exp2(a.r + a.g);
-        rods = a.b + a.a;
-        // ACES'siz egri daha aydinlik: gunduz ayni parlaklikta kalsin
-        if (Clip.w < 0.5) exposure /= 1.1;
+// Ekran pikselinin sahnedeki pikselleri
+const int SIDES = int(SIDE);
+const int COUNT = SIDES * SIDES;
+
+bool low;
+bool lit;
+bool misty;
+float exposure;
+float rods;
+float flame;
+float crush;
+vec2 base;
+mat4 gather;
+mat4 bounces;
+mat4 fogs;
+// Isik gecislerinin bir yere katkisi: renk * mul + add, sonra huzme ve hale
+vec3 mul;
+vec3 add;
+vec3 glare;
+vec3 halo;
+vec3 bloom;
+
+void around(vec2 at, float d, float z) {
+    // Ayni uzakliktaki komsular agir basar: kenar kalir
+    vec2 part = clamp(at * Half.xy - 1.0 - base, 0.0, 1.0);
+    vec2 a = 1.02 - part;
+    vec2 b = part + 0.02;
+    vec4 away = vec4(gather[0].b, gather[1].b, gather[2].b, gather[3].b);
+    vec4 w = (exp(-abs(away - z) / (0.05 + 0.03 * z)) + 0.00001) * vec4(a.x * a.y, b.x * a.y, a.x * b.y, b.x * b.y);
+    w /= dot(w, vec4(1.0));
+    vec4 air = gather * w;
+    mul = vec3(pow(air.r, 1.6));
+    add = vec3(0.0);
+    if (lit) {
+        vec4 bounce = bounces * w;
+        mul *= (1.0 + bounce.rgb * 0.6) * mix(1.0, 0.42, 1.0 - bounce.a);
     }
-    // Karanliga alisan goz (yuksek pozlama) haleyi patlatmasin
-    float flame = pow(max(exposure, 0.1), -0.6);
-    // Doku ve isik degerleri ekran (gama) uzayinda: once dogrusala
-    vec3 c = max(texture2D(Scene, uv).rgb, 0.0);
-    // Alevler bloom'a isaret olsun diye cok parlak cizilir: ekranda 2'ye iner
-    // (karanliga alisan gozde daha da az: rengi beyaza patlamasin)
+    if (HazeSun.w > 0.0 && d < 0.999999 && z > 0.0) {
+        // Atmosfer sacilmasi: uzaktaki dagdan gelen isigin mavisi once
+        // kaybolur, yerine havanin kendi rengi gelir
+        vec3 dir = vec3((at * 2.0 - 1.0) * View.xy, 1.0);
+        float slant = length(dir);
+        float side = dot(dir, ToSun.xyz) / slant * 0.5 + 0.5;
+        vec3 pass = exp(-vec3(0.55, 0.85, 1.5) * (HazeSun.w * max(slant * z - 12.0, 0.0)));
+        mul *= pass;
+        add = mix(HazeFar.rgb, HazeSun.rgb, side * side) * (1.0 - pass) * HazeFar.w;
+    }
+    if (misty) {
+        vec4 fog = fogs * w;
+        mul *= fog.a;
+        add = add * fog.a + fog.rgb;
+    }
+    glare = Shafts.rgb * air.g;
+    halo = Glow.rgb * air.a * flame;
+}
+
+// Sahnenin rengi (gama) -> ekrandaki renk (gama)
+vec3 tone(vec3 c, vec2 at, float z) {
     float peak = max(c.r, max(c.g, c.b));
-    if (peak > 2.0) c *= 2.0 * min(pow(flame, 0.6), 1.0) / peak;
+    if (peak > 2.0) c *= crush / peak;
     c = pow(c, vec3(2.2));
     float raw = dot(c, vec3(0.2126, 0.7152, 0.0722));
-    if (Clip.z > 0.5) {
-        float d = texture2D(Depth, uv).r;
-        float z = d < HAND_DEPTH ? 0.0 : min(Clip.x * Clip.y / (Clip.y - d * (Clip.y - Clip.x)), 60000.0);
-        // Dort komsu, ayni uzakliktakiler agir basar: kenar kalir. Gurultusu
-        // alinmis (SMOOTH) piksel, sag ust kosesinin degeridir
-        vec2 spot = uv * Half.xy - 1.0;
-        vec2 base = floor(spot);
-        vec2 part = spot - base;
-        vec3 sum = vec3(0.0);
-        float total = 0.0;
-        vec4 bounce = vec4(0.0);
-        vec4 fog = vec4(0.0);
-        for (int y = 0; y <= 1; y++) {
-            for (int x = 0; x <= 1; x++) {
-                vec2 corner = vec2(float(x), float(y));
-                vec2 near = (base + corner + 0.5) * Half.zw;
-                vec4 g = texture2D(Gather, near);
-                vec2 share = mix(1.0 - part, part, corner) + 0.02;
-                float w = (exp(-abs(g.b - z) / (0.05 + 0.03 * z)) + 0.00001) * share.x * share.y;
-                sum += g.rga * w;
-                if (Eye.y + Eye.w > 0.5) bounce += texture2D(Bounce, near) * w;
-                if (Eye.z > 0.5) fog += texture2D(FogMap, near) * w;
-                total += w;
-            }
-        }
-        sum /= total;
-        c *= pow(sum.x, 1.6);
-        if (Eye.y + Eye.w > 0.5) {
-            bounce /= total;
-            c *= (1.0 + bounce.rgb * 0.6) * mix(1.0, 0.42, 1.0 - bounce.a);
-        }
-        if (HazeSun.w > 0.0 && d < 0.999999 && z > 0.0) {
-            // Atmosfer sacilmasi: uzaktaki dagdan gelen isigin mavisi once
-            // kaybolur, yerine havanin kendi rengi gelir
-            vec3 dir = vec3((uv * 2.0 - 1.0) * View.xy, 1.0);
-            float far = length(dir) * z;
-            float side = dot(dir, ToSun.xyz) / length(dir) * 0.5 + 0.5;
-            vec3 pass = exp(-vec3(0.55, 0.85, 1.5) * (HazeSun.w * max(far - 12.0, 0.0)));
-            c = c * pass + mix(HazeFar.rgb, HazeSun.rgb, side * side) * (1.0 - pass) * HazeFar.w;
-        }
-        if (Eye.z > 0.5) {
-            fog /= total;
-            c = c * fog.a + fog.rgb;
-        }
+    if (low) {
+        c = c * mul + add;
         // Parlak yere (Gunes'in kendisi) eklenen pus onu soldurmasin
-        c += Shafts.rgb * sum.y * (1.0 - 0.95 * clamp(c, 0.0, 1.0)) + Glow.rgb * sum.z * flame;
+        c += glare * (1.0 - 0.95 * clamp(c, 0.0, 1.0)) + halo;
     }
     if (Water.w > 0.0) {
         // Su kirmiziyi once yutar; uzak, suyun kendi renginde kaybolur
-        float d = texture2D(Depth, uv).r;
-        float z = d < HAND_DEPTH ? 0.0 : Clip.x * Clip.y / (Clip.y - d * (Clip.y - Clip.x));
-        float path = z * length(vec3((uv * 2.0 - 1.0) * View.xy, 1.0));
-        vec3 pass = exp(-vec3(2.0, 1.1, 0.9) * (Water.w * path));
+        vec3 pass = exp(-vec3(2.0, 1.1, 0.9) * (Water.w * z * length(vec3((at * 2.0 - 1.0) * View.xy, 1.0))));
         c = c * pass + Water.rgb * (1.0 - pass);
     }
-    if (Glow.w > 0.0) c += texture2D(Bloom, uv).rgb * Glow.w * flame;
-    c *= exposure;
+    c = (c + bloom) * exposure;
     if (rods > 0.0) {
         // Cubuk hucreler renk gormez: alisilan karanligin en los yerleri
         // hafifce solar ve maviye kayar (cok olursa gece gri gorunur). Aydinlik yerler rengini korur.
@@ -672,8 +779,78 @@ void main() {
         float dark = smoothstep(0.0, 0.06, dot(c, vec3(0.2126, 0.7152, 0.0722)));
         c = mix(c * 0.75, aces(c), dark);
     }
-    c = pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
+    return pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
+}
+
+void main() {
+    exposure = Shafts.w;
+    rods = 0.0;
+    if (Eye.x > 0.5) {
+        vec4 a = texture2D(Adapted, vec2(0.5));
+        exposure = exp2(a.r + a.g);
+        rods = a.b + a.a;
+        // ACES'siz egri daha aydinlik: gunduz ayni parlaklikta kalsin
+        if (Clip.w < 0.5) exposure /= 1.1;
+    }
+    // Karanliga alisan goz (yuksek pozlama) haleyi patlatmasin
+    flame = pow(max(exposure, 0.1), -0.6);
+    // Alevler bloom'a isaret olsun diye cok parlak cizilir: ekranda 2'ye iner
+    // (karanliga alisan gozde daha da az: rengi beyaza patlamasin)
+    crush = 2.0 * min(pow(flame, 0.6), 1.0);
+    low = Clip.z > 0.5;
+    lit = Eye.y + Eye.w > 0.5;
+    misty = Eye.z > 0.5;
+    vec2 first = floor(gl_FragCoord.xy) * SIDE;
+    vec2 middle = (first + SIDE * 0.5) * Full.zw;
+    // Isik gecislerinin dort komsusu. Gurultusu alinmis (SMOOTH) piksel, sag
+    // ust kosesinin degeridir. Blogun butun pikselleri ayni dordunu kullanir
+    base = floor(middle * Half.xy - 1.0);
+    gather = bounces = fogs = mat4(0.0);
+    if (low) {
+        vec2 p = (base + 0.5) * Half.zw;
+        vec2 q = (base + 1.5) * Half.zw;
+        gather = mat4(texture2D(Gather, p), texture2D(Gather, vec2(q.x, p.y)), texture2D(Gather, vec2(p.x, q.y)), texture2D(Gather, q));
+        if (lit) bounces = mat4(texture2D(Bounce, p), texture2D(Bounce, vec2(q.x, p.y)), texture2D(Bounce, vec2(p.x, q.y)), texture2D(Bounce, q));
+        if (misty) fogs = mat4(texture2D(FogMap, p), texture2D(FogMap, vec2(q.x, p.y)), texture2D(FogMap, vec2(p.x, q.y)), texture2D(FogMap, q));
+    }
+    // Bloom'un pikseli cikisinkiyle ayni ya da ondan buyuk
+    bloom = Glow.w > 0.0 ? texture2D(Bloom, middle).rgb * Glow.w * flame : vec3(0.0);
+    // Doku ve isik degerleri ekran (gama) uzayinda
+    vec3 c[COUNT];
+    float d[COUNT];
+    float z[COUNT];
+    vec3 dark = vec3(1e9);
+    vec3 bright = vec3(0.0);
+    vec3 mean = vec3(0.0);
+    float near = 1e9;
+    float far = 0.0;
+    for (int i = 0; i < COUNT; i++) {
+        vec2 at = (first + vec2(mod(float(i), 2.0), floor(float(i) * 0.5)) + 0.5) * Full.zw;
+        c[i] = max(scene_color(at), 0.0);
+        d[i] = low || Water.w > 0.0 ? scene_depth(at) : 1.0;
+        z[i] = d[i] < HAND_DEPTH ? 0.0 : min(Clip.x * Clip.y / (Clip.y - d[i] * (Clip.y - Clip.x)), 60000.0);
+        dark = min(dark, c[i]);
+        bright = max(bright, c[i]);
+        mean += c[i] / float(COUNT);
+        near = min(near, z[i]);
+        far = max(far, z[i]);
+    }
+    // Ayni yuzeydeki pikseller isigi bir kez hesaplar: egim ortalamada zaten sonup
+    // gider. Renkleri de ayniysa (bloklarin iri pikselleri) ton da bir kez
+    bool level = far - near < 0.25 * (0.05 + 0.03 * near);
+    vec3 spread = bright - dark;
+    if (low && level) around(middle, d[0], (near + far) * 0.5);
+    vec3 shown = vec3(0.0);
+    if (level && max(spread.r, max(spread.g, spread.b)) < 0.02) {
+        shown = tone(mean, middle, near);
+    } else {
+        for (int i = 0; i < COUNT; i++) {
+            vec2 at = (first + vec2(mod(float(i), 2.0), floor(float(i) * 0.5)) + 0.5) * Full.zw;
+            if (low && !level) around(at, d[i], z[i]);
+            shown += tone(c[i], at, z[i]) / float(COUNT);
+        }
+    }
     // 8 bite inerken gokyuzunde serit olusmasin
     float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-    gl_FragColor = vec4(c + (n - 0.5) / 255.0, 1.0);
+    gl_FragColor = vec4(shown + (n - 0.5) / 255.0, 1.0);
 }"#;

@@ -8,6 +8,7 @@ use crate::map::{map_region_of, ExploredMap, MAP_REGION};
 use crate::theme;
 use crate::world::{FastMap, FastSet};
 use crate::WATER;
+use crate::touch::mouse_wheel;
 use macroquad::prelude::*;
 
 /// Yakinlastirma siniri (piksel / blok)

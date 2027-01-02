@@ -4,6 +4,8 @@ use super::*;
 use crate::character::head_yaw_for;
 use crate::sight::{sight_id, Seen};
 
+use crate::render::timing::mark;
+
 /// Birinci sahis elin cizildigi sabit gorus acisi (el bu aciya gore tasarlandi)
 const HAND_FOV: f32 = 45.0;
 
@@ -224,6 +226,7 @@ impl App {
         if let Some(frame) = self.gfx.post_frame.take() {
             self.gfx.scene_target.present(&frame);
         }
+        mark("arayuz");
         if self.state == State::Intro {
             if let Some(intro) = &self.game.intro {
                 match intro.wake_time() {
@@ -308,10 +311,12 @@ impl App {
         let voxel_light = s.global_illumination || s.ssgi || s.contact_shadows || s.volumetric_fog;
         let map_used = s.shadows > 0 || s.volumetric || s.subsurface || voxel_light || s.ray_tracing;
         let needs_map = sun_ok && sky.strength > 0.0 && map_used;
+        mark("yukleme");
         // Yeni gelen mesh'ler GPU'ya bir kez yuklenir, sonra her karede sadece cizilir
         if locked.is_none() {
             g.world.upload_pending();
         }
+        mark("golge_temizlik");
         let map = needs_map.then(|| gfx.shadow_map.begin(s.shadows, sky.dir, seen_from, rel)).flatten();
         if !map_used {
             gfx.shadow_map.release();
@@ -327,7 +332,9 @@ impl App {
         let pose = own_pose(g, f.held);
         if let (Some(frame), Some(pass)) = (map, gfx.shadow_map.pass()) {
             draw_chunk_shadows(&g.world, &gfx.chunk_renderer, &gfx.textures.atlas, pass, &frame, rel);
+            mark("golge_varlik");
             draw_entity_shadows(g, gfx, &self.net, &pose, (frame, pass), seen_from, rel);
+            mark("kare_hazirlik");
         }
         let open = (sky::smooth_light(&g.world, camera_position).0 / 3.0).min(1.0);
         gfx.sky_open += (open - gfx.sky_open) * (1.0 - (-f.dt * 4.0).exp());
@@ -360,7 +367,9 @@ impl App {
                 Vec::new()
             },
         });
+        mark("gokyuzu");
         crate::render::set_hdr(gfx.scene_target.hdr());
+        crate::render::set_bright_view(render_camera.matrix(), rel);
         set_camera(&render_camera);
         // macroquad ile cizilenler (oyuncular, hayvanlar, esyalar, parcaciklar,
         // secim kutusu) mutlak konumla verilir; model matrisi koku cikarir
@@ -369,7 +378,6 @@ impl App {
         }
         gfx.scene_target.bind();
         clear_background(daytime::sky_color(g.world.time_of_day));
-        sky::draw_sky_bodies(camera_position, g.world.time_of_day, crate::clock::now() as f32, s.atmospheric_scattering);
         // Isik: gokyuzu isigi gun isigiyla (gece ay isigi kadar), mesale rengi
         let day = daytime::daylight(g.world.time_of_day);
         let warm = t.light_warm;
@@ -433,6 +441,7 @@ impl App {
         let chosen = locked.map_or(gfx.view_proj, |s| s.view_proj);
         let draw_started = Instant::now();
         gfx.probe.begin(self.settings.occlusion_culling && !g.world.fading(), locked.is_some(), camera_position, g.world.remeshed);
+        mark("secim");
         let (stats, late) = draw_chunks(
             &g.world,
             &gfx.chunk_renderer,
@@ -456,6 +465,10 @@ impl App {
             &shadow,
         );
         gfx.render_stats = stats;
+        mark("gokyuzu_cizim");
+        let (hour, scattering) = (g.world.time_of_day, self.settings.atmospheric_scattering);
+        crate::render::draw_sky(|| sky::draw_sky_bodies(camera_position, hour, crate::clock::now() as f32, scattering));
+        mark("varliklar");
         // Mesale ve kapilar (ince geometri: ayri cizilir)
         let now = get_time();
         gfx.sight.begin(now);
@@ -511,7 +524,8 @@ impl App {
         }
         g.falling.draw(&gfx.textures.blocks, tint, &seen);
         g.dropped.draw(&gfx.textures.blocks, seen_from, crate::clock::now() as f32, &tint, &seen);
-        sky::draw_clouds(camera_position, g.world.time_of_day, hours);
+        let target = (gfx.scene_target.pass(), gfx.scene_target.size());
+        sky::draw_clouds(&mut gfx.cloud_mesh, target, (render_camera.matrix(), rel, camera_position), g.world.time_of_day, hours);
         crate::character::clear_light_tint();
         g.particles.draw();
 
@@ -522,7 +536,8 @@ impl App {
 
         // Su en son: icinde kalan govde, esya ve bloklari orter; alttan
         // bakinca da gokyuzu ve bulutlar onun arkasinda kalir
-        let behind = if late.water.is_empty() && late.fading_water.is_empty() { None } else { gfx.scene_target.copy_depth() };
+        mark("su");
+        let behind = if late.water.is_empty() && late.fading_water.is_empty() { None } else { gfx.scene_target.copy_depth(late.water_area) };
         let water = crate::render::ChunkPass::Water { behind, near: camera.z_near, far: camera.z_far };
         for (items, layer) in [(&late.water, water), (&late.fading, crate::render::ChunkPass::Fading), (&late.fading_water, water)] {
             if items.is_empty() {
@@ -547,6 +562,7 @@ impl App {
             get_internal_gl().quad_gl.pop_model_matrix();
         }
 
+        mark("el");
         if view.draw_hand && !g.health.dead && pose.ledge.x <= 0.0 {
             draw_hand(g, gfx, f, rel);
         }

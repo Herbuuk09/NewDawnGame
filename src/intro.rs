@@ -336,7 +336,7 @@ fn material() -> Option<Material> {
         slot.borrow_mut()
             .get_or_insert_with(|| {
                 load_material(
-                    ShaderSource::Glsl { vertex: VERTEX, fragment: FRAGMENT },
+                    ShaderSource::Glsl { vertex: &crate::render::portable(VERTEX), fragment: &crate::render::portable(FRAGMENT) },
                     MaterialParams {
                         uniforms: vec![UniformDesc::new("Wipe", UniformType::Float4)],
                         pipeline_params: PipelineParams {

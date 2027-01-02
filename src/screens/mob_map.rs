@@ -8,6 +8,7 @@ use crate::mobs::{Life, MobKind, Mobs, MAP_RADIUS};
 use crate::theme;
 use crate::world::{map_surface, FastMap, Terrain};
 use crate::WATER;
+use crate::touch::mouse_wheel;
 use macroquad::prelude::*;
 use std::sync::mpsc::{channel, Receiver, Sender};
 

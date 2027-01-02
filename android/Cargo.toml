@@ -1,0 +1,16 @@
+# Oyunun Android kutuphanesi: src/main.rs'in aynisi, APK'ya girecek bicimde.
+# APK'yi `python tools/apk.py` cikarir.
+[package]
+name = "new_dawn_android"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "new_dawn_android"
+path = "../src/main.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+new_dawn = { path = ".." }
+macroquad = "0.4"

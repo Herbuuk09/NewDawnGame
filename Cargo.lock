@@ -872,6 +872,7 @@ dependencies = [
  "fontdue",
  "igd-next",
  "macroquad",
+ "ndk-context",
  "renet",
  "renet_netcode",
  "renetcode",
@@ -879,6 +880,14 @@ dependencies = [
  "serde",
  "serde_json",
  "winresource",
+]
+
+[[package]]
+name = "new_dawn_android"
+version = "0.1.0"
+dependencies = [
+ "macroquad",
+ "new_dawn",
 ]
 
 [[package]]

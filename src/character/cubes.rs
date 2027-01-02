@@ -95,6 +95,11 @@ impl CubeBatch {
         &mut self.parts[i]
     }
 
+    /// Biriken ucgenler (ekrandaki yerleri icin)
+    pub fn triangles(&self) -> impl Iterator<Item = [Vertex; 3]> + '_ {
+        self.parts.iter().flat_map(|p| p.2.chunks_exact(3).map(|i| [0, 1, 2].map(|k| p.1[i[k] as usize])))
+    }
+
     fn draw_part(p: &mut (Option<Texture2D>, Vec<Vertex>, Vec<u16>)) {
         if p.2.is_empty() {
             return;

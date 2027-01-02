@@ -24,7 +24,7 @@ const PER_FRAME: usize = 2;
 /// kokune gore, x ve z), zw cizim kokunun 128'e gore kalani.
 /// Seviye 0 / 1 / 2: hucre 1 / 2 / 4 blok. Hucre: floor(konum + 0.5).
 pub const VOXEL_GLSL: &str = r#"
-uniform sampler2D VoxColor; // rgb: blogun rengi, a: doluluk
+uniform sampler2D VoxColor; // rgb: blogun rengi (bos hucrede isigi), a: doluluk
 uniform sampler2D VoxLight; // r: gokyuzu, g: blok isigi
 uniform highp vec4 Vox;
 
@@ -50,6 +50,21 @@ highp vec2 vox_uv(vec3 cell, float level) {
     at += vec2(mod(l.y, row) * n + l.x, floor(l.y / row) * n + l.z);
     return (chunk * vec2(320.0, 128.0) + at + 0.5) / vec2(2560.0, 1024.0);
 }
+#if __VERSION__ >= 130
+// Ayni yer, tam sayilarla (islem sayisi ucte biri)
+vec4 vox_color(vec3 cell, float level) {
+    ivec3 c = ivec3(cell + vec3(Vox.z, 0.0, Vox.w));
+    c.xz &= 127;
+    int l = int(level);
+    int n = 4 - l;
+    int row = l == 0 ? 4 : 3;
+    ivec3 q = ivec3(c.x & 15, c.y, c.z & 15) >> l;
+    ivec2 at = ivec2(l == 0 ? 0 : 256, l == 2 ? 64 : 0) + ivec2(((q.y & ((1 << row) - 1)) << n) + q.x, ((q.y >> row) << n) + q.z);
+    return texelFetch(VoxColor, ivec2(c.x >> 4, c.z >> 4) * ivec2(320, 128) + at, 0);
+}
+#else
+vec4 vox_color(vec3 cell, float level) { return texture2D(VoxColor, vox_uv(cell, level)); }
+#endif
 "#;
 
 /// Bu karenin hacmi (shader'lara gider)
@@ -203,6 +218,7 @@ fn pack(world: &World, key: (i32, i32), chunk: Option<&Chunk>, colors: &[[u8; 3]
                 let i = idx(x as i32, y as i32, z as i32);
                 let Some((c, &b)) = chunk.and_then(|c| Some((c, c.blocks.get(i)?))) else {
                     light[o..o + 4].copy_from_slice(&open);
+                    color[o..o + 4].copy_from_slice(&[open[0], open[1], 0, 0]);
                     continue;
                 };
                 let lit = |x: i32, y: i32, z: i32| {
@@ -214,7 +230,10 @@ fn pack(world: &World, key: (i32, i32), chunk: Option<&Chunk>, colors: &[[u8; 3]
                 };
                 let (x, y, z) = (x as i32, y as i32, z as i32);
                 if !fills(b) {
-                    light[o..o + 4].copy_from_slice(&level(lit(x, y, z)));
+                    let l = level(lit(x, y, z));
+                    light[o..o + 4].copy_from_slice(&l);
+                    // Bos hucrenin rengi yoktur: yerinde isigi durur, shader tek dokuyu okur
+                    color[o..o + 4].copy_from_slice(&[l[0], l[1], 0, 0]);
                     continue;
                 }
                 let [r, g, bl] = colors.get(b as usize).copied().unwrap_or([128; 3]);

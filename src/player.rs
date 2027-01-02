@@ -18,6 +18,7 @@
 use super::character::wrap_angle;
 use super::ledge::Ledge;
 use super::settings::Settings;
+use super::touch::{is_key_down, is_key_pressed};
 use super::survival::{energy, fall_damage};
 use super::world::{branch_floor, cell_of, collides, collides_crawling, on_ladder, overhang, World};
 use super::WATER;

@@ -48,7 +48,10 @@ pub use net::open_host;
 pub use items::spawn_drop;
 use net::RemotePlayer;
 
+// Dokunmatik de ayni yoldan gelsin diye girdi buradan okunur (alt dosyalar da)
+use crate::touch::{is_key_down, is_key_pressed, is_mouse_button_down, is_mouse_button_pressed, mouse_wheel};
 use crate::*;
+use crate::render::timing::mark;
 
 /// Kamera gorunumu: F5 sirayla birinci sahis -> arkadan -> onden -> birinci sahis
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -475,6 +478,7 @@ pub struct Gfx {
     /// Kameranin altindaki yerin yumusatilmis yuksekligi (sis buraya oturur)
     pub fog_ground: f32,
     pub clouds: super::app::sky::CloudMap,
+    pub cloud_mesh: crate::render::Clouds,
     /// Cevredeki bloklarin rengi ve isigi: seken isik, sis, sudaki yansima
     pub voxels: crate::render::VoxelVolume,
     /// Akinti ve halka dokulari
@@ -612,6 +616,7 @@ impl App {
             probe: Default::default(),
             sight: Default::default(),
             chunk_renderer: ChunkRenderer::new(),
+            cloud_mesh: crate::render::Clouds::new(),
             scene_light: crate::render::SceneLight::default(),
             shadow_map: crate::render::ShadowMap::new(),
             post_frame: None,
@@ -713,6 +718,7 @@ impl App {
 
     /// Bir kare. `false` donerse oyun kapanir.
     pub async fn frame(&mut self) -> bool {
+        mark("kare_basi");
         let mut f = self.begin_frame().await;
         self.handle_text_and_chat(&mut f);
         self.toggle_mouse_free();
@@ -726,12 +732,15 @@ impl App {
         if frozen {
             self.fly_frozen(&mut f);
         } else {
+            mark("oyuncu");
             self.simulate_player(&mut f);
             self.autosave(&f);
             self.aim(&mut f);
             self.handle_inventory(&mut f);
+            mark("dunya");
             self.tick_world(&f);
             self.tick_mobs(&mut f);
+            mark("bloklar");
             self.interact_blocks(&mut f);
             self.tick_hunger(&mut f);
         }
@@ -750,8 +759,10 @@ impl App {
             self.tick_mods(&f);
             self.tick_items(&f);
             self.tick_water(&f);
+            mark("chunk_akisi");
             self.stream_chunks(&mut f);
         }
+        mark("cizim_hazirlik");
         self.draw_world(&mut f);
         if !self.draw_screens(&f).await {
             return false;
@@ -774,6 +785,7 @@ impl App {
 
     /// Kare sonu: ekran goruntusu, ayar kaydi, olcum
     fn end_frame(&mut self, f: &Frame) -> bool {
+        crate::touch::draw();
         // Yazi kutularinin sag tik menusu her seyin ustunde
         crate::ui::text_input::draw_overlay();
         crate::panel::publish(self.wants_cursor());
@@ -791,6 +803,7 @@ impl App {
         // Olcum: sure dolunca sonucu yaz ve cik
         let (mut open_map, mut open_mobs, mut freeze) = (false, false, false);
         if let Some(b) = self.bench.as_mut() {
+            crate::render::timing::finish(b.warm());
             b.add(bench::S_FRAME, f.started);
             let playing = self.game.in_game && self.state == State::Playing;
             open_mobs = playing && b.shot() == bench::BenchShot::Mobs && b.elapsed() >= 3.0 && !self.game.map_open;

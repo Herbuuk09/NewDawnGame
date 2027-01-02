@@ -8,6 +8,7 @@ use crate::render::{AA_MAX, AA_NAMES, MIPMAP_MAX, MIPMAP_NAMES, SHADOW_MAX, SHAD
 use crate::resource_packs::ResourcePack;
 use crate::settings::{binding_key, key_name, Settings, MAX_FOV, MAX_VOICE_VOLUME, MIN_FOV};
 use crate::theme;
+use crate::touch::mouse_wheel;
 use crate::ui::{button, centered_text, slider};
 use crate::{
     CHUNK_LOADING_NAMES, FPS_SLIDER_MAX, MAX_MOB_RADIUS, MAX_LOD_DISTANCE, MAX_VIEW_DISTANCE,

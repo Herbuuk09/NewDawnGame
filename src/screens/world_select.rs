@@ -9,6 +9,7 @@ use crate::ui::{
     centered_text, draw_world_logo_fallback, hit, panel, text_field, ui_button, TextInput, Tone, UI_ACCENT,
     UI_DANGER, UI_EDGE, UI_MUTED,
 };
+use crate::touch::mouse_wheel;
 use macroquad::prelude::*;
 use std::collections::HashMap;
 /// Kayitli dunyalar ve logolari (son ekran goruntuleri)

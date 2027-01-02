@@ -197,6 +197,8 @@ pub fn draw_first_person_hand(
     set_camera(&HandCamera {
         matrix: squash * view_proj,
     });
+    // Eldeki mesalenin parlakligi da bu kamerayla yerine oturur; koseleri koke gore
+    crate::render::set_bright_view(squash * view_proj, Vec3::ZERO);
     rebind();
 
     // Kamera cercevesi: x = ekranin sagi, y = yukari, z = bakis yonu

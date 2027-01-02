@@ -326,7 +326,7 @@ impl FallingTrees {
 fn cutout_material() -> Option<Material> {
     thread_local! {
         static MATERIAL: Option<Material> = load_material(
-            ShaderSource::Glsl { vertex: CUTOUT_VERTEX, fragment: CUTOUT_FRAGMENT },
+            ShaderSource::Glsl { vertex: &crate::render::portable(CUTOUT_VERTEX), fragment: &crate::render::portable(CUTOUT_FRAGMENT) },
             MaterialParams {
                 pipeline_params: PipelineParams { depth_test: Comparison::LessOrEqual, depth_write: true, ..Default::default() },
                 ..Default::default()

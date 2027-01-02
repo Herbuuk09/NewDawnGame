@@ -2,7 +2,7 @@
 //! (ince geometri chunk mesh'ine sigmaz), ekran kenari kararmasi (vinyet).
 use super::*;
 use crate::character::{block_cube_textures, clear_light_tint, set_light_tint, CubeBatch};
-use crate::render::{SceneLight, SkyLight};
+use crate::render::{CloudLook, Clouds, SceneLight, SkyLight, CLOUD_BASE, CLOUD_CELL, CLOUD_FROM, CLOUD_THICK};
 use crate::sight::{sight_id, Seen};
 use crate::world::light::{block_of, sky_of};
 use crate::world::{door_box, torch_flame, torch_matrix, TORCH_STICK};
@@ -122,55 +122,97 @@ fn sky_halo(batch: &mut CubeBatch, camera: Vec3, dir: Vec3, reach: f32, color: C
     const RINGS: usize = 9;
     let right = dir.cross(Vec3::Z).normalize_or_zero();
     let up = right.cross(dir).normalize_or_zero();
-    let point = |ring: usize, i: usize| {
-        let k = ring as f32 / RINGS as f32;
-        let (sin, cos) = (k * reach).sin_cos();
-        let (y, x) = (i as f32 / AROUND as f32 * TAU).sin_cos();
-        let at = camera + (dir * cos + (right * x + up * y) * sin) * SKY_DISTANCE;
-        macroquad::models::Vertex::new2(at, vec2(0.0, 0.0), Color { a: color.a * (1.0 - k).powi(3), ..color })
-    };
-    for ring in 0..RINGS {
-        for i in 0..AROUND {
-            let (a, b, c, d) = (point(ring, i), point(ring, i + 1), point(ring + 1, i + 1), point(ring + 1, i));
-            batch.tri(None, [a, b, c]);
-            batch.tri(None, [a, c, d]);
+    let turns: [(f32, f32); AROUND + 1] = std::array::from_fn(|i| (i as f32 / AROUND as f32 * TAU).sin_cos());
+    let points: Vec<_> = (0..=RINGS)
+        .flat_map(|ring| {
+            let k = ring as f32 / RINGS as f32;
+            let (sin, cos) = (k * reach).sin_cos();
+            let color = Color { a: color.a * (1.0 - k).powi(3), ..color };
+            turns.map(|(y, x)| {
+                let at = camera + (dir * cos + (right * x + up * y) * sin) * SKY_DISTANCE;
+                macroquad::models::Vertex::new2(at, Vec2::ZERO, color)
+            })
+        })
+        .collect();
+    grid(batch, &points, AROUND);
+}
+
+/// Gokyuzu kubbesinin kosesi sayisi: cepecevre ve alttan tepeye
+const AROUND: usize = 32;
+/// Ufukta sik, tepede seyrek (yuksekligin sinusu)
+const RINGS: [f32; 14] = [-1.0, -0.6, -0.25, -0.08, 0.0, 0.05, 0.1, 0.17, 0.26, 0.38, 0.52, 0.7, 0.88, 1.0];
+/// Kubbenin renkleri bu kadar saatte bir yenilenir (bir saniye)
+const DOME_STEP: f32 = 1.0 / 120.0;
+
+fn dome_direction(ring: usize, i: usize) -> Vec3 {
+    let y = RINGS[ring];
+    let flat = (1.0 - y * y).max(0.0).sqrt();
+    let a = i as f32 / AROUND as f32 * TAU;
+    vec3(a.cos() * flat, y, a.sin() * flat)
+}
+
+/// Kubbenin renkleri. Sacilma hesabi agir: sonraki saniyenin renkleri kareler
+/// arasinda azar azar hazirlanir, saniyede bir takilma olmaz.
+struct Dome {
+    directions: Vec<Vec3>,
+    hour: f32,
+    colors: Vec<Color>,
+    next_hour: f32,
+    next: Vec<Color>,
+}
+
+impl Dome {
+    const SIZE: usize = RINGS.len() * AROUND;
+
+    fn new() -> Self {
+        let directions = (0..RINGS.len() * (AROUND + 1)).map(|n| dome_direction(n / (AROUND + 1), n % (AROUND + 1))).collect();
+        Dome { directions, hour: f32::NAN, colors: Vec::new(), next_hour: 0.0, next: Vec::new() }
+    }
+
+    fn update(&mut self, hour: f32, scattering: bool) {
+        let direction = |n: usize| dome_direction(n / AROUND, n % AROUND);
+        if !scattering {
+            let sun = sun_direction(hour);
+            self.hour = f32::NAN;
+            self.colors = (0..Self::SIZE).map(|n| daytime::sky_color_at(hour, direction(n), sun)).collect();
+            return;
         }
+        let near = |a: f32| (a - hour).abs() < DOME_STEP;
+        if !near(self.hour) {
+            if self.next.len() == Self::SIZE && near(self.next_hour) {
+                std::mem::swap(&mut self.colors, &mut self.next);
+                self.hour = self.next_hour;
+            } else {
+                let sun = sun_direction(hour);
+                self.colors = (0..Self::SIZE).map(|n| daytime::sky_color_scattered(hour, direction(n), sun)).collect();
+                self.hour = hour;
+            }
+            self.next.clear();
+            self.next_hour = (self.hour + DOME_STEP) % daytime::HOURS_PER_DAY;
+        }
+        let (from, sun) = (self.next.len(), sun_direction(self.next_hour));
+        self.next.extend((from..(from + AROUND).min(Self::SIZE)).map(|n| daytime::sky_color_scattered(self.next_hour, direction(n), sun)));
     }
 }
 
 /// Gokyuzu kubbesi: her yonun kendi rengi (bkz. daytime::sky_color_at)
-fn draw_sky_dome(batch: &mut CubeBatch, camera: Vec3, hour: f32, sun: Vec3, scattering: bool) {
-    const AROUND: usize = 32;
-    // Ufukta sik, tepede seyrek (yuksekligin sinusu)
-    const RINGS: [f32; 14] = [-1.0, -0.6, -0.25, -0.08, 0.0, 0.05, 0.1, 0.17, 0.26, 0.38, 0.52, 0.7, 0.88, 1.0];
-    let direction = |ring: usize, i: usize| {
-        let y = RINGS[ring];
-        let flat = (1.0 - y * y).max(0.0).sqrt();
-        let a = i as f32 / AROUND as f32 * TAU;
-        vec3(a.cos() * flat, y, a.sin() * flat)
-    };
+fn draw_sky_dome(batch: &mut CubeBatch, camera: Vec3, hour: f32, scattering: bool) {
     thread_local! {
-        /// Sacilma hesabi agir: saat yarim oyun dakikasi ilerleyince yenilenir
-        static COLORS: std::cell::RefCell<(f32, Vec<Color>)> = const { std::cell::RefCell::new((f32::NAN, Vec::new())) };
+        static DOME: std::cell::RefCell<Dome> = std::cell::RefCell::new(Dome::new());
     }
-    let colors = COLORS.with_borrow_mut(|(at, colors)| {
-        if !scattering {
-            *at = f32::NAN;
-            return (0..RINGS.len() * AROUND).map(|n| daytime::sky_color_at(hour, direction(n / AROUND, n % AROUND), sun)).collect();
-        }
-        if (*at - hour).abs() < 1.0 / 120.0 {
-            return colors.clone();
-        }
-        *at = hour;
-        *colors = (0..RINGS.len() * AROUND).map(|n| daytime::sky_color_scattered(hour, direction(n / AROUND, n % AROUND), sun)).collect();
-        colors.clone()
+    let points: Vec<_> = DOME.with_borrow_mut(|d| {
+        d.update(hour, scattering);
+        let color = |n: usize| d.colors[n / (AROUND + 1) * AROUND + n % (AROUND + 1) % AROUND];
+        d.directions.iter().enumerate().map(|(n, dir)| macroquad::models::Vertex::new2(camera + *dir * SKY_DISTANCE, Vec2::ZERO, color(n))).collect()
     });
-    let point = |ring: usize, i: usize| {
-        macroquad::models::Vertex::new2(camera + direction(ring, i) * SKY_DISTANCE, vec2(0.0, 0.0), colors[ring * AROUND + i % AROUND])
-    };
-    for ring in 0..RINGS.len() - 1 {
-        for i in 0..AROUND {
-            let (a, b, c, d) = (point(ring, i), point(ring, i + 1), point(ring + 1, i + 1), point(ring + 1, i));
+    grid(batch, &points, AROUND);
+}
+
+/// Halka halka dizilmis koselerin arasini orer (halka basina `around` + 1 kose)
+fn grid(batch: &mut CubeBatch, points: &[macroquad::models::Vertex], around: usize) {
+    for (low, high) in points.chunks(around + 1).zip(points.chunks(around + 1).skip(1)) {
+        for i in 0..around {
+            let (a, b, c, d) = (low[i], low[i + 1], high[i + 1], high[i]);
             batch.tri(None, [a, b, c]);
             batch.tri(None, [a, c, d]);
         }
@@ -273,31 +315,12 @@ fn draw_stars(batch: &mut CubeBatch, camera: Vec3, hour: f32, time: f32) {
     }
 }
 
-/// Bulut hucresinin eni, kalinligi, tabaninin yuksekligi (blok)
-const CLOUD_CELL: f32 = 12.0;
-const CLOUD_THICK: f32 = 5.0;
-const CLOUD_BASE: f32 = 192.0;
-/// Bulutlar bu uzaklikta tamamen biter; ruzgarin hizi (blok / gercek sn)
-const CLOUD_REACH: f32 = 600.0;
+/// Ruzgarin hizi (blok / gercek sn)
 const CLOUD_WIND: f32 = 0.9;
-
-/// Hucre bu yogunluktan sonra buluttur
-const CLOUD_FROM: f32 = 0.57;
 
 /// Bulut deseninin (x, z) hucresi dolu mu
 fn cloudy(x: i32, z: i32) -> bool {
     cloud_density(x, z) > CLOUD_FROM
-}
-
-/// Bulut hucresinin boyu (0 yok, 1 tam). Bulutlar uzakta saydamlasarak degil
-/// kenarlarindan kuculerek biter: saydam yuz derinlige yazildigi icin
-/// arkasindaki suyu ve pusu keser, orada koyu bir leke birakirdi.
-fn cloud_size(density: f32, distance: f32) -> f32 {
-    let far = ((distance / CLOUD_REACH - 0.6) / 0.4).clamp(0.0, 1.0);
-    if far == 0.0 {
-        return (density > CLOUD_FROM) as u8 as f32;
-    }
-    ((density - CLOUD_FROM - 0.45 * far) / 0.06 + 1.0 - far).clamp(0.0, 1.0) * (density > CLOUD_FROM) as u8 as f32
 }
 
 /// Bulut deseninin yogunlugu (0..1)
@@ -390,85 +413,29 @@ impl CloudMap {
     }
 }
 
-/// Bloklu bulutlar: ruzgarla yavasca kayar, uzakta kuculup biter. Arazinin ve
-/// oyuncularin ardindan cizilir (derinlige gore daglarin arkasinda kalir).
-/// `hours`: dunyanin basindan beri gecen oyun saati.
-pub fn draw_clouds(camera: Vec3, hour: f32, hours: f64) {
-    clear_light_tint();
-    let (shift, slide) = cloud_drift(hours);
-    let sun = sun_direction(hour);
-    let day = daytime::daylight(hour);
-    let dusk = 1.0 - (sun.y.abs() / 0.4).clamp(0.0, 1.0);
-    let base = vec3(0.075, 0.10, 0.165).lerp(vec3(1.0, 1.0, 1.0), day);
-    let (low, high) = (CLOUD_BASE, CLOUD_BASE + CLOUD_THICK);
-    let vertex = |p: Vec3, shade: f32| {
-        let to = vec2(p.x - camera.x, p.z - camera.z);
-        // Aksam Gunes'e bakan taraf turuncu, karsisi mor
-        let side = to.normalize_or_zero().dot(vec2(sun.x, sun.z).normalize_or_zero()) * 0.5 + 0.5;
-        let c = base.lerp(vec3(0.42, 0.36, 0.52).lerp(vec3(1.0, 0.62, 0.40), side), dusk * 0.75) * shade;
-        // Gunes bulutun arkasindan ancak belli belirsiz secilir
-        macroquad::models::Vertex::new2(p, vec2(0.0, 0.0), Color::new(c.x, c.y, c.z, 0.965))
+/// Bulutlarin yeri ve rengi: ruzgarla yavasca kayar. `hours`: dunyanin
+/// basindan beri gecen oyun saati.
+pub fn draw_clouds(clouds: &mut Clouds, target: (Option<miniquad::RenderPass>, (u32, u32)), view: (Mat4, Vec3, Vec3), hour: f32, hours: f64) {
+    let (camera, sun, (shift, slide)) = (view.2, sun_direction(hour), cloud_drift(hours));
+    let (x, z) = (((camera.x - slide) / CLOUD_CELL).floor() as i32, (camera.z / CLOUD_CELL).floor() as i32);
+    let look = CloudLook {
+        cell: (x - shift, z),
+        corner: vec2(x as f32 * CLOUD_CELL + slide, z as f32 * CLOUD_CELL),
+        color: vec3(0.075, 0.10, 0.165).lerp(Vec3::ONE, daytime::daylight(hour)),
+        dusk: (1.0 - (sun.y.abs() / 0.4).clamp(0.0, 1.0)) * 0.75,
+        side: vec2(sun.x, sun.z).normalize_or_zero(),
     };
-    let reach = (CLOUD_REACH / CLOUD_CELL).ceil() as i32;
-    let (cx, cz) = (((camera.x - slide) / CLOUD_CELL).floor() as i32, (camera.z / CLOUD_CELL).floor() as i32);
-    let size_at = |x: i32, z: i32| {
-        let middle = vec2((x as f32 + 0.5) * CLOUD_CELL + slide - camera.x, (z as f32 + 0.5) * CLOUD_CELL - camera.z);
-        cloud_size(cloud_density(x - shift, z), middle.length())
-    };
-    let mut cells: Vec<(i32, i32, f32)> = (-reach..=reach)
-        .flat_map(|dz| (-reach..=reach).map(move |dx| (dx, dz)))
-        .filter(|&(dx, dz)| dx * dx + dz * dz <= reach * reach)
-        .map(|(dx, dz)| (dx, dz, size_at(cx + dx, cz + dz)))
-        .filter(|c| c.2 > 0.0)
-        .collect();
-    // Yakindan uzaga: saydam yuzler ust uste binmesin
-    cells.sort_by_key(|&(dx, dz, _)| dx * dx + dz * dz);
-    let mut batch = CubeBatch::new();
-    for (dx, dz, size) in cells {
-        let (x, z) = (cx + dx, cz + dz);
-        let gap = CLOUD_CELL * (1.0 - size) * 0.5;
-        let (x0, z0) = (x as f32 * CLOUD_CELL + slide + gap, z as f32 * CLOUD_CELL + gap);
-        let (x1, z1) = (x0 + CLOUD_CELL * size, z0 + CLOUD_CELL * size);
-        let thin = CLOUD_THICK * (1.0 - size) * 0.5;
-        let (low, high) = (low + thin, high - thin);
-        let mut quad = |p: [Vec3; 4], shade: f32| {
-            let v = p.map(|p| vertex(p, shade));
-            batch.tri(None, [v[0], v[1], v[2]]);
-            batch.tri(None, [v[0], v[2], v[3]]);
-        };
-        // Yalnizca kameraya bakan dis yuzler
-        if camera.y > high {
-            quad([vec3(x0, high, z0), vec3(x1, high, z0), vec3(x1, high, z1), vec3(x0, high, z1)], 1.0);
-        } else if camera.y < low {
-            quad([vec3(x0, low, z0), vec3(x1, low, z0), vec3(x1, low, z1), vec3(x0, low, z1)], 0.84);
-        }
-        let open = |ox: i32, oz: i32| size < 1.0 || size_at(x + ox, z + oz) < 1.0;
-        for (px, seen) in [(x0, camera.x < x0 && open(-1, 0)), (x1, camera.x > x1 && open(1, 0))] {
-            if seen {
-                quad([vec3(px, low, z0), vec3(px, low, z1), vec3(px, high, z1), vec3(px, high, z0)], 0.93);
-            }
-        }
-        for (pz, seen) in [(z0, camera.z < z0 && open(0, -1)), (z1, camera.z > z1 && open(0, 1))] {
-            if seen {
-                quad([vec3(x0, low, pz), vec3(x1, low, pz), vec3(x1, high, pz), vec3(x0, high, pz)], 0.89);
-            }
-        }
-    }
-    batch.flush();
+    clouds.draw(target, view, &look, cloud_density);
 }
 
-/// Gokyuzu, Gunes ve Ay (arazinin arkasinda kalir: derinlige yazilmadan once cizilir)
+/// Gokyuzu, Gunes ve Ay (`render::draw_sky` icinde cagrilir)
 pub fn draw_sky_bodies(camera: Vec3, hour: f32, time: f32, scattering: bool) {
     clear_light_tint();
     let sun = sun_direction(hour);
-    unsafe {
-        get_internal_gl().quad_gl.depth_test(false);
-    }
     let mut batch = CubeBatch::new();
-    draw_sky_dome(&mut batch, camera, hour, sun, scattering);
-    batch.flush();
+    draw_sky_dome(&mut batch, camera, hour, scattering);
+    flush_sky(&mut batch, SkyLayer::Dome);
     draw_stars(&mut batch, camera, hour, time);
-    batch.flush();
     if sun.y > -0.2 {
         let low = 1.0 - (sun.y / 0.4).clamp(0.0, 1.0);
         let rise = ((sun.y + 0.2) / 0.2).clamp(0.0, 1.0);
@@ -476,19 +443,20 @@ pub fn draw_sky_bodies(camera: Vec3, hour: f32, time: f32, scattering: bool) {
         // kizil bir isik gibi parlayip sonmesin
         let disc = ((sun.y + 0.10) / 0.08).clamp(0.0, 1.0);
         sky_halo(&mut batch, camera, sun, 0.55, Color::new(1.0, 0.95 - 0.27 * low, 0.80 - 0.42 * low, 0.55 * rise));
-        batch.flush();
+        flush_sky(&mut batch, SkyLayer::Soft);
         // Gunes gozu alir: HDR'da bembeyaz parlar, cevresine tasar; ufukta
         // yumusar ve turuncuya doner
         let k = (1.0 - 0.45 * low) * disc;
         let glow = |a: f32| Color::new(1.0, 0.93 - 0.30 * low, 0.78 - 0.50 * low, a * k);
         sky_halo(&mut batch, camera, sun, 0.50, glow(0.26));
+        flush_sky(&mut batch, SkyLayer::Halo);
         sky_halo(&mut batch, camera, sun, 0.20, glow(0.85));
         sky_disc(&mut batch, camera, sun, SUN_SIZE, |v, _, _| match v {
             1 => Color::new(1.0, 0.81 - 0.20 * low, 0.28 - 0.10 * low, k),
             2 => Color::new(1.0, 1.0 - 0.22 * low, 0.64 - 0.30 * low, k),
             _ => Color::new(1.0, 1.0 - 0.12 * low, 0.88 - 0.40 * low, k),
         });
-        crate::render::flush_glare(&mut batch);
+        flush_sky(&mut batch, SkyLayer::Glare);
     }
     let moon = -sun;
     if moon.y > -0.2 {
@@ -505,10 +473,7 @@ pub fn draw_sky_bodies(camera: Vec3, hour: f32, time: f32, scattering: bool) {
             _ => tone(240.0, 244.0, 252.0),
         });
     }
-    batch.flush();
-    unsafe {
-        get_internal_gl().quad_gl.depth_test(true);
-    }
+    flush_sky(&mut batch, SkyLayer::Soft);
 }
 
 /// `p`deki isik (gokyuzu, blok; 0..15): cevredeki sekiz hucrenin yumusak
