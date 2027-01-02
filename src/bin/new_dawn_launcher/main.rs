@@ -37,7 +37,7 @@ use ui::{Layout, Ui};
 
 /// Launcher'in kendi surumu (oyun surumunden ayri). Launcher degisince
 /// yukseltilir; Release'e NewDawnLauncher-v<surum>.exe olarak yuklenir.
-const LAUNCHER_VERSION: &str = "0.5.1";
+const LAUNCHER_VERSION: &str = "0.5.2";
 
 const MIN_RAM_MB: u32 = 512;
 const RAM_STEP_MB: u32 = 256;

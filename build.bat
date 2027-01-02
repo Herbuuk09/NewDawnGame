@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 rem Derleme ciktilari oyun klasorunu sisirmesin: disarida tutulur
-rem (.cargo\config.toml ile ayni yer). O klasoru silmek guvenlidir.
+rem (.cargo\yerel.toml ile ayni yer). O klasoru silmek guvenlidir.
 set "CARGO_TARGET_DIR=%LOCALAPPDATA%\NewDawnBuild\target"
 set "OUT=%CARGO_TARGET_DIR%\release"
 

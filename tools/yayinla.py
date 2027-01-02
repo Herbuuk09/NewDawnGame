@@ -39,6 +39,20 @@ def cikti(*komut):
     return calistir(*komut, capture_output=True, text=True, encoding="utf-8").stdout.strip()
 
 
+def derle(*bins):
+    """Yayin exe'leri. Derleyici kutuphanelerin tam yolunu exe'ye yazar: kullanici klasorunun adi yerine ~ gecer"""
+    ortam = {**os.environ, "CARGO_ENCODED_RUSTFLAGS": f"--remap-path-prefix={Path.home()}=~"}
+    calistir("cargo", "build", "--release", *(a for b in bins for a in ("--bin", b)), env=ortam)
+
+
+def kisisel_ad_ara(d):
+    ad = Path.home().name
+    for n in dosyalar():
+        icerik = (d / n).read_bytes()
+        if any(ad.encode(k) in icerik for k in ("utf-8", "utf-16-le")):
+            sys.exit(f"{n} icinde kullanici klasorunun adi geciyor")
+
+
 def surum():
     return re.search(r'^version = "(.+?)"', (KOK / "Cargo.toml").read_text("utf-8"), re.M)[1]
 
@@ -115,12 +129,12 @@ def hazirla(d=None):
     if d.exists():
         sys.exit(f"{d} zaten var: surum numarasi yukseltilmemis olabilir")
     notlar(v)
-    bins = [a for b in ("new_dawn", "new_dawn_launcher", "new_dawn_setup") for a in ("--bin", b)]
     with ThreadPoolExecutor() as havuz:
-        isler = [havuz.submit(calistir, "cargo", "build", "--release", *bins), havuz.submit(calistir, "cargo", "test", "--lib", "--bins")]
+        isler = [havuz.submit(derle, "new_dawn", "new_dawn_launcher", "new_dawn_setup"), havuz.submit(calistir, "cargo", "test", "--lib", "--bins")]
         for i in isler:
             i.result()
     paketle(v, d)
+    kisisel_ad_ara(d)
     kurulumu_dene(v, d)
     print(f"\n{v} hazir: {d}\n\n{notlar(v)}")
 

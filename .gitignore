@@ -8,6 +8,7 @@
 /istemci_oyunculari/
 /ayarlar.txt
 /launcher.txt
+/.cargo/yerel.toml
 
 # Oyun surumleri ve exe'ler GitHub Releases'ta dagitilir; launcher oradan indirir
 /versions/

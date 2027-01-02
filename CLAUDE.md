@@ -25,7 +25,7 @@ python tools/yayinla.py hazirla                 # sürüm: derler, dener, paketl
 python tools/yayinla.py gonder "özet"           # YAYINLAR: yalnızca kullanıcı söyleyince
 ```
 
-Derleme çıktıları `%LOCALAPPDATA%\NewDawnBuild\target` içindedir.
+Derleme çıktıları `%LOCALAPPDATA%\NewDawnBuild\target` içindedir (`.cargo/yerel.toml`; bilgisayara özeldir, depoya girmez).
 Görüntü ölçümü: `new_dawn.exe --gamedir <deneme klasörü> --bench 6 --bench-shot back --bench-hour 9 --bench-out o.txt`
 (ekran görüntüsünü `o.png` olarak yazar; sahneler `src/bench.rs`). fps ölçerken tek oyun açık olmalı.
 
