@@ -82,6 +82,9 @@ pub struct SceneTarget {
     behind: Option<Behind>,
     /// Son islem (AO, volumetrik isik, ton esleme); ilk kullanimda kurulur
     post: Option<PostFx>,
+    /// Baska ornek sayilari icin derlenmis olanlar: kenar yumusatma
+    /// degistikce yeniden derlenmesin (programlar silinemez, birikirdi)
+    spare_posts: Vec<(i32, PostFx)>,
     post_failed: bool,
     /// `post`un okudugu ornek sayisi (1: tek ornekli doku)
     post_samples: i32,
@@ -124,6 +127,7 @@ impl SceneTarget {
             depth: None,
             behind: None,
             post: None,
+            spare_posts: Vec::new(),
             post_failed: false,
             post_samples: 1,
             no_direct: false,
@@ -191,6 +195,11 @@ impl SceneTarget {
         if samples > 1 && self.create_msaa(width, height, samples) {
             return;
         }
+        if self.hdr && self.post_samples > 1 {
+            // Cok ornekli hedef kurulamadi: son islem tek ornekli dokudan okur
+            self.no_direct = true;
+            self.load_post(1);
+        }
         self.create_plain(width, height);
     }
 
@@ -232,6 +241,13 @@ impl SceneTarget {
         Some(depth)
     }
 
+    fn build_post(&mut self, samples: i32) -> Option<PostFx> {
+        match self.spare_posts.iter().position(|s| s.0 == samples) {
+            Some(i) => Some(self.spare_posts.swap_remove(i).1),
+            None => PostFx::new(samples),
+        }
+    }
+
     /// Son islemi sahnenin ornek sayisina gore kurar
     fn load_post(&mut self, samples: i32) {
         let wanted = if self.no_direct || !multisample_textures() { 1 } else { samples };
@@ -240,13 +256,14 @@ impl SceneTarget {
         }
         if let Some(mut old) = self.post.take() {
             old.release();
+            self.spare_posts.push((self.post_samples, old));
         }
         self.post_samples = wanted;
-        self.post = PostFx::new(wanted);
+        self.post = self.build_post(wanted);
         if self.post.is_none() && wanted > 1 {
             self.no_direct = true;
             self.post_samples = 1;
-            self.post = PostFx::new(1);
+            self.post = self.build_post(1);
         }
         self.post_failed = self.post.is_none();
     }

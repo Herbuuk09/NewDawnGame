@@ -1,7 +1,7 @@
 //! 3B dunya sahnesinin cizimi: gorunen chunk'larin secilmesi (culling),
 //! siralanmasi ve GPU'da cizilmesi.
 use super::render::{BlockAtlas, ChunkPass, ChunkRenderer, DrawItem, Frustum, GpuMesh, Probe, ShadowFrame, FAR_EVERY, NEAR_EVERY};
-use super::world::{fade_value, chunk_face_hidden, region_span, ColumnCache, Hidden, HorizonMap, World, REGION_TILES, SPRIG_DIR};
+use super::world::{chunk_d2, chunk_face_hidden, fade_value, region_span, ColumnCache, Hidden, HorizonMap, World, REGION_TILES, SPRIG_DIR};
 use macroquad::miniquad;
 use macroquad::prelude::*;
 use std::sync::mpsc::{channel, Receiver};
@@ -201,9 +201,7 @@ pub fn draw_chunks<'a>(
         }
         // Ucuz testler once (uzaklik, frustum, occlusion); bolge aramalari
         // (iki HashMap aramasi) sadece onlardan gecen chunk'lar icin
-        let dx = cx - center.0;
-        let dz = cz - center.1;
-        if dx * dx + dz * dz > radius_sq {
+        if chunk_d2(cx - center.0, cz - center.1) > radius_sq {
             continue;
         }
         let min = vec3(cx as f32 * 16.0 - 3.0, -1.0, cz as f32 * 16.0 - 3.0);

@@ -1,7 +1,7 @@
 //! Oyun ile launcher'in ORTAK gorunumu: gun batimi arka plani, piksel logo,
 //! turuncu / kirmizi kalin cerceveli dugmeler ve paneller.
-//! Hem `src/main.rs` hem `src/bin/new_dawn_launcher.rs` bu dosyayi kullanir,
-//! boylece iki taraf hep ayni gorunur.
+//! Oyun, `src/bin/new_dawn_launcher/` ve kurulum bu dosyayi kullanir,
+//! boylece hepsi ayni gorunur.
 #![allow(dead_code)]
 use macroquad::prelude::*;
 
@@ -482,7 +482,7 @@ pub fn draw_backdrop(time: f32) {
 /// Ufuk cizgisinin ekrandaki yeri (yukseklige oran)
 const HORIZON: f32 = 0.80;
 
-/// Ana menude ufuktan dogan buyuk logo gunesi: taban ortasi ve yuksekligi
+/// Ana menude mizragi ufka degen buyuk logo: ucunun yeri ve yuksekligi
 #[derive(Clone, Copy)]
 pub struct MenuSun {
     pub base: Vec2,
@@ -497,7 +497,7 @@ pub fn menu_scale() -> f32 {
 pub fn menu_sun() -> MenuSun {
     MenuSun {
         base: vec2(screen_width() * 0.70, screen_height() * HORIZON),
-        height: 470.0 * menu_scale(),
+        height: 620.0 * menu_scale(),
     }
 }
 
@@ -506,9 +506,9 @@ pub fn draw_menu_backdrop(time: f32) {
     draw_backdrop_scene(time, Some(menu_sun()));
 }
 
-/// Logo gunesini tabani ufukta olacak sekilde cizer
+/// Logoyu mizraginin ucu ufukta olacak sekilde cizer
 fn draw_menu_sun(sun: &MenuSun) {
-    draw_logo_image(sun.base.x, sun.base.y - sun.height * 0.985, sun.height);
+    draw_logo_image(sun.base.x, sun.base.y - sun.height, sun.height);
 }
 
 fn draw_backdrop_scene(time: f32, menu: Option<MenuSun>) {
@@ -561,9 +561,9 @@ fn draw_backdrop_scene(time: f32, menu: Option<MenuSun>) {
 
     // Gunes: ufukta yari batmis kare
     let sun_x = menu.map_or(w * 0.5, |s| s.base.x);
-    // Tepe ve agaclarin acik birakacagi yari genislik (sadece menu gunesinde)
-    let clear = menu.map_or(0.0, |s| s.height * 0.70);
-    let (rings, ring_step) = menu.map_or((7, 26.0), |s| (10, s.height * 0.11));
+    // Tepe ve agaclarin acik birakacagi yari genislik: logonun altinda karakter durur
+    let clear = menu.map_or(0.0, |s| s.height * 0.36);
+    let (rings, ring_step) = menu.map_or((7, 26.0), |s| (10, s.height * 0.085));
     for r in (1..rings).rev() {
         let rr = 40.0 + r as f32 * ring_step;
         draw_rectangle(
@@ -593,7 +593,7 @@ fn draw_backdrop_scene(time: f32, menu: Option<MenuSun>) {
         draw_rectangle(x, y + ch - 6.0, cw, 6.0, cloud_top);
     }
 
-    // Logo gunesi bulutlarin onunde: isinlari kapanmasin
+    // Logo bulutlarin onunde: isinlari kapanmasin
     if let Some(sun) = &menu {
         draw_menu_sun(sun);
     }

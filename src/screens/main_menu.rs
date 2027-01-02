@@ -33,7 +33,7 @@ impl MainMenu {
         self.about_open = false;
     }
 
-    /// Dugmeler solda alt alta; sagda, ufuktan dogan logo gunesinin onunde
+    /// Dugmeler solda alt alta; sagda, logonun gunesinin onunde
     /// oyuncunun 3B karakteri (gunesi `theme::draw_menu_backdrop` cizer).
     pub fn draw(
         &mut self,

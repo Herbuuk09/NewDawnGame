@@ -53,7 +53,7 @@ def notlar(v):
 
 
 def launcher_adi():
-    kod = (KOK / "src/bin/new_dawn_launcher.rs").read_text("utf-8")
+    kod = (KOK / "src/bin/new_dawn_launcher/main.rs").read_text("utf-8")
     return f"NewDawnLauncher-v{re.search(r'LAUNCHER_VERSION: &str = .(.+?).;', kod)[1]}.exe"
 
 

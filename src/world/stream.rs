@@ -437,8 +437,7 @@ impl ChunkWorker {
         let radius_sq = radius * radius;
         let chunks_cover = |world: &World, rk: RegionKey| {
             region_chunks(rk).all(|(cx, cz)| {
-                let (dx, dz) = (cx - pcx, cz - pcz);
-                dx * dx + dz * dz > radius_sq || world.chunks.get(&(cx, cz)).is_some_and(|c| c.has_mesh())
+                chunk_d2(cx - pcx, cz - pcz) > radius_sq || world.chunks.get(&(cx, cz)).is_some_and(|c| c.has_mesh())
             })
         };
         let mut gone: Vec<RegionKey> = Vec::new();
@@ -493,9 +492,7 @@ impl ChunkWorker {
             ..
         } = world;
         chunks.retain(|&(cx, cz), c| {
-            let dx = cx - pcx;
-            let dz = cz - pcz;
-            let d2 = dx * dx + dz * dz;
+            let d2 = chunk_d2(cx - pcx, cz - pcz);
             // Yerini hazir bir uzak bolge mesh'i (kucuk ya da buyuk) aldi
             let ready = |rk: RegionKey| regions.get(&rk).is_some_and(|r| r.active && r.is_built() && fade.done(r.ready));
             let in_region = ready(region_of(cx, cz)) || ready(big_region_of(cx, cz));

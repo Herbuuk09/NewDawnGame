@@ -188,6 +188,8 @@ impl App {
         gfx.selected_pack_idx = pack_index(&gfx.packs, &self.settings.selected_pack);
         if let Some(pack) = gfx.packs.get(gfx.selected_pack_idx) {
             gfx.textures = load_pack_textures(pack).await;
+            // Delikli bloklar mesh'te isaretlidir
+            self.game.world.remesh_all();
         }
     }
 
@@ -285,7 +287,7 @@ impl App {
             }
             None => (None, String::new()),
         };
-        let Some(p) = dest else {
+        let Some(p) = dest.filter(|p| crate::protocol::valid_position(*p)) else {
             self.chat.push("[Sistem] Kullanım: /tp <x> <y> <z>  ya da  /tp <oyuncu>  (~ bulunduğun yere göre)");
             return;
         };

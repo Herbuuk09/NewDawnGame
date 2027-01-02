@@ -5,6 +5,23 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.34.0 ===
+
+Yeni
+- Yeni launcher: solda Hesaplar ve Ayarlar, ortada sirayla kayarak degisen gorseller, altinda Oyna. Surum, Oyna'nin yanindaki yuvarlak dugmeden secilir.
+- Launcher'da hesaplar: Kaydol ile yeni ad eklenir, listeden secilerek giris yapilir. Hesaplar bu bilgisayarda durur, parola istemez.
+- Yeni logo: oyunda, launcher'da, kurulumda ve simgelerde.
+
+Performans
+- En agir goruntu ayarlarinda FPS ikiye yaklasti. Olcum: dahili Radeon 740M 10 -> 18, RTX 5050 59 -> 103.
+- Arazi tek seferde cizilir, bulutlar ekran kartinda hesaplanir, isik efektleri daha az is yapar. Goruntu ayni kalir.
+
+Duzeltme
+- Cok uzaga isinlaninca oyunun kapanmasi ve o dunyanin bir daha acilamamasi.
+- Arazi basamaginin yan yuzu bakilan yere gore kaybolmaz.
+- Isik huzmesi yalnizca bir seyin golgesindeyken cikar.
+- Cok oyunculuda: katilan oyuncu dunyanin kendi noktasinda dogar, host'tan uzakta yerde duran esya kaybolmaz, yapilar gelene dek yukleme ekrani kalir.
+
 === Pre-Alpha v0.33.0 ===
 
 Yeni

@@ -161,12 +161,19 @@ pub fn region_contains(rk: RegionKey, cx: i32, cz: i32) -> bool {
     cx.div_euclid(span) == rk.0 && cz.div_euclid(span) == rk.1
 }
 
+/// Chunk biriminde yatay uzaklik^2. Dunyanin bir ucundan otekine isinlaninca
+/// kare i32'ye sigmaz; tasinca uzaktaki yer yakin sanilip hic bosaltilmazdi.
+pub fn chunk_d2(dx: i32, dz: i32) -> i32 {
+    let d = i64::from(dx).pow(2) + i64::from(dz).pow(2);
+    d.min(i64::from(i32::MAX)) as i32
+}
+
 /// Bolgenin oyuncuya en yakin chunk'inin uzakligi^2 (chunk biriminde)
 pub fn region_near_d2(rk: RegionKey, pcx: i32, pcz: i32) -> i32 {
     let span = region_span(rk);
     let nx = pcx.clamp(rk.0 * span, rk.0 * span + span - 1);
     let nz = pcz.clamp(rk.1 * span, rk.1 * span + span - 1);
-    (nx - pcx) * (nx - pcx) + (nz - pcz) * (nz - pcz)
+    chunk_d2(nx - pcx, nz - pcz)
 }
 
 /// Bolgenin chunk'lari

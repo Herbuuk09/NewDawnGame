@@ -313,9 +313,12 @@ impl HorizonMap {
     /// Su an cizilebilen chunk ve bolgeler
     pub fn new(world: &World, pcx: i32, pcz: i32, radius: i32, columns: &mut ColumnCache) -> HorizonMap {
         columns.refresh(world, (pcx, pcz));
-        let near = |&(cx, cz): &(i32, i32)| (cx - pcx).pow(2) + (cz - pcz).pow(2) <= radius * radius;
+        let near = |&(cx, cz): &(i32, i32)| chunk_d2(cx - pcx, cz - pcz) <= radius * radius;
+        // Isinlanmadan hemen sonra eski yerin bolgeleri daha silinmemis olabilir:
+        // ikisini birden iceren izgara bellege sigmaz
+        let in_reach = |rk: RegionKey| region_near_d2(rk, pcx, pcz) <= (radius + region_span(rk)).pow(2);
         let chunks: Vec<_> = world.chunks.iter().filter(|(k, c)| c.has_mesh() && near(k) && !world.region_covers(k.0, k.1)).map(|(k, _)| *k).collect();
-        let regions: Vec<_> = world.regions.iter().filter(|(k, r)| r.mesh.is_some() && r.tiles.len() == REGION_TILES * REGION_TILES && !world.region_replaced(**k)).map(|(k, _)| *k).collect();
+        let regions: Vec<_> = world.regions.iter().filter(|(k, r)| in_reach(**k) && r.mesh.is_some() && r.tiles.len() == REGION_TILES * REGION_TILES && !world.region_replaced(**k)).map(|(k, _)| *k).collect();
         let grids = [0u8, 1].map(|level| {
             let n = REGION_TILES as i32;
             let corners = regions.iter().filter(|r| r.2 == level).map(|r| (region_corner(*r), n));
@@ -570,6 +573,23 @@ mod tests {
             }
         }
         assert!(coarse > 0 && fine > coarse, "isinlar daha cok yer gizlemeli: {coarse} -> {fine}");
+    }
+
+    /// 29 milyonuncu bloga isinlaninca eski yerin arazisi daha silinmemis olur
+    #[test]
+    fn terrain_left_behind_by_a_teleport_is_skipped() {
+        let mut world = World::new(1);
+        let far = 29_000_000 / 16;
+        for (cx, cz) in [(0, 0), (far, far), (far + 1, far)] {
+            let mut c = Chunk::new_far();
+            (c.max_y, c.min_solid, c.mesh_lod) = (20, 20, 1);
+            world.chunks.insert((cx, cz), c);
+        }
+        let map = HorizonMap::new(&world, far, far, 12, &mut Default::default());
+        assert_eq!((map.chunks.len(), map.grids[0].size), (2, (2, 1)));
+        for rk in [region_of(0, 0), big_region_of(-40, 7)] {
+            assert_eq!(region_near_d2(rk, far, far), i32::MAX);
+        }
     }
 
     #[test]
