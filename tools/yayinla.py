@@ -58,7 +58,7 @@ def launcher_adi():
 
 
 def dosyalar():
-    return ["NewDawn.exe", "NewDawn.zip", "models.zip", "NewDawnKurulum.exe", "NewDawnLauncher.exe", launcher_adi()]
+    return ["NewDawn.exe", "NewDawn.zip", "modeller.zip", "NewDawnKurulum.exe", "NewDawnLauncher.exe", launcher_adi()]
 
 
 def ziple(hedef, klasor):
@@ -85,7 +85,7 @@ def paketle(v, d):
     for m in MODELLER:
         shutil.copy(KOK / f"assets/models/{m}.bbmodel", p / "assets/models")
     ziple(d / "NewDawn.zip", d / "pkg")
-    ziple(d / "models.zip", p / "assets/models")
+    ziple(d / "modeller.zip", p / "assets/models")
     shutil.copytree(p, d / "kurulum")
     oyun = d / "kurulum/versions" / v
     oyun.mkdir(parents=True)

@@ -4,7 +4,7 @@
 //! `<oyun klasoru>/assets/models/`. Exe'ye gomulu model yoktur: oyuncu
 //! (`player`), inek (`cow`), koyun (`sheep`) de bu klasordeki dosyalardir;
 //! silinen model oyundan gider. Launcher eksik modelleri release'teki
-//! models.zip'ten yazar.
+//! modeller.zip'ten yazar.
 //!
 //! Desteklenen: "cube" (kup) ve "mesh" elemanlari, eleman donmesi (origin
 //! etrafinda), gruplar (kemikler: ad, pivot, donme, ic ice), dosyaya gomulu

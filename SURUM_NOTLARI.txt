@@ -5,6 +5,12 @@ Surum numarasi: ANA.OZELLIK.DUZELTME (ornek 0.5.0)
 - Ilk rakam ana surum, ikincisi yeni ozellik / buyuk degisiklik, ucuncusu hata duzeltmesi.
 
 
+=== Pre-Alpha v0.34.1 ===
+
+Duzeltme
+- Launcher guncellerken "Modeller acilamadi" deyip yarida kalmaz; eksik oyuncu ve canli modelleri kendiliginden iner.
+- Launcher'da guncelleme basarisiz olursa Tekrar Dene dugmesi cikar.
+
 === Pre-Alpha v0.34.0 ===
 
 Yeni

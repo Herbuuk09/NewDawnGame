@@ -14,8 +14,10 @@ use std::sync::{Arc, Mutex};
 pub const REPO: &str = "Herbuuk09/NewDawnGame";
 const ASSET: &str = "NewDawn.exe";
 /// Release'teki canli modelleri (oyuncu, inek, koyun...): oyun klasorunun
-/// assets/models/ klasorune acilir, sadece eksik dosyalar yazilir
-const MODELS_ASSET: &str = "models.zip";
+/// assets/models/ klasorune acilir, sadece eksik dosyalar yazilir. Adi eskiden
+/// models.zip idi; 0.5.0'a kadarki launcher'lar onu acamayip guncellemeyi
+/// yarida birakir. Bu adi tanimazlar ve dogrudan yeni launcher'a gecerler.
+const MODELS_ASSET: &str = "modeller.zip";
 /// Release'teki launcher: NewDawnLauncher-v<launcher surumu>.exe
 const LAUNCHER_PREFIX: &str = "NewDawnLauncher-v";
 
@@ -30,7 +32,7 @@ pub enum State {
     Checking,
     UpToDate,
     /// game: oyun surumu yerelde yoksa; launcher: Release'teki launcher daha yeniyse
-    Available { id: String, game: Option<Asset>, launcher: Option<Asset>, models: Option<Asset> },
+    Available { id: String, game: Option<Asset>, launcher: Option<Asset> },
     Downloading { id: String, label: String, part: PathBuf, size: u64 },
     /// restart: launcher degisti, yeni haliyle yeniden acilmali
     Installed { id: String, game: bool, restart: bool },
@@ -143,7 +145,6 @@ fn find_asset(release: &serde_json::Value, name: &str) -> Option<Asset> {
 pub struct Release {
     pub id: String,
     pub game: Asset,
-    pub models: Option<Asset>,
 }
 
 /// "Surum Indir" ekraninin listesi
@@ -168,7 +169,7 @@ pub fn parse_list(json: &[u8]) -> Result<Vec<Release>, String> {
             if !valid_id(&id) {
                 return None;
             }
-            Some(Release { id, game: find_asset(r, ASSET)?, models: find_asset(r, MODELS_ASSET) })
+            Some(Release { id, game: find_asset(r, ASSET)? })
         })
         .collect();
     out.sort_by(|a, b| numeric(&b.id).cmp(&numeric(&a.id)).then(b.id.cmp(&a.id)));
@@ -235,15 +236,14 @@ pub fn parse(json: &[u8], installed: &[String], own: &str) -> State {
         .filter(|(ver, _)| *ver > numeric(own))
         .max_by_key(|(ver, _)| *ver)
         .map(|(_, a)| a);
-    let models = game.as_ref().and_then(|_| find_asset(&v, MODELS_ASSET));
     if game.is_none() && launcher.is_none() {
         State::UpToDate
     } else {
-        State::Available { id, game, launcher, models }
+        State::Available { id, game, launcher }
     }
 }
 
-fn latest(installed: &[String]) -> State {
+fn latest(root: &Path, installed: &[String]) -> State {
     let token = token();
     let out = curl(token.as_deref())
         .args(["-H", "Accept: application/vnd.github+json"])
@@ -257,16 +257,25 @@ fn latest(installed: &[String]) -> State {
         } else {
             "Güncellemeye ulaşılamadı (internet bağlantısı?)".into()
         }),
-        Ok(o) => parse(&o.stdout, installed, super::LAUNCHER_VERSION),
+        Ok(o) => {
+            // Inmezse oyun yine acilir, sonraki denetimde yeniden denenir
+            let _ = fill_models(root, &o.stdout, token.as_deref());
+            parse(&o.stdout, installed, super::LAUNCHER_VERSION)
+        }
     }
 }
 
 /// Arka planda denetler; sonuc `state`e yazilir
-pub fn check(installed: Vec<String>, state: Shared) {
+pub fn check(root: &Path, installed: Vec<String>, state: Shared) {
     *state.lock().unwrap() = State::Checking;
+    let root = root.to_path_buf();
     std::thread::spawn(move || {
-        let s = latest(&installed);
-        *state.lock().unwrap() = s;
+        let s = latest(&root, &installed);
+        // Bu sirada listeden bir indirme baslatildiysa onun durumu kalir
+        let mut now = state.lock().unwrap();
+        if *now == State::Checking {
+            *now = s;
+        }
     });
 }
 
@@ -304,9 +313,27 @@ fn replace_launcher(exe: &Path, part: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Indirilen models.zip'i assets/models/ klasorune acar: sadece eksik
-/// .bbmodel dosyalari yazilir (oyuncunun degistirdigi / sildigi modele
-/// dokunulmaz: silinen model yeni surumle geri gelir, degistirilen ezilmez).
+/// Son surumun modellerini yazar; her surum icin bir kez (`versions/.models`)
+fn fill_models(root: &Path, release: &[u8], token: Option<&str>) -> Result<(), String> {
+    let v: serde_json::Value = serde_json::from_slice(release).map_err(|e| e.to_string())?;
+    let (Some(id), Some(asset)) = (v["tag_name"].as_str(), find_asset(&v, MODELS_ASSET)) else {
+        return Ok(());
+    };
+    let dir = root.join("versions");
+    let done = dir.join(".models");
+    if std::fs::read_to_string(&done).is_ok_and(|last| last == id) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let zip = dir.join(MODELS_ASSET);
+    fetch(token, &asset, &zip)?;
+    install_models(root, &zip)?;
+    std::fs::write(&done, id).map_err(|e| e.to_string())
+}
+
+/// Indirilen zip'i assets/models/ klasorune acar: sadece eksik .bbmodel
+/// dosyalari yazilir (silinen model yeni surumle geri gelir, degistirilen
+/// ezilmez). Expand-Archive .zip'ten baska uzantiyi acmaz.
 fn install_models(root: &Path, zip: &Path) -> Result<(), String> {
     let tmp = root.join("assets").join(".models_tmp");
     let _ = std::fs::remove_dir_all(&tmp);
@@ -349,12 +376,11 @@ fn install_models(root: &Path, zip: &Path) -> Result<(), String> {
 /// Once oyunu (versions/<id>/NewDawn.exe), sonra gerekiyorsa launcher'i
 /// indirir. Her dosya once .part'a iner, boyutu tutarsa yerine konur:
 /// yarim inen surum listede gorunmez.
-pub fn download(root: &Path, id: String, game: Option<Asset>, launcher: Option<Asset>, models: Option<Asset>, state: Shared) {
+pub fn download(root: &Path, id: String, game: Option<Asset>, launcher: Option<Asset>, state: Shared) {
     if !valid_id(&id) {
         return;
     }
     let dir = root.join("versions").join(&id);
-    let root = root.to_path_buf();
     let label = super::theme::version_label(&id);
     let set = |s: State| *state.lock().unwrap() = s;
     set(State::Downloading { id: id.clone(), label: String::new(), part: PathBuf::new(), size: 0 });
@@ -372,25 +398,21 @@ pub fn download(root: &Path, id: String, game: Option<Asset>, launcher: Option<A
                 std::fs::rename(&part, dir.join(ASSET)).map_err(|e| format!("Dosya yerleştirilemedi: {e}"))?;
                 got_game = true;
             }
-            // Canli modelleri (oyuncu, inek, koyun...): eksik olanlar
-            if let Some(a) = &models {
-                let assets = root.join("assets");
-                std::fs::create_dir_all(&assets).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
-                let part = assets.join("models.zip.part");
-                set(State::Downloading { id: id.clone(), label: "Modeller indiriliyor...".into(), part: part.clone(), size: a.size });
-                fetch(token.as_deref(), a, &part)?;
-                install_models(&root, &part)?;
-            }
-            let mut restart = false;
-            if let Some(a) = &launcher {
+            let Some(a) = &launcher else {
+                return Ok((got_game, false));
+            };
+            let replaced = (|| {
                 let exe = std::env::current_exe().map_err(|e| format!("Launcher bulunamadı: {e}"))?;
                 let part = exe.with_file_name("NewDawnLauncher.exe.part");
                 set(State::Downloading { id: id.clone(), label: "Launcher güncelleniyor...".into(), part: part.clone(), size: a.size });
                 fetch(token.as_deref(), a, &part)?;
-                replace_launcher(&exe, &part)?;
-                restart = true;
+                replace_launcher(&exe, &part)
+            })();
+            match replaced {
+                // Oyun indiyse kullanilir; launcher sonraki denetimde yine sunulur
+                Err(e) if !got_game => Err(e),
+                r => Ok((got_game, r.is_ok())),
             }
-            Ok((got_game, restart))
         })();
         set(match result {
             Ok((game, restart)) => State::Installed { id, game, restart },
@@ -413,7 +435,7 @@ mod tests {
         std::fs::write(src.join("player.bbmodel"), "oyuncu").unwrap();
         std::fs::create_dir_all(src.join("textures")).unwrap();
         std::fs::write(src.join("textures").join("cow.png"), "doku").unwrap();
-        let zip = root.join("m.zip");
+        let zip = root.join(MODELS_ASSET);
         let made = Command::new("powershell")
             .args(["-NoProfile", "-Command"])
             .arg(format!("Compress-Archive -Path '{}' -DestinationPath '{}'", src.join("*").display(), zip.display()))
@@ -447,19 +469,19 @@ mod tests {
     #[test]
     fn new_release_updates_game_and_launcher() {
         let s = parse(JSON.as_bytes(), &["0.4.6-pre-alpha".into()], "0.1.0");
-        assert_eq!(s, State::Available { id: "0.4.7-pre-alpha".into(), game: game(), launcher: launcher(), models: None });
+        assert_eq!(s, State::Available { id: "0.4.7-pre-alpha".into(), game: game(), launcher: launcher() });
     }
 
     #[test]
     fn same_launcher_version_only_updates_game() {
         let s = parse(JSON.as_bytes(), &[], "0.2.0");
-        assert_eq!(s, State::Available { id: "0.4.7-pre-alpha".into(), game: game(), launcher: None, models: None });
+        assert_eq!(s, State::Available { id: "0.4.7-pre-alpha".into(), game: game(), launcher: None });
     }
 
     #[test]
     fn old_launcher_with_installed_game_updates_launcher_only() {
         let s = parse(JSON.as_bytes(), &["0.4.7-pre-alpha".into()], "0.1.0");
-        assert_eq!(s, State::Available { id: "0.4.7-pre-alpha".into(), game: None, launcher: launcher(), models: None });
+        assert_eq!(s, State::Available { id: "0.4.7-pre-alpha".into(), game: None, launcher: launcher() });
     }
 
     #[test]
@@ -496,7 +518,7 @@ mod tests {
             {"name":"NewDawnLauncher-v0.2.0.exe","url":"l2","size":2},
             {"name":"NewDawnLauncher-v0.3.0.exe","url":"l3","size":3}]}"#;
         let s = parse(json, &["0.4.8".into()], "0.1.0");
-        assert_eq!(s, State::Available { id: "0.4.8".into(), game: None, launcher: Some(Asset { url: "l3".into(), size: 3 }), models: None });
+        assert_eq!(s, State::Available { id: "0.4.8".into(), game: None, launcher: Some(Asset { url: "l3".into(), size: 3 }) });
     }
 
     #[test]

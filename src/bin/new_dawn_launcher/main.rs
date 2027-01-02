@@ -37,7 +37,7 @@ use ui::{Layout, Ui};
 
 /// Launcher'in kendi surumu (oyun surumunden ayri). Launcher degisince
 /// yukseltilir; Release'e NewDawnLauncher-v<surum>.exe olarak yuklenir.
-const LAUNCHER_VERSION: &str = "0.5.0";
+const LAUNCHER_VERSION: &str = "0.5.1";
 
 const MIN_RAM_MB: u32 = 512;
 const RAM_STEP_MB: u32 = 256;
@@ -161,7 +161,7 @@ impl Launcher {
     }
 
     fn check_updates(&self) {
-        update::check(self.versions.iter().map(|v| v.id.clone()).collect(), self.update_state.clone());
+        update::check(&self.root, self.versions.iter().map(|v| v.id.clone()).collect(), self.update_state.clone());
     }
 
     fn say(&mut self, text: impl Into<String>, error: bool) {
@@ -439,10 +439,10 @@ impl Launcher {
         let h = 50.0 * l.k;
         let r = Rect::new(l.right.x, l.right.y + (l.right.h - h) / 2.0, l.right.w, h);
         match &self.update {
-            update::State::Available { id, game, launcher, models } => {
+            update::State::Available { id, game, launcher } => {
                 let label = if game.is_some() { format!("{} çıktı - İNDİR", version_label(id)) } else { "Yeni launcher - İNDİR".to_string() };
                 if ui.button(&label, r, Style::Hero, self.launched_at.is_none()) {
-                    update::download(&self.root, id.clone(), game.clone(), launcher.clone(), models.clone(), self.update_state.clone());
+                    update::download(&self.root, id.clone(), game.clone(), launcher.clone(), self.update_state.clone());
                 }
             }
             update::State::Downloading { label, part, size, .. } => {
@@ -454,6 +454,7 @@ impl Launcher {
                 let text = theme::fit_text(&text, r.w - 16.0 * l.k, 18.0 * l.k);
                 ui.centered(&text, r.x + r.w / 2.0, r.y + 31.0 * l.k, 18.0, WHITE);
             }
+            update::State::Failed(_) if ui.button("Tekrar Dene", r, Style::Normal, true) => self.check_updates(),
             _ => {}
         }
     }
@@ -689,7 +690,7 @@ impl Launcher {
                             let button = Rect::new(r.x + r.w - 100.0 * k, r.y + 5.0 * k, 94.0 * k, row - 10.0 * k);
                             let style = if first + at == 0 { Style::Hero } else { Style::Normal };
                             if ui.button("İndir", button, style, !self.downloading()) {
-                                update::download(&self.root, rel.id.clone(), Some(rel.game.clone()), None, rel.models.clone(), self.update_state.clone());
+                                update::download(&self.root, rel.id.clone(), Some(rel.game.clone()), None, self.update_state.clone());
                             }
                         }
                     }
